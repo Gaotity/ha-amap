@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request: {}
+  release:
+    types: [published]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Build single-file ESM bundle
+        run: pnpm build
+      - name: Verify single output file in dist
+        run: |
+          test -f dist/ha-amap-card.js
+          file_count=$(find dist -maxdepth 1 -type f | wc -l)
+          if [ "$file_count" -ne 1 ]; then
+            echo "Expected 1 file in dist/, found $file_count:"
+            ls -la dist
+            exit 1
+          fi
+      - name: Verify bundle size, HACS filename, and README preview images
+        run: |
+          gzip_bytes=$(gzip -c dist/ha-amap-card.js | wc -c | tr -d ' ')
+          echo "dist/ha-amap-card.js gzip size: ${gzip_bytes} bytes"
+          if [ "$gzip_bytes" -ge 35840 ]; then
+            echo "Expected gzip size < 35840 bytes, got ${gzip_bytes}"
+            exit 1
+          fi
+
+          hacs_filename=$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync("hacs.json","utf8")).filename);')
+          if [ "$hacs_filename" != "ha-amap-card.js" ] || [ ! -f "dist/${hacs_filename}" ]; then
+            echo "hacs.json filename mismatch or missing dist/${hacs_filename}"
+            exit 1
+          fi
+
+          for img in docs/images/preview-mobile-dark.png docs/images/preview-desktop-dark.png; do
+            test -f "$img"
+            grep -qF "$img" README.md
+          done
+      - name: Run unit tests
+        run: pnpm test:unit
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run Playwright E2E tests
+        run: pnpm test:e2e
+
+  hacs:
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hacs/action@main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          category: "plugin"
+
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - name: Evaluate flake outputs
+        run: nix flake check --all-systems --no-build
+      - name: Run offline flake checks
+        run: nix flake check

@@ -1,0 +1,94 @@
+{
+  description = "HA AMap Card development shell and offline metadata checks";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
+  };
+
+  outputs =
+    { self, nixpkgs }:
+    let
+      systems = [
+        "aarch64-darwin"
+        "x86_64-darwin"
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
+      forAllSystems =
+        f:
+        nixpkgs.lib.genAttrs systems (
+          system:
+          f {
+            inherit system;
+            pkgs = import nixpkgs { inherit system; };
+          }
+        );
+    in
+    {
+      devShells = forAllSystems (
+        { pkgs, ... }:
+        {
+          default = pkgs.mkShell {
+            packages = [
+              pkgs.nodejs_24
+              pkgs.pnpm
+              pkgs.jq
+            ];
+          };
+        }
+      );
+
+      checks = forAllSystems (
+        { pkgs, ... }:
+        let
+          metadataFiles = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./hacs.json
+              ./package.json
+              ./tsconfig.json
+            ];
+          };
+        in
+        {
+          metadata = pkgs.runCommand "ha-amap-card-metadata-check"
+            {
+              nativeBuildInputs = [ pkgs.jq ];
+            }
+            ''
+              set -euo pipefail
+
+              jq -e '
+                .name == "HA AMap Card"
+                and .filename == "ha-amap-card.js"
+                and .hide_default_branch == true
+                and .country == ["CN"]
+                and .homeassistant == "2024.1.0"
+                and (has("render_readme") | not)
+                and (has("content_in_root") | not)
+              ' ${metadataFiles}/hacs.json >/dev/null
+
+              jq -e '
+                .name == "ha-amap-card"
+                and (.scripts | has("dev") and has("build") and has("typecheck") and has("test:unit") and has("test:e2e") and has("test"))
+                and (.dependencies | has("lit") and has("@mdi/js"))
+                and (.devDependencies | has("typescript") and has("vite") and has("vitest") and has("happy-dom") and has("@playwright/test"))
+              ' ${metadataFiles}/package.json >/dev/null
+
+              jq -e '
+                .compilerOptions.strict == true
+                and .compilerOptions.noUncheckedIndexedAccess == true
+                and .compilerOptions.target == "ES2022"
+                and .compilerOptions.module == "ESNext"
+                and .compilerOptions.moduleResolution == "bundler"
+                and .compilerOptions.experimentalDecorators == true
+                and .compilerOptions.useDefineForClassFields == false
+                and .compilerOptions.skipLibCheck == true
+              ' ${metadataFiles}/tsconfig.json >/dev/null
+
+              touch "$out"
+            '';
+        }
+      );
+    };
+}

@@ -1,0 +1,28 @@
+{
+  "name": "ha-amap-card",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "description": "Custom Home Assistant Lovelace map card built on AMap JS API 2.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test:unit": "vitest run",
+    "test:e2e": "playwright test",
+    "test": "pnpm test:unit && pnpm test:e2e"
+  },
+  "dependencies": {
+    "@mdi/js": "^7.4.47",
+    "lit": "^3.3.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "~1.65.0",
+    "@types/node": "^24.0.0",
+    "happy-dom": "^21.0.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.0",
+    "vitest": "^5.1.2"
+  }
+}
