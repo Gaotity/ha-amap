@@ -1,0 +1,7 @@
+{
+  "name": "HA AMap Card",
+  "filename": "ha-amap-card.js",
+  "hide_default_branch": true,
+  "country": ["CN"],
+  "homeassistant": "2024.1.0"
+}

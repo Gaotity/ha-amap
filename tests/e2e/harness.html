@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>HA AMap Card E2E Harness</title>
+    <style>
+      :root {
+        --primary-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        --primary-color: #03a9f4;
+        --view-container-inset-bottom: 0px;
+        --safe-area-inset-bottom: 0px;
+        --safe-area-inset-top: 0px;
+        --header-height: 56px;
+      }
+
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --primary-background-color: #111111;
+        --secondary-background-color: #141414;
+        --card-background-color: #1c1c1c;
+        --ha-card-background: #1c1c1c;
+        --app-header-background-color: #101218;
+        --app-header-text-color: #e5e7eb;
+        --primary-text-color: #e5e7eb;
+        --secondary-text-color: #9ca3af;
+        --divider-color: rgba(255, 255, 255, 0.1);
+      }
+
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --primary-background-color: #f3f4f6;
+        --secondary-background-color: #e5e7eb;
+        --card-background-color: #ffffff;
+        --ha-card-background: #ffffff;
+        --app-header-background-color: #ffffff;
+        --app-header-text-color: #1f2937;
+        --primary-text-color: #111827;
+        --secondary-text-color: #6b7280;
+        --divider-color: rgba(0, 0, 0, 0.08);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--primary-background-color);
+        color: var(--primary-text-color);
+        font-family: var(--primary-font);
+      }
+
+      .ha-shell {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        background: var(--primary-background-color);
+      }
+
+      .ha-shell[data-layout="grid"] {
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+
+      .ha-header {
+        flex: 0 0 var(--header-height);
+        height: var(--header-height);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 12px;
+        background: var(--app-header-background-color);
+        color: var(--app-header-text-color);
+        border-bottom: 1px solid var(--divider-color);
+        user-select: none;
+      }
+
+      .ha-header-left {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+
+      .ha-icon-btn {
+        width: 36px;
+        height: 36px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: inherit;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+      }
+
+      .ha-title {
+        font-size: 19px;
+        font-weight: 500;
+        letter-spacing: 0.2px;
+      }
+
+      hui-panel-view {
+        display: block;
+        flex: 1 1 auto;
+        min-height: 0;
+        width: 100%;
+        height: 100%;
+        position: relative;
+      }
+
+      .grid-shell {
+        width: min(520px, 100%);
+        border-radius: 16px;
+        overflow: hidden;
+        border: 1px solid var(--divider-color);
+        background: var(--card-background-color);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+      }
+
+      #card-stage {
+        width: 100%;
+        height: 100%;
+        position: relative;
+      }
+
+      #card-stage > ha-amap-card {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="shell" class="ha-shell" data-layout="panel">
+      <header id="ha-header" class="ha-header" aria-label="Home Assistant Header">
+        <div class="ha-header-left">
+          <button type="button" class="ha-icon-btn" aria-label="菜单">
+            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="currentColor" d="M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z" />
+            </svg>
+          </button>
+          <span class="ha-title">地图</span>
+        </div>
+        <button type="button" class="ha-icon-btn" aria-label="更多操作">
+          <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M12,16A2,2 0 0,1 14,18A2,2 0 0,1 12,20A2,2 0 0,1 10,18A2,2 0 0,1 12,16M12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10M12,4A2,2 0 0,1 14,6A2,2 0 0,1 12,8A2,2 0 0,1 10,6A2,2 0 0,1 12,4Z"
+            />
+          </svg>
+        </button>
+      </header>
+      <main id="view-host" style="flex: 1 1 auto; min-height: 0; width: 100%; position: relative;"></main>
+    </div>
+
+    <script type="module">
+      import {
+        createMockCardConfig,
+        createMockHass,
+        parseHarnessOptionsFromSearch,
+      } from "./fixtures.ts";
+      import { installMockAMap } from "./mock-amap.ts";
+
+      const searchParams = new URLSearchParams(window.location.search);
+      const hasExplicitHeight = searchParams.has("height");
+      const showChrome = searchParams.get("chrome") !== "0";
+      let currentOptions = parseHarnessOptionsFromSearch(window.location.search);
+
+      const mockHandle = installMockAMap({
+        failInitCount: currentOptions.failInitCount,
+        overLimit: currentOptions.overLimit,
+      });
+
+      const shellEl = document.getElementById("shell");
+      const headerEl = document.getElementById("ha-header");
+      const viewHostEl = document.getElementById("view-host");
+
+      function applyTheme(theme) {
+        document.documentElement.setAttribute("data-theme", theme);
+      }
+
+      applyTheme(currentOptions.theme);
+
+      await import("/dist/ha-amap-card.js");
+
+      let cardEl = null;
+      let stageEl = null;
+      let currentHass = createMockHass(currentOptions);
+      let currentConfig = createMockCardConfig(currentOptions);
+      const moreInfoEvents = [];
+
+      window.addEventListener("hass-more-info", (event) => {
+        moreInfoEvents.push(event.detail ?? {});
+      });
+
+      function buildStageContainer() {
+        viewHostEl.replaceChildren();
+        shellEl.setAttribute("data-layout", currentOptions.layout);
+
+        if (currentOptions.layout === "grid") {
+          headerEl.style.display = "none";
+          viewHostEl.style.display = "flex";
+          viewHostEl.style.alignItems = "center";
+          viewHostEl.style.justifyContent = "center";
+
+          const gridShell = document.createElement("div");
+          gridShell.className = "grid-shell";
+          gridShell.style.height = `${currentOptions.height}px`;
+
+          const stage = document.createElement("div");
+          stage.id = "card-stage";
+          gridShell.appendChild(stage);
+          viewHostEl.appendChild(gridShell);
+          stageEl = stage;
+          return;
+        }
+
+        headerEl.style.display = showChrome ? "flex" : "none";
+        viewHostEl.style.display = "block";
+
+        const panelView = document.createElement("hui-panel-view");
+        if (hasExplicitHeight) {
+          panelView.style.height = `${currentOptions.height}px`;
+        }
+        const stage = document.createElement("div");
+        stage.id = "card-stage";
+        panelView.appendChild(stage);
+        viewHostEl.appendChild(panelView);
+        stageEl = stage;
+      }
+
+      function unmountCard() {
+        if (cardEl && cardEl.isConnected) {
+          cardEl.remove();
+        }
+        cardEl = null;
+      }
+
+      function mountCard(overrideOptions = {}) {
+        currentOptions = { ...currentOptions, ...overrideOptions };
+        applyTheme(currentOptions.theme);
+        currentHass = createMockHass(currentOptions);
+        currentConfig = createMockCardConfig(currentOptions);
+
+        unmountCard();
+        buildStageContainer();
+
+        const card = document.createElement("ha-amap-card");
+        card.layout = currentOptions.layout;
+        card.setAttribute("layout", currentOptions.layout);
+        card.setConfig(currentConfig);
+        card.hass = currentHass;
+        stageEl.appendChild(card);
+        cardEl = card;
+        window.__HARNESS__.card = card;
+        window.__HARNESS__.options = currentOptions;
+        window.__HARNESS__.hass = currentHass;
+        window.__HARNESS__.config = currentConfig;
+        return card;
+      }
+
+      function setTheme(theme) {
+        currentOptions = { ...currentOptions, theme };
+        applyTheme(theme);
+        currentHass = {
+          ...currentHass,
+          themes: {
+            ...currentHass.themes,
+            darkMode: theme === "dark",
+          },
+        };
+        window.__HARNESS__.options = currentOptions;
+        window.__HARNESS__.hass = currentHass;
+        if (cardEl) {
+          cardEl.hass = currentHass;
+        }
+      }
+
+      window.__HARNESS__ = {
+        options: currentOptions,
+        hass: currentHass,
+        config: currentConfig,
+        card: null,
+        telemetry: mockHandle.telemetry,
+        mockControl: mockHandle,
+        moreInfoEvents,
+        mountCard,
+        unmountCard,
+        remountCard: (overrideOptions = {}) => mountCard(overrideOptions),
+        setOptions: (partial = {}) => mountCard(partial),
+        setTheme,
+        setFailureConfig: (next = {}) => mockHandle.setFailureConfig(next),
+        clearMoreInfoEvents: () => {
+          moreInfoEvents.length = 0;
+        },
+        ready: false,
+      };
+
+      mountCard();
+      window.__HARNESS__.ready = true;
+    </script>
+  </body>
+</html>
