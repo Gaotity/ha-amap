@@ -5,6 +5,7 @@ import {
   MAX_CONSECUTIVE_INIT_FAILURES,
   MAX_MAP_INIT_PER_MINUTE,
   MapInitCircuitBreaker,
+  mapInitCircuitBreaker,
   OVER_LIMIT_INFO,
   OVER_LIMIT_INFOCODE
 } from "../../src/amap/circuit-breaker";
@@ -27,6 +28,8 @@ import {
 } from "../../src/amap/plugin-allowlist";
 import { ensureAMapLoaded, resetAMapLoaderForTests } from "../../src/amap/sdk-loader";
 import { parseEntities } from "../../src/data/entities";
+import { DEFAULT_DARK_MAP_STYLE, normalizeConfig } from "../../src/config/schema";
+import { HaAmapCard, registerHaAmapCard } from "../../src/ha-amap-card";
 import type { AMapNamespace } from "../../src/types/amap";
 import type { HomeAssistant } from "../../src/types/config";
 
@@ -221,10 +224,12 @@ function createMockAmapNamespace() {
 
 describe("quota-guardrails", () => {
   afterEach(() => {
+    mapInitCircuitBreaker.manualReset();
     resetAMapLoaderForTests();
     delete window.AMap;
     delete window.forceWebGL;
     delete window._AMapSecurityConfig;
+    document.body.querySelectorAll("ha-amap-card").forEach((node) => node.remove());
     document.head.querySelectorAll("script[data-ha-amap-sdk]").forEach((node) => node.remove());
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -309,7 +314,7 @@ describe("quota-guardrails", () => {
       const ok = await renderer.init({
         lightHost: host,
         amapKey: "test-key",
-        mapStyle: "amap://styles/darkblue",
+        mapStyle: "amap://styles/dark",
         viewMode: "2D",
         zoom: 12,
         clusterMarkers: false
@@ -323,7 +328,7 @@ describe("quota-guardrails", () => {
       const blocked = await renderer.init({
         lightHost: host,
         amapKey: "test-key",
-        mapStyle: "amap://styles/darkblue",
+        mapStyle: "amap://styles/dark",
         viewMode: "2D",
         zoom: 12,
         clusterMarkers: false,
@@ -347,14 +352,14 @@ describe("quota-guardrails", () => {
       await renderer.init({
         lightHost: host,
         amapKey: "test-key",
-        mapStyle: "amap://styles/darkblue",
+        mapStyle: "amap://styles/dark",
         viewMode: "2D",
         zoom: 12,
         clusterMarkers: true
       });
 
       // Style switch must not re-init AMap.Map
-      renderer.setTheme(false, "amap://styles/darkblue", "amap://styles/whitesmoke");
+      renderer.setTheme(false, "amap://styles/dark", "amap://styles/whitesmoke");
       expect(mock.setMapStyle).toHaveBeenCalledWith("amap://styles/whitesmoke");
       expect(mock.mapOptionsSeen).toHaveLength(1);
 
@@ -442,7 +447,7 @@ describe("quota-guardrails", () => {
       expect(mock.setFitView).toHaveBeenLastCalledWith(
         expect.any(Array),
         true,
-        [24, 404, 32, 32],
+        [56, 428, 44, 72],
         17
       );
 
@@ -460,6 +465,198 @@ describe("quota-guardrails", () => {
       renderer.destroy();
       expect(mock.clearMap).toHaveBeenCalledTimes(1);
       expect(mock.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it("applies style and layer updates made while ensureAMapLoaded is in flight", async () => {
+      let insertedScript: HTMLScriptElement | null = null;
+      vi.spyOn(document.head, "appendChild").mockImplementation(<T extends Node>(node: T): T => {
+        if (node instanceof HTMLScriptElement && node.hasAttribute("data-ha-amap-sdk")) {
+          insertedScript = node;
+        }
+        return node;
+      });
+
+      const breaker = new MapInitCircuitBreaker();
+      const mock = createMockAmapNamespace();
+      const renderer = new AmapMapRenderer({}, breaker);
+      const host = document.createElement("div");
+
+      const initPromise = renderer.init({
+        lightHost: host,
+        amapKey: "test-key",
+        securityJsCode: "test-code",
+        mapStyle: "amap://styles/whitesmoke",
+        viewMode: "2D",
+        zoom: 12,
+        layers: { satellite: false, road_net: false, traffic: false },
+        clusterMarkers: false
+      });
+
+      expect(insertedScript).not.toBeNull();
+
+      // Theme and layers change while SDK script load is still pending.
+      renderer.setTheme(true, "amap://styles/dark", "amap://styles/whitesmoke");
+      renderer.setLayers({ satellite: false, road_net: false, traffic: true });
+
+      window.AMap = mock.namespace;
+      (insertedScript as HTMLScriptElement | null)?.onload?.(new Event("load"));
+      await expect(initPromise).resolves.toBe(true);
+
+      expect(mock.mapOptionsSeen).toHaveLength(1);
+      expect(mock.mapOptionsSeen[0]?.mapStyle).toBe("amap://styles/dark");
+      expect(mock.setMapStyle).not.toHaveBeenCalled();
+      expect(mock.addedOverlays).toHaveLength(1);
+
+      renderer.destroy();
+    });
+
+    it("syncs dark map style on ha-amap-card when setConfig runs before hass arrives", async () => {
+      registerHaAmapCard();
+      let insertedScript: HTMLScriptElement | null = null;
+      vi.spyOn(document.head, "appendChild").mockImplementation(<T extends Node>(node: T): T => {
+        if (node instanceof HTMLScriptElement && node.hasAttribute("data-ha-amap-sdk")) {
+          insertedScript = node;
+        }
+        return node;
+      });
+
+      const mock = createMockAmapNamespace();
+      const card = document.createElement("ha-amap-card") as HaAmapCard;
+      card.getBoundingClientRect = () =>
+        ({
+          width: 390,
+          height: 844,
+          top: 0,
+          left: 0,
+          right: 390,
+          bottom: 844,
+          x: 0,
+          y: 0,
+          toJSON: () => ({})
+        }) as DOMRect;
+      document.body.appendChild(card);
+
+      card.setConfig({
+        type: "custom:ha-amap-card",
+        amap_key: "test-key",
+        security_js_code: "test-code",
+        show_all: true
+      });
+      expect(insertedScript).not.toBeNull();
+
+      card.hass = {
+        user: { id: "u1", name: "Me", is_admin: true },
+        themes: { darkMode: true },
+        states: {}
+      };
+
+      window.AMap = mock.namespace;
+      (insertedScript as HTMLScriptElement | null)?.onload?.(new Event("load"));
+      await Promise.resolve();
+      await Promise.resolve();
+      await card.updateComplete;
+
+      expect(mock.mapOptionsSeen).toHaveLength(1);
+      expect(mock.mapOptionsSeen[0]?.mapStyle).toBe("amap://styles/dark");
+      expect(card.getAttribute("data-theme")).toBe("dark");
+
+      card.remove();
+    });
+
+    it("scopes clustered fitAll targets to entities unless fitZones is true", async () => {
+      const breaker = new MapInitCircuitBreaker();
+      const mock = createMockAmapNamespace();
+      window.AMap = mock.namespace;
+
+      const renderer = new AmapMapRenderer({}, breaker);
+      const host = document.createElement("div");
+
+      await renderer.init({
+        lightHost: host,
+        amapKey: "test-key",
+        mapStyle: "amap://styles/dark",
+        viewMode: "2D",
+        zoom: 12,
+        clusterMarkers: true
+      });
+
+      const hass: HomeAssistant = {
+        states: {
+          "zone.home": {
+            entity_id: "zone.home",
+            state: "0",
+            attributes: { friendly_name: "家", latitude: 39.9, longitude: 116.39, radius: 100 },
+            last_changed: "2026-12-14T11:00:00Z",
+            last_updated: "2026-12-14T11:00:00Z"
+          },
+          "zone.work": {
+            entity_id: "zone.work",
+            state: "0",
+            attributes: { friendly_name: "公司", latitude: 39.92, longitude: 116.46, radius: 120 },
+            last_changed: "2026-12-14T11:00:00Z",
+            last_updated: "2026-12-14T11:00:00Z"
+          },
+          "person.free": {
+            entity_id: "person.free",
+            state: "not_home",
+            attributes: { friendly_name: "Free", latitude: 39.91, longitude: 116.41 },
+            last_changed: "2026-12-14T11:58:00Z",
+            last_updated: "2026-12-14T11:58:00Z"
+          }
+        }
+      };
+
+      const snapshot = parseEntities(hass, { show_all: true, entities: [] });
+      renderer.renderEntities({
+        snapshot,
+        activeTab: "people",
+        selectedEntityId: null,
+        config: { show_zone_radius: false, cluster_markers: true, theme_mode: "dark" },
+        isDark: true
+      });
+
+      mock.setFitView.mockClear();
+      renderer.fitAll({
+        snapshot,
+        activeTab: "people",
+        layoutMode: "mobile",
+        halfHeight: 380,
+        fitZones: false,
+        immediately: true
+      });
+
+      expect(mock.setFitView).toHaveBeenCalledTimes(1);
+      const firstCall = mock.setFitView.mock.calls[0];
+      expect(Array.isArray(firstCall?.[0])).toBe(true);
+      expect(firstCall?.[0]).toHaveLength(1);
+      expect(firstCall?.[2]).toEqual([56, 428, 44, 72]);
+
+      renderer.fitAll({
+        snapshot,
+        activeTab: "people",
+        layoutMode: "mobile",
+        halfHeight: 380,
+        fitZones: true,
+        immediately: true
+      });
+
+      expect(mock.setFitView).toHaveBeenCalledTimes(2);
+      const secondCall = mock.setFitView.mock.calls[1];
+      expect(Array.isArray(secondCall?.[0])).toBe(true);
+      expect(secondCall?.[0]).toHaveLength(3);
+
+      renderer.destroy();
+    });
+
+    it("defaults dark_map_style to amap://styles/dark and keeps custom dark style overrides", () => {
+      expect(DEFAULT_DARK_MAP_STYLE).toBe("amap://styles/dark");
+      expect(normalizeConfig({ amap_key: "k" }).dark_map_style).toBe("amap://styles/dark");
+      expect(
+        normalizeConfig({ amap_key: "k", dark_map_style: "amap://styles/grey" }).dark_map_style
+      ).toBe("amap://styles/grey");
+      expect(
+        normalizeConfig({ amap_key: "k", dark_map_style: "amap://styles/custom123" }).dark_map_style
+      ).toBe("amap://styles/custom123");
     });
   });
 

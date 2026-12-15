@@ -399,6 +399,13 @@ export class HaAmapCard extends LitElement {
       this._renderer.setLayers(this._layers);
       this._renderer.getMap()?.setPitch?.(this._viewMode === "3D" ? 45 : 0, false, 250);
       this._renderMapEntities();
+    } else if (this._initInFlight) {
+      this._renderer.setTheme(
+        this._darkMode,
+        this._config.dark_map_style,
+        this._config.light_map_style,
+      );
+      this._renderer.setLayers(this._layers);
     }
   }
 
@@ -720,6 +727,15 @@ export class HaAmapCard extends LitElement {
 
         if (initialized && this.isConnected) {
           this._clearRetryTimer();
+          this._renderer.setTheme(
+            this._darkMode,
+            this._config.dark_map_style,
+            this._config.light_map_style,
+          );
+          this._renderer.setLayers(this._layers);
+          if (this._viewMode === "3D") {
+            this._renderer.getMap()?.setPitch?.(45, false, 0);
+          }
           this._renderMapEntities();
           if (this._needsInitialFit && this._config.auto_fit && !this._autofitPaused) {
             this._needsInitialFit = false;

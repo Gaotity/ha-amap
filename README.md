@@ -67,7 +67,7 @@ show_all: true
 | `security_js_code` | `string` | `""` | AMap security key that goes with `amap_key`. |
 | `service_host` | `string` | - | Optional reverse proxy path for public deployments. |
 | `theme_mode` | `auto \| dark \| light` | `auto` | Theme mode for dark or light map style selection. |
-| `dark_map_style` | `string` | `amap://styles/darkblue` | Map style URL for dark mode. |
+| `dark_map_style` | `string` | `amap://styles/dark` | Map style URL for dark mode, for example `amap://styles/grey` or a GeoHUB style ID. |
 | `light_map_style` | `string` | `amap://styles/whitesmoke` | Map style URL for light mode. |
 | `show_all` | `boolean` | `true` | Includes all `person`, `zone`, and standalone `device_tracker` entities. |
 | `entities` | `array` | `[]` | List of entity IDs or entity objects with `coord_type`. |

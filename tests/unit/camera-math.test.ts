@@ -4,7 +4,8 @@ import {
   computeCompensatedCenter,
   computeFitViewAvoid,
   computeViewportOffsetsForLayout,
-  FOCUS_MAX_ZOOM
+  FOCUS_MAX_ZOOM,
+  RIGHT_CONTROLS_AVOID_PX
 } from "../../src/geo/camera-math";
 import type { AMapLngLat, AMapPixel } from "../../src/types/amap";
 
@@ -18,15 +19,16 @@ describe("camera-math", () => {
   });
 
   it("computes setFitView avoid in [top, bottom, left, right] order", () => {
-    expect(computeFitViewAvoid({ layoutMode: "mobile", halfHeight: 400 })).toEqual([24, 424, 32, 32]);
+    expect(RIGHT_CONTROLS_AVOID_PX).toBe(72);
+    expect(computeFitViewAvoid({ layoutMode: "mobile", halfHeight: 400 })).toEqual([56, 448, 44, 72]);
     expect(computeFitViewAvoid({ layoutMode: "desktop", sidebarWidth: 360 })).toEqual([
-      24, 32, 392, 48
+      24, 32, 392, 72
     ]);
     expect(
       computeFitViewAvoid({ layoutMode: "desktop", sidebarWidth: 360, sidebarCollapsed: true })
-    ).toEqual([24, 32, 32, 48]);
-    expect(computeFitViewAvoid({ layoutMode: "compact" })).toEqual([24, 24, 24, 24]);
-    expect(computeFitViewAvoid({ layoutMode: "mobile", halfHeight: -50 })).toEqual([24, 24, 32, 32]);
+    ).toEqual([24, 32, 32, 72]);
+    expect(computeFitViewAvoid({ layoutMode: "compact" })).toEqual([24, 24, 24, 72]);
+    expect(computeFitViewAvoid({ layoutMode: "mobile", halfHeight: -50 })).toEqual([56, 48, 44, 72]);
   });
 
   it("computes viewport offsets per layout mode", () => {

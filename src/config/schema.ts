@@ -17,7 +17,7 @@ import type {
 } from "../types/config";
 
 export const DEFAULT_CARD_TYPE = "custom:ha-amap-card";
-export const DEFAULT_DARK_MAP_STYLE = "amap://styles/darkblue";
+export const DEFAULT_DARK_MAP_STYLE = "amap://styles/dark";
 export const DEFAULT_LIGHT_MAP_STYLE = "amap://styles/whitesmoke";
 export const DEFAULT_ZOOM = 12;
 export const DEFAULT_HOURS_TO_SHOW = 24;
@@ -298,7 +298,7 @@ const FIELD_HELPERS: Record<string, string> = {
   service_host:
     "Optional reverse proxy path for public deployments, for example /_AMapService.",
   dark_map_style:
-    "Default is amap://styles/darkblue. Enter a published GeoHUB style ID for custom dark colors.",
+    "Default is amap://styles/dark. Enter amap://styles/grey or a published GeoHUB style ID for custom dark colors.",
   light_map_style: "Default is amap://styles/whitesmoke.",
   enable_geocoder:
     "Default is false to use zero LBS quota. When true, browser cache and a daily limit (100 default, 200 maximum) keep calls in limits.",
