@@ -318,7 +318,7 @@ export class AmapMapRenderer {
   private zoneFitOverlays: AMapOverlay[] = [];
   private cluster: AMapMarkerCluster | null = null;
   private circleEditor: AMapCircleEditor | null = null;
-  private hasClusterPoints = false;
+  private clusterFitPoints: Array<[number, number]> = [];
 
   private satelliteLayer: AMapTileLayer | null = null;
   private roadNetLayer: AMapTileLayer | null = null;
@@ -330,6 +330,8 @@ export class AmapMapRenderer {
   };
 
   private currentStyle: string | null = null;
+  private desiredStyle: string | null = null;
+  private desiredLayers: LayerVisibility | null = null;
   private currentViewMode: ViewMode = "2D";
   private cleanupHandles: Array<() => void> = [];
   private initGeneration = 0;
@@ -363,6 +365,8 @@ export class AmapMapRenderer {
     }
 
     const generation = ++this.initGeneration;
+    this.desiredStyle = options.mapStyle;
+    this.desiredLayers = options.layers ? { ...options.layers } : null;
     const pluginContext = options.pluginContext ?? {
       enableGeocoder: false,
       enableZoneEdit: false,
@@ -383,10 +387,14 @@ export class AmapMapRenderer {
         return false;
       }
 
+      const resolvedStyle = this.desiredStyle ?? options.mapStyle;
+      const resolvedLayers = this.desiredLayers ?? options.layers;
+
       this.destroyInternal(false);
       this.amap = amap;
       this.lightHost = options.lightHost;
-      this.currentStyle = options.mapStyle;
+      this.currentStyle = resolvedStyle;
+      this.desiredStyle = resolvedStyle;
       this.currentViewMode = options.viewMode;
 
       // Keep zoomEnable true because AMap 2.0 blocks programmatic zoom when false.
@@ -394,7 +402,7 @@ export class AmapMapRenderer {
         viewMode: options.viewMode,
         zoom: options.zoom,
         center: options.center ?? DEFAULT_CENTER,
-        mapStyle: options.mapStyle,
+        mapStyle: resolvedStyle,
         zoomEnable: true,
         dragEnable: true,
         pitch: options.viewMode === "3D" ? 45 : 0,
@@ -440,8 +448,8 @@ export class AmapMapRenderer {
         unbindContextLoss
       ];
 
-      if (options.layers) {
-        this.setLayers(options.layers);
+      if (resolvedLayers) {
+        this.setLayers(resolvedLayers);
       }
 
       this.callbacks.onCircuitStateChange?.(this.circuitBreaker.getSnapshot());
@@ -459,7 +467,11 @@ export class AmapMapRenderer {
   }
 
   setMapStyle(mapStyle: string): void {
-    if (!this.map || !mapStyle || this.currentStyle === mapStyle) {
+    if (!mapStyle) {
+      return;
+    }
+    this.desiredStyle = mapStyle;
+    if (!this.map || this.currentStyle === mapStyle) {
       return;
     }
     this.map.setMapStyle(mapStyle);
@@ -471,6 +483,7 @@ export class AmapMapRenderer {
   }
 
   setLayers(layers: LayerVisibility): void {
+    this.desiredLayers = { ...layers };
     if (!this.map || !this.amap) {
       this.activeLayers = { ...layers };
       return;
@@ -563,7 +576,7 @@ export class AmapMapRenderer {
       // Ignore cluster removal errors when the map clears overlays.
     }
     this.cluster = null;
-    this.hasClusterPoints = false;
+    this.clusterFitPoints = [];
 
     if (this.map && this.overlays.length > 0) {
       try {
@@ -837,7 +850,7 @@ export class AmapMapRenderer {
         entityId: entity.entityId
       }));
 
-      this.hasClusterPoints = true;
+      this.clusterFitPoints = clusterTargets.map((entity) => [entity.gcjLng!, entity.gcjLat!]);
       this.cluster = new amap.MarkerCluster(map, clusterData, {
         gridSize: 60,
         maxZoom: 16,
@@ -886,16 +899,14 @@ export class AmapMapRenderer {
       sidebarCollapsed: params.sidebarCollapsed
     });
 
-    if (this.hasClusterPoints) {
-      this.map.setFitView(null, Boolean(params.immediately), avoid, FOCUS_MAX_ZOOM);
-      return;
-    }
+    const makeClusterFitOverlays = (): AMapOverlay[] =>
+      this.amap ? this.clusterFitPoints.map((position) => new this.amap!.Marker({ position })) : [];
 
     const targets: AMapOverlay[] = [];
     if (params.activeTab === "zones" || params.fitZones) {
-      targets.push(...this.entityFitOverlays, ...this.zoneFitOverlays);
-    } else if (this.entityFitOverlays.length > 0) {
-      targets.push(...this.entityFitOverlays);
+      targets.push(...this.entityFitOverlays, ...makeClusterFitOverlays(), ...this.zoneFitOverlays);
+    } else if (this.entityFitOverlays.length > 0 || this.clusterFitPoints.length > 0) {
+      targets.push(...this.entityFitOverlays, ...makeClusterFitOverlays());
     } else {
       targets.push(...this.zoneFitOverlays);
     }
@@ -977,11 +988,14 @@ export class AmapMapRenderer {
     this.zoneFitOverlays = [];
     this.cluster = null;
     this.circleEditor = null;
-    this.hasClusterPoints = false;
+    this.clusterFitPoints = [];
     this.satelliteLayer = null;
     this.roadNetLayer = null;
     this.trafficLayer = null;
+    this.activeLayers = { satellite: false, road_net: false, traffic: false };
     this.currentStyle = null;
+    this.desiredStyle = null;
+    this.desiredLayers = null;
   }
 
   destroy(): void {

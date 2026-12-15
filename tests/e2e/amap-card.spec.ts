@@ -451,6 +451,45 @@ test.describe("HA AMap Card E2E", () => {
       expect(guards.blockedAmapUrls).toEqual([]);
       expect(guards.pageErrors).toEqual([]);
     });
+
+    test("scopes clustered people fitView targets and keeps zone markers clear of right-side controls", async ({
+      page,
+    }) => {
+      const guards = await setupPageGuards(page);
+      await openHarness(page, "layout=panel&theme=dark&snap=half&cluster=1");
+      await waitForMapReady(page);
+
+      const initialTelemetry = await getTelemetry(page);
+      const initialFit = initialTelemetry.fitViewCalls[0];
+      expect(initialFit?.avoid?.[3]).toBe(72);
+      // People tab fits 2 zone occupant stacks + 2 clustered people, excluding empty zones.
+      expect(initialFit?.overlaysCount).toBe(4);
+
+      await page.locator('amap-overview button[data-tab="zones"]').click();
+      await page.waitForTimeout(220);
+
+      const zoneTelemetry = await getTelemetry(page);
+      const latestFit = zoneTelemetry.fitViewCalls[zoneTelemetry.fitViewCalls.length - 1];
+      expect(latestFit?.avoid?.[3]).toBe(72);
+
+      const controlsBox = await getBox(page, "amap-controls");
+      const zoneMarkers = page.locator("ha-amap-card .ha-amap-marker-zone");
+      const zoneMarkerCount = await zoneMarkers.count();
+      expect(zoneMarkerCount).toBe(5);
+
+      for (let i = 0; i < zoneMarkerCount; i += 1) {
+        const markerBox = await zoneMarkers.nth(i).boundingBox();
+        expect(markerBox).not.toBeNull();
+        if (markerBox) {
+          const clearHorizontally = markerBox.x + markerBox.width <= controlsBox.x + 1;
+          const clearVertically = markerBox.y >= controlsBox.bottom;
+          expect(clearHorizontally || clearVertically).toBe(true);
+        }
+      }
+
+      expect(guards.blockedAmapUrls).toEqual([]);
+      expect(guards.pageErrors).toEqual([]);
+    });
   });
 
   test.describe("Desktop compliance, lifecycle, circuit breaker, compact & preview", () => {
@@ -651,7 +690,7 @@ test.describe("HA AMap Card E2E", () => {
 
       let telemetry = await getTelemetry(page);
       expect(telemetry.initCount).toBe(initialCount);
-      expect(telemetry.styles).toContain("amap://styles/darkblue");
+      expect(telemetry.styles).toContain("amap://styles/dark");
       expect(telemetry.styles).toContain("amap://styles/whitesmoke");
 
       await page.locator('amap-controls button[data-control="layers"]').click();

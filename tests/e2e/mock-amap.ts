@@ -709,7 +709,7 @@ class MockMap extends MockEventEmitter implements AMapMap {
     this.zoom = options.zoom ?? DEFAULT_ZOOM;
     const initialCenter = options.center ? toLngLatTuple(options.center) : DEFAULT_CENTER;
     this.center = new MockLngLat(initialCenter[0], initialCenter[1]);
-    this.mapStyle = options.mapStyle ?? "amap://styles/darkblue";
+    this.mapStyle = options.mapStyle ?? "amap://styles/dark";
     this.pitch = options.pitch ?? 0;
 
     this.telemetry.styles.push(this.mapStyle);

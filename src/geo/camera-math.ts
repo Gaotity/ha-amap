@@ -2,6 +2,7 @@ import type { AMapLngLat, AMapLngLatLike, AMapMap, AMapPixel } from "../types/am
 
 export const FOCUS_MAX_ZOOM = 17;
 export const DEFAULT_FOCUS_ZOOM = 15;
+export const RIGHT_CONTROLS_AVOID_PX = 72;
 
 export type CameraLayoutMode = "mobile" | "desktop" | "compact";
 
@@ -50,15 +51,15 @@ export function clampFocusZoom(zoom?: number): number {
  */
 export function computeFitViewAvoid(params: FitViewAvoidParams): FitViewAvoid {
   if (params.layoutMode === "compact") {
-    return [24, 24, 24, 24];
+    return [24, 24, 24, RIGHT_CONTROLS_AVOID_PX];
   }
   if (params.layoutMode === "desktop") {
     const sidebarWidth = params.sidebarCollapsed ? 0 : nonNegativeFinite(params.sidebarWidth);
-    return [24, 32, sidebarWidth + 32, 48];
+    return [24, 32, sidebarWidth + 32, RIGHT_CONTROLS_AVOID_PX];
   }
   // Use a fixed half-sheet height so sheet motion does not shift the camera.
   const halfHeight = nonNegativeFinite(params.halfHeight);
-  return [24, halfHeight + 24, 32, 32];
+  return [56, halfHeight + 48, 44, RIGHT_CONTROLS_AVOID_PX];
 }
 
 export function computeViewportOffsetsForLayout(params: LayoutOffsetsParams): ViewportOffsets {

@@ -1,0 +1,147 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to examine and publish, for example v0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+      - name: Examine tag format and package version
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: ${RELEASE_TAG}"
+            exit 1
+          fi
+
+          pkg_version=$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync("package.json","utf8")).version);')
+          tag_version="${RELEASE_TAG#v}"
+          if [ "$tag_version" != "$pkg_version" ]; then
+            echo "Tag version ${tag_version} does not match package.json version ${pkg_version}"
+            exit 1
+          fi
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Build single-file ESM bundle
+        run: pnpm build
+      - name: Examine single output file in dist
+        run: |
+          test -f dist/ha-amap-card.js
+          file_count=$(find dist -maxdepth 1 -type f | wc -l)
+          if [ "$file_count" -ne 1 ]; then
+            echo "Expected 1 file in dist/, found $file_count:"
+            ls -la dist
+            exit 1
+          fi
+      - name: Examine bundle size, HACS filename, and README preview images
+        run: |
+          gzip_bytes=$(gzip -c dist/ha-amap-card.js | wc -c | tr -d ' ')
+          echo "dist/ha-amap-card.js gzip size: ${gzip_bytes} bytes"
+          if [ "$gzip_bytes" -ge 35840 ]; then
+            echo "Expected gzip size < 35840 bytes, got ${gzip_bytes}"
+            exit 1
+          fi
+
+          hacs_filename=$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync("hacs.json","utf8")).filename);')
+          if [ "$hacs_filename" != "ha-amap-card.js" ] || [ ! -f "dist/${hacs_filename}" ]; then
+            echo "hacs.json filename mismatch or missing dist/${hacs_filename}"
+            exit 1
+          fi
+
+          for img in docs/images/preview-mobile-dark.png docs/images/preview-desktop-dark.png; do
+            test -f "$img"
+            grep -qF "$img" README.md
+          done
+      - name: Do unit tests
+        run: pnpm test:unit
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Do Playwright end-to-end tests
+        run: pnpm test:e2e
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ha-amap-card-bundle
+          path: dist/ha-amap-card.js
+          retention-days: 1
+          if-no-files-found: error
+
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: DeterminateSystems/nix-installer-action@main
+      - name: Evaluate flake outputs
+        run: nix flake check --all-systems --no-build
+      - name: Do offline flake checks
+        run: nix flake check
+
+  publish:
+    needs: [verify, nix]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ha-amap-card-bundle
+          path: dist
+      - name: Examine bundle asset and hacs.json filename
+        run: |
+          hacs_filename=$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync("hacs.json","utf8")).filename);')
+          test "$hacs_filename" = "ha-amap-card.js"
+          test -f "dist/${hacs_filename}"
+      - name: Create or update GitHub release
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/ha-amap-card.js --clobber
+          elif [[ "$RELEASE_TAG" == *-* ]]; then
+            gh release create "$RELEASE_TAG" dist/ha-amap-card.js --title "$RELEASE_TAG" --generate-notes --verify-tag --prerelease
+          else
+            gh release create "$RELEASE_TAG" dist/ha-amap-card.js --title "$RELEASE_TAG" --generate-notes --verify-tag
+          fi
+
+  hacs:
+    needs: [publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: hacs/action@main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          category: "plugin"
