@@ -94,6 +94,27 @@ export interface AMapCircle extends AMapOverlay {
   setOptions(options: Partial<AMapCircleOptions>): void;
 }
 
+export interface AMapPolylineOptions {
+  path: AMapLngLatLike[];
+  strokeColor?: string;
+  strokeOpacity?: number;
+  strokeWeight?: number;
+  strokeStyle?: "solid" | "dashed";
+  lineJoin?: "miter" | "round" | "bevel";
+  lineCap?: "butt" | "round" | "square";
+  showDir?: boolean;
+  dirColor?: string;
+  zIndex?: number;
+  extData?: unknown;
+  bubble?: boolean;
+}
+
+export interface AMapPolyline extends AMapOverlay {
+  setPath(path: AMapLngLatLike[]): void;
+  getPath(): AMapLngLat[];
+  setOptions(options: Partial<AMapPolylineOptions>): void;
+}
+
 export interface AMapMarkerClusterDataItem {
   lnglat: [number, number];
   weight?: number;
@@ -200,6 +221,7 @@ export interface AMapNamespace {
   LngLat: new (lng: number, lat: number) => AMapLngLat;
   Marker: new (options: AMapMarkerOptions) => AMapMarker;
   Circle: new (options: AMapCircleOptions) => AMapCircle;
+  Polyline?: new (options: AMapPolylineOptions) => AMapPolyline;
   MarkerCluster?: new (
     map: AMapMap,
     data: AMapMarkerClusterDataItem[],
@@ -225,6 +247,7 @@ declare global {
     _AMapSecurityConfig?: AMapSecurityConfig;
     AMap?: AMapNamespace;
     customCards?: CustomCardEntry[];
+    loadCardHelpers?: () => Promise<unknown>;
   }
 }
 

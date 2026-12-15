@@ -1,0 +1,664 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AmapTrackLayer } from "../../src/amap/track-layer";
+import "../../src/components/amap-timeline";
+import type {
+  AmapTimeline,
+  HistoryHoursChangeDetail,
+  TimelineFocusPointDetail,
+  TimelineSampleDetail,
+} from "../../src/components/amap-timeline";
+import { parseEntities, type ParsedMapEntity } from "../../src/data/entities";
+import {
+  buildGradientSegments,
+  compressZoneActivity,
+  fetchEntityHistory,
+  formatDurationZh,
+  formatTimeHm,
+  interpolateTrackAtTime,
+  normalizeHistoryEntries,
+  type HistoryTrackPoint,
+} from "../../src/data/history";
+import { gcj02ToBd09, wgs84ToGcj02 } from "../../src/geo/coord-transform";
+import type { AMapMap, AMapNamespace } from "../../src/types/amap";
+import type { HomeAssistant } from "../../src/types/config";
+
+function createTestEntities() {
+  const hass: HomeAssistant = {
+    states: {
+      "zone.home": {
+        entity_id: "zone.home",
+        state: "1",
+        attributes: {
+          friendly_name: "家",
+          latitude: 39.906217,
+          longitude: 116.391275,
+          radius: 150,
+          icon: "mdi:home",
+          persons: ["person.alice"],
+        },
+        last_changed: "2026-12-15T00:00:00Z",
+        last_updated: "2026-12-15T00:00:00Z",
+      },
+      "zone.campus": {
+        entity_id: "zone.campus",
+        state: "0",
+        attributes: {
+          friendly_name: "园区",
+          latitude: 39.95,
+          longitude: 116.45,
+          radius: 400,
+        },
+        last_changed: "2026-12-15T00:00:00Z",
+        last_updated: "2026-12-15T00:00:00Z",
+      },
+      "zone.work": {
+        entity_id: "zone.work",
+        state: "0",
+        attributes: {
+          friendly_name: "公司",
+          latitude: 39.9501,
+          longitude: 116.4501,
+          radius: 80,
+          icon: "mdi:briefcase",
+        },
+        last_changed: "2026-12-15T00:00:00Z",
+        last_updated: "2026-12-15T00:00:00Z",
+      },
+      "person.alice": {
+        entity_id: "person.alice",
+        state: "home",
+        attributes: {
+          friendly_name: "Alice",
+          latitude: 39.906217,
+          longitude: 116.391275,
+        },
+        last_changed: "2026-12-15T08:00:00Z",
+        last_updated: "2026-12-15T08:00:00Z",
+      },
+      "device_tracker.car_bd": {
+        entity_id: "device_tracker.car_bd",
+        state: "not_home",
+        attributes: {
+          friendly_name: "Car",
+          latitude: 31.23,
+          longitude: 121.48,
+        },
+        last_changed: "2026-12-15T08:00:00Z",
+        last_updated: "2026-12-15T08:00:00Z",
+      },
+    },
+  };
+
+  const snapshot = parseEntities(hass, {
+    show_all: true,
+    entities: [{ entity: "device_tracker.car_bd", coord_type: "bd09" }],
+  });
+  return { hass, snapshot };
+}
+
+function makePoints(count: number, startMs = 1_700_000_000_000, stepMs = 60_000): HistoryTrackPoint[] {
+  return Array.from({ length: count }, (_, idx) => ({
+    timestampMs: startMs + idx * stepMs,
+    rawLng: 116.39 + idx * 0.001,
+    rawLat: 39.9 + idx * 0.001,
+    gcjLng: 116.396 + idx * 0.001,
+    gcjLat: 39.901 + idx * 0.001,
+    wgsLng: 116.39 + idx * 0.001,
+    wgsLat: 39.9 + idx * 0.001,
+    state: idx === 0 ? "home" : "not_home",
+    zoneId: idx === 0 ? "zone.home" : null,
+    zoneLabel: idx === 0 ? "家" : null,
+  }));
+}
+
+describe("history data and trajectory helpers", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("skips callWS when hoursToShow <= 0 or hass.callWS is missing", async () => {
+    const { hass, snapshot } = createTestEntities();
+    const alice = snapshot.allById.get("person.alice")!;
+    const callWS = vi.fn();
+    const nowMs = Date.parse("2026-12-15T10:00:00Z");
+
+    const zeroResult = await fetchEntityHistory({
+      hass: { ...hass, callWS },
+      entity: alice,
+      zones: snapshot.zones,
+      hoursToShow: 0,
+      nowMs,
+    });
+
+    expect(callWS).not.toHaveBeenCalled();
+    expect(zeroResult.disabled).toBe(true);
+    expect(zeroResult.hours).toBe(0);
+    expect(zeroResult.points).toEqual([]);
+    expect(zeroResult.segments).toEqual([]);
+    expect(zeroResult.zoneActivity).toEqual([]);
+    expect(zeroResult.fetchedAtMs).toBe(nowMs);
+
+    const noWsResult = await fetchEntityHistory({
+      hass: { states: hass.states },
+      entity: alice,
+      zones: snapshot.zones,
+      hoursToShow: 24,
+      nowMs,
+    });
+    expect(noWsResult.disabled).toBe(false);
+    expect(noWsResult.points).toEqual([]);
+  });
+
+  it("calls history/history_during_period with required flags, parses both formats, filters invalid coords, and converts locally", async () => {
+    const { hass, snapshot } = createTestEntities();
+    const alice = snapshot.allById.get("person.alice")!;
+    const car = snapshot.allById.get("device_tracker.car_bd")!;
+    const nowMs = Date.parse("2026-12-15T12:00:00Z");
+
+    const t1Sec = Date.parse("2026-12-15T09:00:00Z") / 1000;
+    const t2Iso = "2026-12-15T10:00:00Z";
+    const t3Sec = Date.parse("2026-12-15T11:00:00Z") / 1000;
+
+    const callWS = vi.fn(async () => ({
+      "person.alice": [
+        // Out-of-order full state entry
+        {
+          state: "not_home",
+          attributes: { latitude: 39.92, longitude: 116.42 },
+          last_updated: t2Iso,
+          last_changed: t2Iso,
+        },
+        // Invalid (0,0) and out-of-range coordinates must be ignored from points
+        {
+          s: "not_home",
+          a: { latitude: 0, longitude: 0 },
+          lu: t1Sec + 30,
+        },
+        {
+          s: "not_home",
+          a: { latitude: 95, longitude: 185 },
+          lu: t1Sec + 60,
+        },
+        {
+          s: "not_home",
+          a: { latitude: Number.NaN, longitude: 116.4 },
+          lu: t1Sec + 90,
+        },
+        // Compressed entry at 09:00
+        {
+          s: "home",
+          a: { latitude: 39.906217, longitude: 116.391275 },
+          lu: t1Sec,
+        },
+        // Compressed entry at 11:00 using lc fallback
+        {
+          s: "公司",
+          a: { latitude: 39.9501, longitude: 116.4501 },
+          lc: t3Sec,
+        },
+      ],
+    }));
+
+    const result = await fetchEntityHistory({
+      hass: { ...hass, callWS: callWS as unknown as HomeAssistant["callWS"] },
+      entity: alice,
+      zones: snapshot.zones,
+      hoursToShow: 12,
+      nowMs,
+    });
+
+    expect(callWS).toHaveBeenCalledTimes(1);
+    expect(callWS).toHaveBeenCalledWith({
+      type: "history/history_during_period",
+      start_time: new Date(nowMs - 12 * 3_600_000).toISOString(),
+      end_time: new Date(nowMs).toISOString(),
+      entity_ids: ["person.alice"],
+      minimal_response: false,
+      no_attributes: false,
+      significant_changes_only: false,
+    });
+
+    expect(result.disabled).toBe(false);
+    expect(result.points).toHaveLength(3);
+    expect(result.points.map((p) => p.timestampMs)).toEqual([
+      t1Sec * 1000,
+      Date.parse(t2Iso),
+      t3Sec * 1000,
+    ]);
+
+    const [expectedGcjLng, expectedGcjLat] = wgs84ToGcj02(116.42, 39.92);
+    expect(result.points[1]!.gcjLng).toBeCloseTo(expectedGcjLng, 6);
+    expect(result.points[1]!.gcjLat).toBeCloseTo(expectedGcjLat, 6);
+    expect(result.points[1]!.wgsLng).toBe(116.42);
+    expect(result.points[1]!.wgsLat).toBe(39.92);
+    expect(result.points[0]!.zoneId).toBe("zone.home");
+    expect(result.points[2]!.zoneId).toBe("zone.work");
+    expect(result.segments).toHaveLength(16);
+
+    // Do a test of bd09 local coordinate conversion.
+    const [bdLng, bdLat] = gcj02ToBd09(121.48, 31.23);
+    const carWS = vi.fn(async () => ({
+      "device_tracker.car_bd": [
+        { s: "not_home", a: { latitude: bdLat, longitude: bdLng }, lu: t1Sec },
+        { s: "not_home", a: { latitude: bdLat + 0.01, longitude: bdLng + 0.01 }, lu: t3Sec },
+      ],
+    }));
+    const carResult = await fetchEntityHistory({
+      hass: { ...hass, callWS: carWS as unknown as HomeAssistant["callWS"] },
+      entity: car,
+      zones: snapshot.zones,
+      hoursToShow: 6,
+      nowMs,
+    });
+    expect(carResult.points[0]!.gcjLng).toBeCloseTo(121.48, 5);
+    expect(carResult.points[0]!.gcjLat).toBeCloseTo(31.23, 5);
+  });
+
+  it("builds 16-24 contiguous gradient segments with exact 1-point overlap and palette colors", () => {
+    expect(buildGradientSegments([])).toEqual([]);
+    expect(buildGradientSegments(makePoints(1))).toEqual([]);
+
+    const twoSegs = buildGradientSegments(makePoints(2), { isDark: true });
+    expect(twoSegs).toHaveLength(16);
+    expect(twoSegs[0]!.strokeColor).toBe("#67e8f9");
+    expect(twoSegs[15]!.strokeColor).toBe("#6366f1");
+
+    const twentySegs = buildGradientSegments(makePoints(21), { isDark: true });
+    expect(twentySegs).toHaveLength(20);
+    for (let i = 0; i < twentySegs.length - 1; i += 1) {
+      expect(twentySegs[i]!.path.at(-1)).toEqual(twentySegs[i + 1]!.path[0]);
+      expect(twentySegs[i]!.strokeColor).toMatch(/^#[0-9a-f]{6}$/);
+    }
+
+    const lightSegs = buildGradientSegments(makePoints(45), { isDark: false });
+    expect(lightSegs).toHaveLength(24);
+    expect(lightSegs[0]!.strokeColor).toBe("#06b6d4");
+    expect(lightSegs[23]!.strokeColor).toBe("#4f46e5");
+    for (let i = 0; i < lightSegs.length - 1; i += 1) {
+      expect(lightSegs[i]!.path.at(-1)).toEqual(lightSegs[i + 1]!.path[0]);
+    }
+
+    // Equal timestamps fall back to index-based t without NaN
+    const sameTsSegs = buildGradientSegments(makePoints(5, 1000, 0));
+    expect(sameTsSegs).toHaveLength(16);
+    for (const seg of sameTsSegs) {
+      for (const [lng, lat] of seg.path) {
+        expect(Number.isFinite(lng)).toBe(true);
+        expect(Number.isFinite(lat)).toBe(true);
+      }
+    }
+  });
+
+  it("compresses person zoneActivity using state, home, smallest-radius geometry, and merges consecutive places newest-first", () => {
+    const { snapshot } = createTestEntities();
+    const alice = snapshot.allById.get("person.alice")!;
+    const baseMs = Date.parse("2026-12-15T08:00:00Z");
+
+    const entries = normalizeHistoryEntries([
+      // 08:00 -> home via state
+      { s: "home", a: {}, lu: baseMs / 1000 },
+      // 08:20 -> still home geometrically even though state says not_home (merges with 08:00)
+      { s: "not_home", a: { latitude: 39.90622, longitude: 116.39128 }, lu: (baseMs + 20 * 60_000) / 1000 },
+      // 09:00 -> away
+      { s: "not_home", a: { latitude: 39.92, longitude: 116.42 }, lu: (baseMs + 60 * 60_000) / 1000 },
+      // 09:15 -> still away (merges with 09:00)
+      { s: "not_home", a: { latitude: 39.93, longitude: 116.43 }, lu: (baseMs + 75 * 60_000) / 1000 },
+      // 09:30 -> inside both zone.campus (r=400) and zone.work (r=80); smallest radius wins
+      { s: "not_home", a: { latitude: 39.9501, longitude: 116.4501 }, lu: (baseMs + 90 * 60_000) / 1000 },
+      // 11:00 -> state matches zone name "园区"
+      { s: "园区", a: {}, lu: (baseMs + 180 * 60_000) / 1000 },
+    ]);
+
+    const nowMs = baseMs + 240 * 60_000;
+    const activity = compressZoneActivity({
+      entity: alice,
+      entries,
+      zones: snapshot.zones,
+      nowMs,
+    });
+
+    expect(activity).toHaveLength(4);
+    expect(activity.map((item) => item.label)).toEqual(["园区", "公司", "离家", "家"]);
+    expect(activity[0]!.isCurrent).toBe(true);
+    expect(activity[0]!.durationMs).toBe(60 * 60_000);
+    expect(activity[1]!.zoneId).toBe("zone.work");
+    expect(activity[1]!.durationMs).toBe(90 * 60_000);
+    expect(activity[2]!.zoneId).toBeNull();
+    expect(activity[2]!.durationMs).toBe(30 * 60_000);
+    expect(activity[3]!.zoneId).toBe("zone.home");
+    expect(activity[3]!.durationMs).toBe(60 * 60_000);
+  });
+
+  it("compresses zone occupancy transitions from attributes.persons and numeric state newest-first", () => {
+    const { snapshot } = createTestEntities();
+    const homeZone: ParsedMapEntity = snapshot.allById.get("zone.home")!;
+    const baseSec = Date.parse("2026-12-15T08:00:00Z") / 1000;
+
+    const entries = normalizeHistoryEntries([
+      { s: "2", a: { persons: ["person.bob", "person.alice"] }, lu: baseSec },
+      // Reordered identical snapshot merges
+      { s: "2", a: { persons: ["person.alice", "person.bob"] }, lu: baseSec + 600 },
+      { s: "0", a: { persons: [] }, lu: baseSec + 1800 },
+      // Numeric fallback without persons attribute
+      { s: "1", a: {}, lu: baseSec + 3600 },
+    ]);
+
+    const activity = compressZoneActivity({
+      entity: homeZone,
+      entries,
+      zones: snapshot.zones,
+      nowMs: (baseSec + 5400) * 1000,
+      entityNames: { "person.alice": "Alice", "person.bob": "Bob" },
+    });
+
+    expect(activity).toHaveLength(3);
+    expect(activity[0]!.label).toBe("1 人");
+    expect(activity[0]!.isCurrent).toBe(true);
+    expect(activity[0]!.durationMs).toBe(1_800_000);
+    expect(activity[1]!.label).toBe("此地无人");
+    expect(activity[1]!.durationMs).toBe(1_800_000);
+    expect(activity[2]!.label).toBe("2 人（Alice、Bob）");
+    expect(activity[2]!.durationMs).toBe(1_800_000);
+  });
+
+  it("interpolates track coordinates with binary search and formats time/duration", () => {
+    expect(interpolateTrackAtTime([], 1000)).toBeNull();
+
+    const points = makePoints(3, 10_000, 10_000); // 10_000, 20_000, 30_000
+    expect(interpolateTrackAtTime(points, 5_000)!.timestampMs).toBe(10_000);
+    expect(interpolateTrackAtTime(points, 50_000)!.timestampMs).toBe(30_000);
+
+    const mid = interpolateTrackAtTime(points, 15_000)!;
+    expect(mid.gcjLng).toBeCloseTo((points[0]!.gcjLng + points[1]!.gcjLng) / 2, 8);
+    expect(mid.gcjLat).toBeCloseTo((points[0]!.gcjLat + points[1]!.gcjLat) / 2, 8);
+    expect(mid.zoneId).toBe("zone.home");
+
+    const sampleTime = new Date(2026, 11, 15, 8, 5, 0).getTime();
+    expect(formatTimeHm(sampleTime)).toBe("08:05");
+    expect(formatDurationZh(0)).toBe("0分钟");
+    expect(formatDurationZh(25_000)).toBe("<1分钟");
+    expect(formatDurationZh(15 * 60_000)).toBe("15分钟");
+    expect(formatDurationZh(90 * 60_000)).toBe("1小时30分钟");
+    expect(formatDurationZh(2 * 3_600_000)).toBe("2小时");
+    expect(formatDurationZh(26 * 3_600_000)).toBe("1天2小时");
+  });
+});
+
+describe("AmapTrackLayer", () => {
+  it("renders directional polylines, updates playback marker in place via setPosition, and cleans up via map.remove", () => {
+    const polylineInstances: Array<{ opts: Record<string, unknown>; setMap: ReturnType<typeof vi.fn> }> = [];
+    const markerInstances: Array<{
+      opts: Record<string, unknown>;
+      setPosition: ReturnType<typeof vi.fn>;
+      setMap: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    class MockPolyline {
+      opts: Record<string, unknown>;
+      setMap = vi.fn();
+      on = vi.fn();
+      off = vi.fn();
+      constructor(opts: Record<string, unknown>) {
+        this.opts = opts;
+        polylineInstances.push(this);
+      }
+    }
+
+    class MockMarker {
+      opts: Record<string, unknown>;
+      setPosition = vi.fn();
+      setMap = vi.fn();
+      on = vi.fn();
+      off = vi.fn();
+      constructor(opts: Record<string, unknown>) {
+        this.opts = opts;
+        markerInstances.push(this);
+      }
+    }
+
+    const add = vi.fn();
+    const remove = vi.fn();
+    const mockMap = { add, remove } as unknown as AMapMap;
+    const mockAmap = {
+      Polyline: MockPolyline,
+      Marker: MockMarker,
+    } as unknown as AMapNamespace;
+
+    const layer = new AmapTrackLayer();
+    const segments = buildGradientSegments(makePoints(20));
+    layer.setTrack(mockAmap, mockMap, segments);
+
+    expect(polylineInstances).toHaveLength(19);
+    expect(polylineInstances[0]!.opts.showDir).toBe(true);
+    expect(polylineInstances[0]!.opts.strokeWeight).toBe(7);
+    expect(polylineInstances[0]!.opts.strokeOpacity).toBe(0.92);
+    expect(polylineInstances[0]!.opts.lineJoin).toBe("round");
+    expect(polylineInstances[0]!.opts.lineCap).toBe("round");
+    expect(polylineInstances[0]!.opts.zIndex).toBe(45);
+    expect(polylineInstances[18]!.opts.zIndex).toBe(63);
+    expect(polylineInstances[0]!.opts.extData).toBe("track:segment");
+    expect(add).toHaveBeenCalledTimes(1);
+
+    // Replacing track removes previous polylines via map.remove without setMap(null)
+    layer.setTrack(mockAmap, mockMap, segments.slice(0, 2));
+    expect(remove).toHaveBeenCalledWith(polylineInstances.slice(0, 19));
+    for (const poly of polylineInstances) {
+      expect(poly.setMap).not.toHaveBeenCalled();
+    }
+
+    // Playback marker creation and in-place setPosition updates
+    layer.setPlaybackSample(mockAmap, mockMap, {
+      timestampMs: 1000,
+      gcjLng: 116.4,
+      gcjLat: 39.9,
+      state: "not_home",
+      zoneId: null,
+      zoneLabel: null,
+    });
+    expect(markerInstances).toHaveLength(1);
+    expect(markerInstances[0]!.opts.anchor).toBe("center");
+    expect(markerInstances[0]!.opts.zIndex).toBe(180);
+    expect(markerInstances[0]!.opts.extData).toBe("track:playback");
+
+    layer.setPlaybackSample(mockAmap, mockMap, {
+      timestampMs: 2000,
+      gcjLng: 116.41,
+      gcjLat: 39.91,
+      state: "not_home",
+      zoneId: null,
+      zoneLabel: null,
+    });
+    expect(markerInstances).toHaveLength(1);
+    expect(markerInstances[0]!.setPosition).toHaveBeenCalledWith([116.41, 39.91]);
+
+    // Clearing removes polylines and marker via map.remove
+    layer.clear(mockMap);
+    expect(remove).toHaveBeenCalledTimes(3);
+    expect(markerInstances[0]!.setMap).not.toHaveBeenCalled();
+
+    // Passing null sample removes playback marker
+    layer.setPlaybackSample(mockAmap, mockMap, {
+      timestampMs: 3000,
+      gcjLng: 116.42,
+      gcjLat: 39.92,
+      state: "not_home",
+      zoneId: null,
+      zoneLabel: null,
+    });
+    expect(markerInstances).toHaveLength(2);
+    layer.setPlaybackSample(mockAmap, mockMap, null);
+    expect(remove).toHaveBeenLastCalledWith(markerInstances[1]);
+  });
+});
+
+describe("<amap-timeline>", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("renders nothing when hoursToShow <= 0", async () => {
+    const el = document.createElement("amap-timeline") as AmapTimeline;
+    el.hoursToShow = 0;
+    document.body.appendChild(el);
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector(".card")).toBeNull();
+  });
+
+  it("stops pointerdown/touchstart propagation on slider, cycles speed, handles activity clicks, and plays/stops via rAF", async () => {
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const cancelSpy = vi.fn((id: number) => {
+      rafCallbacks.delete(id);
+    });
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", cancelSpy);
+
+    const parent = document.createElement("div");
+    const parentPointerSpy = vi.fn();
+    const parentTouchSpy = vi.fn();
+    parent.addEventListener("pointerdown", parentPointerSpy);
+    parent.addEventListener("touchstart", parentTouchSpy);
+
+    const el = document.createElement("amap-timeline") as AmapTimeline;
+    const points = makePoints(10, 1_700_000_000_000, 60_000);
+    el.entityId = "person.alice";
+    el.hoursToShow = 24;
+    el.points = points;
+    el.zoneActivity = [
+      {
+        key: "zone:zone.home:1",
+        zoneId: "zone.home",
+        label: "家",
+        zoneColor: "#03a9f4",
+        startMs: points[0]!.timestampMs,
+        endMs: points[5]!.timestampMs,
+        durationMs: 300_000,
+        isCurrent: false,
+        gcjLng: points[0]!.gcjLng,
+        gcjLat: points[0]!.gcjLat,
+      },
+    ];
+    parent.appendChild(el);
+    document.body.appendChild(parent);
+    await el.updateComplete;
+
+    // Hours selector emits history-hours-change
+    const hoursEvents: HistoryHoursChangeDetail[] = [];
+    el.addEventListener("history-hours-change", (e) => {
+      hoursEvents.push((e as CustomEvent<HistoryHoursChangeDetail>).detail);
+    });
+    (el.shadowRoot!.querySelector('[data-hours="12"]') as HTMLButtonElement).click();
+    expect(hoursEvents).toEqual([{ hours: 12 }]);
+
+    // Slider stops pointerdown & touchstart propagation
+    const slider = el.shadowRoot!.querySelector('[data-control="timeline-slider"]') as HTMLInputElement;
+    slider.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
+    slider.dispatchEvent(new Event("touchstart", { bubbles: true, composed: true }));
+    expect(parentPointerSpy).not.toHaveBeenCalled();
+    expect(parentTouchSpy).not.toHaveBeenCalled();
+
+    // Slider input emits interpolated sample at 50%
+    const scrubSamples: TimelineSampleDetail[] = [];
+    const onScrub = (e: Event) => {
+      scrubSamples.push((e as CustomEvent<TimelineSampleDetail>).detail);
+    };
+    el.addEventListener("timeline-sample", onScrub);
+    slider.value = "500";
+    slider.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(scrubSamples).toHaveLength(1);
+    expect(scrubSamples[0]!.sample?.timestampMs).toBe(
+      points[0]!.timestampMs + (points[9]!.timestampMs - points[0]!.timestampMs) * 0.5,
+    );
+    el.removeEventListener("timeline-sample", onScrub);
+
+    // Light theme sets data-theme attribute
+    el.darkMode = false;
+    await el.updateComplete;
+    expect(el.getAttribute("data-theme")).toBe("light");
+
+    // Speed cycles 1× -> 2× -> 4× -> 1×
+    const speedBtn = el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement;
+    expect(speedBtn.textContent?.trim()).toBe("1×");
+    speedBtn.click();
+    await el.updateComplete;
+    expect(speedBtn.textContent?.trim()).toBe("2×");
+    speedBtn.click();
+    await el.updateComplete;
+    expect(speedBtn.textContent?.trim()).toBe("4×");
+
+    // Activity click emits timeline-sample and timeline-focus-point
+    const samples: TimelineSampleDetail[] = [];
+    const focusPoints: TimelineFocusPointDetail[] = [];
+    el.addEventListener("timeline-sample", (e) => {
+      samples.push((e as CustomEvent<TimelineSampleDetail>).detail);
+    });
+    el.addEventListener("timeline-focus-point", (e) => {
+      focusPoints.push((e as CustomEvent<TimelineFocusPointDetail>).detail);
+    });
+    (el.shadowRoot!.querySelector(".act-row") as HTMLButtonElement).click();
+    expect(samples).toHaveLength(1);
+    expect(focusPoints).toHaveLength(1);
+    expect(focusPoints[0]!.gcjLng).toBeCloseTo(points[0]!.gcjLng, 6);
+
+    // Play with 4x speed (12s / 4 = 3s full span; dt clamped to <= 100ms)
+    samples.length = 0;
+    const playBtn = el.shadowRoot!.querySelector('[data-action="timeline-play"]') as HTMLButtonElement;
+    playBtn.click();
+    await el.updateComplete;
+    expect(samples).toHaveLength(1); // initial frame
+    expect(rafCallbacks.size).toBe(1);
+
+    const stepRaf = (ts: number) => {
+      const entries = Array.from(rafCallbacks.entries());
+      rafCallbacks.clear();
+      for (const [, cb] of entries) {
+        cb(ts);
+      }
+    };
+
+    // First callback establishes baseline frame time
+    stepRaf(1000);
+    // Large 5000ms gap clamps to 100ms -> progress += 400 / 12000 = 1/30
+    stepRaf(6000);
+    expect(samples).toHaveLength(2);
+    expect(Number(slider.value) || 0).toBeLessThan(1000);
+
+    // Advance 30 steps of 100ms to reach 100% and auto-stop
+    let now = 6000;
+    for (let i = 0; i < 35 && rafCallbacks.size > 0; i += 1) {
+      now += 100;
+      stepRaf(now);
+    }
+    await el.updateComplete;
+    expect(rafCallbacks.size).toBe(0);
+    expect(slider.value).toBe("1000");
+
+    // Reset stops and emits null sample
+    (el.shadowRoot!.querySelector('[data-action="timeline-reset"]') as HTMLButtonElement).click();
+    await el.updateComplete;
+    expect(samples.at(-1)).toEqual({ sample: null });
+    expect(slider.value).toBe("0");
+
+    // Start playback again and verify entityId change + disconnect cancel rAF
+    playBtn.click();
+    await el.updateComplete;
+    expect(rafCallbacks.size).toBe(1);
+    el.entityId = "person.bob";
+    await el.updateComplete;
+    expect(cancelSpy).toHaveBeenCalled();
+
+    playBtn.click();
+    await el.updateComplete;
+    el.remove();
+    expect(cancelSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+});

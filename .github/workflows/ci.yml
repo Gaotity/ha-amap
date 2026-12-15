@@ -41,8 +41,8 @@ jobs:
         run: |
           gzip_bytes=$(gzip -c dist/ha-amap-card.js | wc -c | tr -d ' ')
           echo "dist/ha-amap-card.js gzip size: ${gzip_bytes} bytes"
-          if [ "$gzip_bytes" -ge 35840 ]; then
-            echo "Expected gzip size < 35840 bytes, got ${gzip_bytes}"
+          if [ "$gzip_bytes" -ge 51200 ]; then
+            echo "Expected gzip size < 51200 bytes, got ${gzip_bytes}"
             exit 1
           fi
 

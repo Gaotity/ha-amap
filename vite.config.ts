@@ -7,7 +7,10 @@ function collapseCssText(text: string): string {
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/\s+/g, " ")
     .replace(/\s*([{;}])\s*/g, "$1")
-    .replace(/([:,])\s+/g, "$1");
+    .replace(/([:,])\s+/g, "$1")
+    .replace(/;}/g, "}")
+    .replace(/\b0\.(\d)/g, ".$1")
+    .replace(/#([0-9a-fA-F])\1([0-9a-fA-F])\2([0-9a-fA-F])\3\b/g, "#$1$2$3");
 }
 
 function collapseHtmlText(text: string): string {
@@ -15,7 +18,11 @@ function collapseHtmlText(text: string): string {
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/>\s*\r?\n\s*</g, "><")
     .replace(/\s*\r?\n\s*/g, " ")
-    .replace(/ {2,}/g, " ");
+    .replace(/ {2,}/g, " ")
+    .replace(/>\s+</g, "><")
+    .replace(/>\s+$/g, ">")
+    .replace(/^\s+</g, "<")
+    .replace(/^\s+>/g, ">");
 }
 
 /**
@@ -103,6 +110,7 @@ function compactLitEsmPlugin(): Plugin {
           minifyWhitespace: true,
           minifyIdentifiers: true,
           minifySyntax: true,
+          charset: "utf8",
           target: "es2022",
           format: "esm",
           legalComments: "none",

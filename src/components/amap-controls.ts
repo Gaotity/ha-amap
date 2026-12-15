@@ -16,7 +16,7 @@ export class AmapControls extends LitElement {
     clusterEnabled: { type: Boolean },
     layers: { type: Object },
     viewMode: { type: String },
-    _layersOpen: { state: true },
+    _lo: { state: true },
   };
 
   static styles = css`
@@ -31,17 +31,17 @@ export class AmapControls extends LitElement {
       align-items: flex-end;
       gap: 8px;
       font-family: inherit;
-      --_bg: var(--ha-card-background, var(--card-background-color, #1c1c1c));
-      --_fg: var(--primary-text-color, #e1e1e1);
-      --_bdr: var(--divider-color, rgba(255, 255, 255, 0.12));
-      --_sh: 0 2px 10px rgba(0, 0, 0, 0.28);
+      --b: var(--ha-card-background, var(--card-background-color, #1c1c1c));
+      --f: var(--primary-text-color, #e1e1e1);
+      --r: var(--divider-color, rgba(255, 255, 255, 0.12));
+      --h: 0 2px 10px rgba(0, 0, 0, 0.28);
     }
 
     :host([data-theme="light"]) {
-      --_bg: var(--ha-card-background, var(--card-background-color, #ffffff));
-      --_fg: var(--primary-text-color, #212121);
-      --_bdr: var(--divider-color, rgba(0, 0, 0, 0.1));
-      --_sh: 0 2px 10px rgba(0, 0, 0, 0.14);
+      --b: var(--ha-card-background, var(--card-background-color, #ffffff));
+      --f: var(--primary-text-color, #212121);
+      --r: var(--divider-color, rgba(0, 0, 0, 0.1));
+      --h: 0 2px 10px rgba(0, 0, 0, 0.14);
     }
 
     .stack {
@@ -55,9 +55,9 @@ export class AmapControls extends LitElement {
       flex-direction: column;
       border-radius: 10px;
       overflow: hidden;
-      background: var(--_bg);
-      border: 1px solid var(--_bdr);
-      box-shadow: var(--_sh);
+      background: var(--b);
+      border: 1px solid var(--r);
+      box-shadow: var(--h);
     }
 
     .ctrl-btn {
@@ -70,7 +70,7 @@ export class AmapControls extends LitElement {
       align-items: center;
       justify-content: center;
       background: transparent;
-      color: var(--_fg);
+      color: var(--f);
       cursor: pointer;
       transition: background-color 140ms ease, color 140ms ease;
     }
@@ -90,7 +90,7 @@ export class AmapControls extends LitElement {
     .divider {
       height: 1px;
       width: 100%;
-      background: var(--_bdr);
+      background: var(--r);
     }
 
     .layers-anchor {
@@ -106,8 +106,8 @@ export class AmapControls extends LitElement {
       min-width: 132px;
       padding: 6px;
       border-radius: 12px;
-      background: var(--_bg);
-      border: 1px solid var(--_bdr);
+      background: var(--b);
+      border: 1px solid var(--r);
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
       display: flex;
       flex-direction: column;
@@ -123,7 +123,7 @@ export class AmapControls extends LitElement {
       border: 0;
       border-radius: 8px;
       background: transparent;
-      color: var(--_fg);
+      color: var(--f);
       font-size: 13px;
       line-height: 1.2;
       white-space: nowrap;
@@ -159,18 +159,18 @@ export class AmapControls extends LitElement {
   clusterEnabled = true;
   layers: LayerVisibility = { satellite: false, road_net: false, traffic: false };
   viewMode: ViewMode = "2D";
-  private _layersOpen = false;
+  private _lo = false;
 
   connectedCallback(): void {
     super.connectedCallback();
-    document.addEventListener("pointerdown", this._onDocumentPointerDown, { capture: true });
-    document.addEventListener("keydown", this._onDocumentKeyDown);
+    document.addEventListener("pointerdown", this._onPd, { capture: true });
+    document.addEventListener("keydown", this._onKd);
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    document.removeEventListener("pointerdown", this._onDocumentPointerDown, { capture: true });
-    document.removeEventListener("keydown", this._onDocumentKeyDown);
+    document.removeEventListener("pointerdown", this._onPd, { capture: true });
+    document.removeEventListener("keydown", this._onKd);
   }
 
   protected updated(changed: Map<string, unknown>): void {
@@ -179,58 +179,30 @@ export class AmapControls extends LitElement {
     }
   }
 
-  private _onDocumentPointerDown = (event: PointerEvent): void => {
-    if (this._layersOpen && !event.composedPath().includes(this)) {
-      this._layersOpen = false;
+  private _onPd = (event: PointerEvent): void => {
+    if (this._lo && !event.composedPath().includes(this)) {
+      this._lo = false;
     }
   };
 
-  private _onDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === "Escape" && this._layersOpen) {
-      this._layersOpen = false;
+  private _onKd = (event: KeyboardEvent): void => {
+    if (event.key === "Escape" && this._lo) {
+      this._lo = false;
     }
   };
 
-  private _emit(eventName: string): void {
-    this.dispatchEvent(new CustomEvent(eventName, { bubbles: true, composed: true }));
-  }
-
-  private _selectStandardVector(): void {
-    this._emitLayers({ ...this.layers, satellite: false, road_net: false });
-  }
-
-  private _toggleSatelliteRoadNet(): void {
-    const nextSatellite = !this.layers.satellite;
-    this._emitLayers({ ...this.layers, satellite: nextSatellite, road_net: nextSatellite });
-  }
-
-  private _toggleTraffic(): void {
-    this._emitLayers({ ...this.layers, traffic: !this.layers.traffic });
-  }
-
-  private _emitLayers(layers: LayerVisibility): void {
-    this.dispatchEvent(
-      new CustomEvent<LayersChangeDetail>("layers-change", {
-        detail: { layers },
-        bubbles: true,
-        composed: true,
-      }),
-    );
-  }
-
-  private _toggleViewMode(): void {
-    const nextMode: ViewMode = this.viewMode === "2D" ? "3D" : "2D";
-    this.dispatchEvent(
-      new CustomEvent<ViewModeChangeDetail>("view-mode-change", {
-        detail: { viewMode: nextMode },
-        bubbles: true,
-        composed: true,
-      }),
-    );
+  private _emit(eventName: string, detail?: unknown): void {
+    this.dispatchEvent(new CustomEvent(eventName, { detail, bubbles: true, composed: true }));
   }
 
   protected render() {
     const hasLayerOverlay = this.layers.satellite || this.layers.traffic || this.viewMode === "3D";
+    const menuItems = [
+      ["vector", "标准矢量", !this.layers.satellite, () => this._emit("layers-change", { layers: { ...this.layers, satellite: false, road_net: false } } satisfies LayersChangeDetail)],
+      ["satellite", "卫星+路网", this.layers.satellite, () => { const s = !this.layers.satellite; this._emit("layers-change", { layers: { ...this.layers, satellite: s, road_net: s } } satisfies LayersChangeDetail); }],
+      ["traffic", "实时路况", this.layers.traffic, () => this._emit("layers-change", { layers: { ...this.layers, traffic: !this.layers.traffic } } satisfies LayersChangeDetail)],
+      ["view-mode", `2D/3D (${this.viewMode})`, this.viewMode === "3D", () => this._emit("view-mode-change", { viewMode: this.viewMode === "2D" ? "3D" : "2D" } satisfies ViewModeChangeDetail)],
+    ] as const;
 
     return html`
       <div class="stack">
@@ -286,53 +258,24 @@ export class AmapControls extends LitElement {
         </div>
 
         <div class="layers-anchor">
-          ${this._layersOpen
+          ${this._lo
             ? html`
                 <div class="popover" role="menu" aria-label="地图图层">
-                  <button
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked=${String(!this.layers.satellite)}
-                    class=${!this.layers.satellite ? "layer-item active" : "layer-item"}
-                    data-layer="vector"
-                    @click=${this._selectStandardVector}
-                  >
-                    <span>标准矢量</span>
-                    <span class="dot"></span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked=${String(this.layers.satellite)}
-                    class=${this.layers.satellite ? "layer-item active" : "layer-item"}
-                    data-layer="satellite"
-                    @click=${this._toggleSatelliteRoadNet}
-                  >
-                    <span>卫星+路网</span>
-                    <span class="dot"></span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked=${String(this.layers.traffic)}
-                    class=${this.layers.traffic ? "layer-item active" : "layer-item"}
-                    data-layer="traffic"
-                    @click=${this._toggleTraffic}
-                  >
-                    <span>实时路况</span>
-                    <span class="dot"></span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked=${String(this.viewMode === "3D")}
-                    class=${this.viewMode === "3D" ? "layer-item active" : "layer-item"}
-                    data-layer="view-mode"
-                    @click=${this._toggleViewMode}
-                  >
-                    <span>2D/3D (${this.viewMode})</span>
-                    <span class="dot"></span>
-                  </button>
+                  ${menuItems.map(
+                    ([id, label, active, onClick]) => html`
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked=${String(active)}
+                        class=${active ? "layer-item active" : "layer-item"}
+                        data-layer=${id}
+                        @click=${onClick}
+                      >
+                        <span>${label}</span>
+                        <span class="dot"></span>
+                      </button>
+                    `,
+                  )}
                 </div>
               `
             : nothing}
@@ -340,13 +283,13 @@ export class AmapControls extends LitElement {
           <div class="group">
             <button
               type="button"
-              class=${this._layersOpen || hasLayerOverlay ? "ctrl-btn active" : "ctrl-btn"}
+              class=${this._lo || hasLayerOverlay ? "ctrl-btn active" : "ctrl-btn"}
               data-control="layers"
               aria-label="地图图层"
-              aria-expanded=${String(this._layersOpen)}
+              aria-expanded=${String(this._lo)}
               title="地图图层"
               @click=${() => {
-                this._layersOpen = !this._layersOpen;
+                this._lo = !this._lo;
               }}
             >
               ${renderCardIcon("layers", 20)}

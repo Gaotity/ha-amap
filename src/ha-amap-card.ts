@@ -4,6 +4,7 @@ import {
   type CircuitBreakerSnapshot,
   type InitTrigger,
 } from "./amap/circuit-breaker";
+import { GeocoderService } from "./amap/geocoder-service";
 import { AmapMapRenderer } from "./amap/map-renderer";
 import type { PluginAllowlistContext } from "./amap/plugin-allowlist";
 import "./components/amap-controls";
@@ -15,8 +16,14 @@ import type {
   SidebarLayoutChangeDetail,
   TabChangeDetail,
 } from "./components/amap-overview";
+import type {
+  HistoryHoursChangeDetail,
+  TimelineFocusPointDetail,
+  TimelineSampleDetail,
+} from "./components/amap-timeline";
 import {
   DEFAULT_CARD_TYPE,
+  DEFAULT_HOURS_TO_SHOW,
   computeCardSize,
   getHaAmapCardConfigForm,
   getStubConfig,
@@ -24,6 +31,13 @@ import {
   normalizeConfig,
 } from "./config/schema";
 import { parseEntities, type ParsedEntitiesSnapshot } from "./data/entities";
+import {
+  buildGradientSegments,
+  fetchEntityHistory,
+  type HistoryTrackPoint,
+  type ZoneActivityItem,
+} from "./data/history";
+import { registerHaAmapCardEditor } from "./editor/ha-amap-card-editor";
 import type { CameraLayoutMode } from "./geo/camera-math";
 import type { SheetDetent } from "./gesture/sheet-gesture";
 import { renderCardIcon } from "./icons";
@@ -101,165 +115,52 @@ function buildOverlaySignature(snapshot: ParsedEntitiesSnapshot): string {
 export class HaAmapCard extends LitElement {
   static properties = {
     layout: { type: String },
-    _config: { state: true },
-    _snapshot: { state: true },
-    _darkMode: { state: true },
-    _layoutMode: { state: true },
-    _containerHeight: { state: true },
-    _activeTab: { state: true },
-    _selectedEntityId: { state: true },
-    _sheetDetent: { state: true },
-    _sidebarCollapsed: { state: true },
-    _clusterEnabled: { state: true },
-    _layers: { state: true },
-    _viewMode: { state: true },
-    _circuitSnapshot: { state: true },
-    _mapErrorMessage: { state: true },
+    _cfg: { state: true },
+    _snap: { state: true },
+    _dk: { state: true },
+    _lm: { state: true },
+    _ch: { state: true },
+    _tab: { state: true },
+    _sel: { state: true },
+    _sd: { state: true },
+    _sbc: { state: true },
+    _cl: { state: true },
+    _ly: { state: true },
+    _vm: { state: true },
+    _cs: { state: true },
+    _me: { state: true },
+    _hrs: { state: true },
+    _hl: { state: true },
+    _he: { state: true },
+    _hp: { state: true },
+    _za: { state: true },
+    _ga: { state: true },
+    _gl: { state: true },
   };
 
   static styles = css`
-    :host {
-      display: block;
-      position: relative;
-      width: 100%;
-      height: 100%;
-      min-height: 120px;
-      contain: layout style;
-      overflow: hidden;
-      background: var(--primary-background-color, #11131a);
-      color: var(--primary-text-color, #e5e7eb);
-      font-family: inherit;
-      --panel-bleed-bottom: 0px;
-      --amap-left-clear: 0px;
-      --amap-bottom-clear: 0px;
-      --_card-bg: var(--ha-card-background, var(--card-background-color, #1c1c1c));
-      --_fg: var(--primary-text-color, #f3f4f6);
-      --_sub: var(--secondary-text-color, #9ca3af);
-      --_bdr: var(--divider-color, rgba(255, 255, 255, 0.12));
-      --_backdrop: radial-gradient(circle at 25% 20%, rgba(3, 169, 244, 0.14), rgba(17, 19, 26, 0.92) 70%);
-    }
-
-    :host([data-theme="light"]) {
-      --_card-bg: var(--ha-card-background, var(--card-background-color, #ffffff));
-      --_fg: var(--primary-text-color, #1f2937);
-      --_sub: var(--secondary-text-color, #4b5563);
-      --_bdr: var(--divider-color, rgba(0, 0, 0, 0.1));
-      --_backdrop: radial-gradient(circle at 25% 20%, rgba(3, 169, 244, 0.12), rgba(244, 246, 250, 0.94) 70%);
-    }
-
-    :host([data-panel="true"]) {
-      --panel-bleed-bottom: var(--view-container-inset-bottom, 0px);
-    }
-
-    .map-slot-wrap {
-      position: absolute;
-      inset: 0;
-      z-index: 1;
-    }
-
-    ::slotted([slot="map"]) {
-      width: 100%;
-      height: 100%;
-      display: block;
-    }
-
-    .overlay-root {
-      position: absolute;
-      inset: 0;
-      z-index: 2;
-      pointer-events: none;
-    }
-
-    .status-backdrop {
-      position: absolute;
-      inset: 0;
-      z-index: 6;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-      pointer-events: auto;
-      background: var(--_backdrop);
-      box-sizing: border-box;
-    }
-
-    .status-card {
-      width: min(380px, 100%);
-      padding: 20px;
-      border-radius: 16px;
-      background: var(--_card-bg);
-      color: var(--_fg);
-      border: 1px solid var(--_bdr);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      box-sizing: border-box;
-    }
-
-    .status-head {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-size: 16px;
-      font-weight: 700;
-    }
-
-    .status-icon {
-      width: 36px;
-      height: 36px;
-      border-radius: 10px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex: 0 0 36px;
-      background: rgba(3, 169, 244, 0.16);
-      color: var(--primary-color, #03a9f4);
-    }
-
-    .status-icon.error {
-      background: rgba(239, 68, 68, 0.18);
-      color: #ef4444;
-    }
-
-    .status-desc {
-      margin: 0;
-      font-size: 13px;
-      line-height: 1.5;
-      color: var(--_sub);
-    }
-
-    .status-list {
-      margin: 0;
-      padding-inline-start: 18px;
-      font-size: 12px;
-      line-height: 1.6;
-      color: var(--_sub);
-    }
-
-    .status-meta {
-      font-size: 12px;
-      padding: 8px 10px;
-      border-radius: 10px;
-      background: rgba(127, 127, 127, 0.12);
-    }
-
-    .retry-btn {
-      align-self: flex-start;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      height: 36px;
-      padding: 0 14px;
-      border: 0;
-      border-radius: 10px;
-      background: var(--primary-color, #03a9f4);
-      color: #ffffff;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-    }
+    :host{display:block;position:relative;width:100%;height:100%;min-height:120px;contain:layout style;overflow:hidden;background:var(--primary-background-color,#11131a);color:var(--primary-text-color,#e5e7eb);font-family:inherit;--panel-bleed-bottom:0px;--amap-left-clear:0px;--amap-bottom-clear:0px;--cb:var(--ha-card-background,var(--card-background-color,#1c1c1c));--fg:var(--primary-text-color,#f3f4f6);--sb:var(--secondary-text-color,#9ca3af);--bd:var(--divider-color,rgba(255,255,255,.12));--bk:radial-gradient(circle at 25% 20%,rgba(3,169,244,.14),rgba(17,19,26,.92) 70%)}
+    :host([data-theme=light]){--cb:var(--ha-card-background,var(--card-background-color,#fff));--fg:var(--primary-text-color,#1f2937);--sb:var(--secondary-text-color,#4b5563);--bd:var(--divider-color,rgba(0,0,0,.1));--bk:radial-gradient(circle at 25% 20%,rgba(3,169,244,.12),rgba(244,246,250,.94) 70%)}
+    :host([data-panel=true]){--panel-bleed-bottom:var(--view-container-inset-bottom,0px)}
+    .map-slot-wrap,.overlay-root,.status-backdrop{position:absolute;inset:0}
+    .map-slot-wrap{z-index:1}
+    ::slotted([slot=map]){width:100%;height:100%;display:block}
+    .overlay-root{z-index:2;pointer-events:none}
+    .status-backdrop{z-index:6;display:flex;align-items:center;justify-content:center;padding:20px;pointer-events:auto;background:var(--bk);box-sizing:border-box}
+    .status-card{width:min(380px,100%);padding:20px;border-radius:16px;background:var(--cb);color:var(--fg);border:1px solid var(--bd);box-shadow:0 12px 32px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:12px;box-sizing:border-box}
+    .status-head{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700}
+    .status-icon{width:36px;height:36px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;flex:0 0 36px;background:rgba(3,169,244,.16);color:var(--primary-color,#03a9f4)}
+    .status-icon.error{background:rgba(239,68,68,.18);color:#ef4444}
+    .status-desc{margin:0;font-size:13px;line-height:1.5;color:var(--sb)}
+    .status-list{margin:0;padding-inline-start:18px;font-size:12px;line-height:1.6;color:var(--sb)}
+    .status-meta{font-size:12px;padding:8px 10px;border-radius:10px;background:rgba(127,127,127,.12)}
+    .retry-btn{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border:0;border-radius:10px;background:var(--primary-color,#03a9f4);color:#fff;font-size:13px;font-weight:600;cursor:pointer}
   `;
+
+  static getConfigElement(): HTMLElement {
+    registerHaAmapCardEditor();
+    return document.createElement("ha-amap-card-editor");
+  }
 
   static getConfigForm(): HaConfigForm {
     return getHaAmapCardConfigForm();
@@ -271,61 +172,81 @@ export class HaAmapCard extends LitElement {
 
   layout?: string;
 
-  private _config: ResolvedHaAmapCardConfig = normalizeConfig({ type: DEFAULT_CARD_TYPE });
-  private _snapshot: ParsedEntitiesSnapshot = EMPTY_SNAPSHOT;
-  private _darkMode = true;
-  private _layoutMode: CameraLayoutMode = "mobile";
-  private _isPanel = true;
-  private _containerWidth = 0;
-  private _containerHeight = 0;
-  private _activeTab: TabId = "people";
-  private _selectedEntityId: string | null = null;
-  private _sheetDetent: SheetDetent = "half";
-  private _sheetVisibleHeight = 0;
-  private _sheetHalfHeight = 0;
-  private _sidebarWidth = DEFAULT_SIDEBAR_WIDTH_PX;
-  private _sidebarCollapsed = false;
-  private _clusterEnabled = true;
-  private _layers: LayerVisibility = { satellite: false, road_net: false, traffic: false };
-  private _viewMode: ViewMode = "2D";
-  private _circuitSnapshot: CircuitBreakerSnapshot = mapInitCircuitBreaker.getSnapshot();
-  private _mapErrorMessage: string | null = null;
+  private _cfg: ResolvedHaAmapCardConfig = normalizeConfig({ type: DEFAULT_CARD_TYPE });
+  private _snap: ParsedEntitiesSnapshot = EMPTY_SNAPSHOT;
+  private _dk = true;
+  private _lm: CameraLayoutMode = "mobile";
+  private _pn = true;
+  private _cw = 0;
+  private _ch = 0;
+  private _tab: TabId = "people";
+  private _sel: string | null = null;
+  private _sd: SheetDetent = "half";
+  private _svh = 0;
+  private _shh = 0;
+  private _sbw = DEFAULT_SIDEBAR_WIDTH_PX;
+  private _sbc = false;
+  private _cl = true;
+  private _ly: LayerVisibility = { satellite: false, road_net: false, traffic: false };
+  private _vm: ViewMode = "2D";
+  private _cs: CircuitBreakerSnapshot = mapInitCircuitBreaker.getSnapshot();
+  private _me: string | null = null;
+  private _hrs = DEFAULT_HOURS_TO_SHOW;
+  private _hl = false;
+  private _he: string | null = null;
+  private _hp: HistoryTrackPoint[] = [];
+  private _za: ZoneActivityItem[] = [];
+  private _ga: Record<string, string> = {};
+  private _gl = false;
 
   private _hass?: HomeAssistant;
-  private _lightHost: HTMLElement | null = null;
-  private _resizeObserver?: ResizeObserver;
-  private _renderer: AmapMapRenderer;
-  private _autofitPaused = false;
-  private _needsInitialFit = true;
-  private _contextLostPendingRecovery = false;
-  private _lastOverlaySignature = "";
-  private _activeConfigKeySignature = "";
-  private _initInFlight: Promise<void> | null = null;
-  private _retryTimer?: number;
+  private _lh: HTMLElement | null = null;
+  private _ro?: ResizeObserver;
+  private _rn: AmapMapRenderer;
+  private readonly _geo = new GeocoderService();
+  private _afp = false;
+  private _nif = true;
+  private _clr = false;
+  private _los = "";
+  private _aks = "";
+  private _iif: Promise<void> | null = null;
+  private _rtm?: number;
+  private _hSeq = 0;
+  private _gSeq = 0;
+  private _gKeys = new Map<string, string>();
 
   constructor() {
     super();
-    this._renderer = new AmapMapRenderer(
+    this._rn = new AmapMapRenderer(
       {
-        onSelectEntity: (entityId) => this._handleSelectEntity(entityId),
+        onSelectEntity: (entityId) => this._selEnt(entityId),
         onCircuitStateChange: (snapshot) => {
-          this._circuitSnapshot = snapshot;
-          this._syncHostAttributes();
+          this._cs = snapshot;
+          this._sync();
         },
         onMapReady: () => {
-          this._mapErrorMessage = null;
-          this._contextLostPendingRecovery = false;
-          this._renderMapEntities();
-          if (this._needsInitialFit && this._config.auto_fit && !this._autofitPaused) {
-            this._needsInitialFit = false;
-            this._fitAll(true);
+          this._me = null;
+          this._clr = false;
+          this._renMap();
+          if (this._nif && this._cfg.auto_fit && !this._afp) {
+            this._nif = false;
+            this._fit(true);
+          }
+          if (this._sel && this._hp.length >= 2) {
+            const selected = this._snap.allById.get(this._sel);
+            if (selected && selected.domain !== "zone") {
+              this._rn.setTrack(buildGradientSegments(this._hp, { isDark: this._dk }));
+            }
+          }
+          if (this._cfg.enable_geocoder) {
+            void this._runGeo();
           }
         },
         onMapError: (error) => {
-          this._mapErrorMessage = error.message;
+          this._me = error.message;
         },
         onContextLost: () => {
-          this._contextLostPendingRecovery = true;
+          this._clr = true;
         },
       },
       mapInitCircuitBreaker,
@@ -339,42 +260,70 @@ export class HaAmapCard extends LitElement {
   set hass(value: HomeAssistant | undefined) {
     this._hass = value;
     const nextDark = this._resolveDarkMode(value);
-    const themeChanged = nextDark !== this._darkMode;
-    this._darkMode = nextDark;
+    const themeChanged = nextDark !== this._dk;
+    this._dk = nextDark;
 
-    this._refreshEntities();
+    this._refEnt();
 
     if (themeChanged) {
-      this._renderer.setTheme(
-        this._darkMode,
-        this._config.dark_map_style,
-        this._config.light_map_style,
+      this._rn.setTheme(
+        this._dk,
+        this._cfg.dark_map_style,
+        this._cfg.light_map_style,
       );
-      this._renderMapEntities();
+      this._renMap();
+      if (this._sel && this._hp.length >= 2) {
+        const selected = this._snap.allById.get(this._sel);
+        if (selected && selected.domain !== "zone") {
+          this._rn.setTrack(buildGradientSegments(this._hp, { isDark: this._dk }));
+        }
+      }
     }
-    this._syncHostAttributes();
+    this._sync();
   }
 
   setConfig(rawConfig: HaAmapCardConfig): void {
     const resolved = normalizeConfig(rawConfig);
-    const prevKeySignature = this._activeConfigKeySignature;
+    const prevKeySignature = this._aks;
+    const prevHours = this._cfg.hours_to_show;
+    const prevEntitiesSig = JSON.stringify(this._cfg.entities);
+    const prevEnableGeocoder = this._cfg.enable_geocoder;
+    const prevGridMeters = this._cfg.geocoder_grid_meters;
     const nextKeySignature = `${resolved.amap_key}|${resolved.security_js_code}|${resolved.service_host ?? ""}`;
 
-    this._config = resolved;
-    this._activeTab = resolved.default_tab;
-    this._sheetDetent = resolved.default_sheet_snap;
-    this._layers = { ...resolved.default_layers };
-    this._clusterEnabled = resolved.cluster_markers;
-    this._viewMode = resolved.view_mode;
-    this._darkMode = this._resolveDarkMode(this._hass);
-    this._activeConfigKeySignature = nextKeySignature;
+    this._cfg = resolved;
+    this._tab = resolved.default_tab;
+    this._sd = resolved.default_sheet_snap;
+    this._ly = { ...resolved.default_layers };
+    this._cl = resolved.cluster_markers;
+    this._vm = resolved.view_mode;
+    this._hrs = resolved.hours_to_show;
+    this._dk = this._resolveDarkMode(this._hass);
+    this._aks = nextKeySignature;
+    this._geo.configure({ dailyCap: resolved.geocoder_daily_cap });
 
-    this._refreshEntities();
-    this._syncHostAttributes();
+    if (!resolved.enable_geocoder) {
+      this._rstGeo();
+    } else if (!prevEnableGeocoder || prevGridMeters !== resolved.geocoder_grid_meters) {
+      this._gKeys.clear();
+    }
+
+    this._refEnt();
+    this._sync();
+
+    if (this._hrs <= 0) {
+      this._clrHist();
+    } else if (
+      this._sel &&
+      (prevHours !== resolved.hours_to_show || prevEntitiesSig !== JSON.stringify(resolved.entities))
+    ) {
+      void this._loadHist(this._sel);
+    }
 
     if (!resolved.amap_key) {
-      if (this._renderer.isInitialized()) {
-        this._renderer.destroy();
+      this._clrHist();
+      if (this._rn.isInitialized()) {
+        this._rn.destroy();
       }
       return;
     }
@@ -382,30 +331,30 @@ export class HaAmapCard extends LitElement {
     if (
       this.isConnected &&
       prevKeySignature !== nextKeySignature &&
-      this._containerWidth > 0 &&
-      this._containerHeight > 0
+      this._cw > 0 &&
+      this._ch > 0
     ) {
-      if (this._renderer.isInitialized()) {
-        this._renderer.destroy();
+      if (this._rn.isInitialized()) {
+        this._rn.destroy();
       }
-      this._needsInitialFit = true;
-      void this._ensureMapInitialized("mount");
-    } else if (this._renderer.isInitialized()) {
-      this._renderer.setTheme(
-        this._darkMode,
-        this._config.dark_map_style,
-        this._config.light_map_style,
+      this._nif = true;
+      void this._initMap("mount");
+    } else if (this._rn.isInitialized()) {
+      this._rn.setTheme(
+        this._dk,
+        this._cfg.dark_map_style,
+        this._cfg.light_map_style,
       );
-      this._renderer.setLayers(this._layers);
-      this._renderer.getMap()?.setPitch?.(this._viewMode === "3D" ? 45 : 0, false, 250);
-      this._renderMapEntities();
-    } else if (this._initInFlight) {
-      this._renderer.setTheme(
-        this._darkMode,
-        this._config.dark_map_style,
-        this._config.light_map_style,
+      this._rn.setLayers(this._ly);
+      this._rn.getMap()?.setPitch?.(this._vm === "3D" ? 45 : 0, false, 250);
+      this._renMap();
+    } else if (this._iif) {
+      this._rn.setTheme(
+        this._dk,
+        this._cfg.dark_map_style,
+        this._cfg.light_map_style,
       );
-      this._renderer.setLayers(this._layers);
+      this._rn.setLayers(this._ly);
     }
   }
 
@@ -414,62 +363,67 @@ export class HaAmapCard extends LitElement {
   }
 
   getCardSize(): number {
-    return computeCardSize(this._config);
+    return computeCardSize(this._cfg);
   }
 
   connectedCallback(): void {
     super.connectedCallback();
-    this._ensureLightDomNodes();
-    this._circuitSnapshot = mapInitCircuitBreaker.getSnapshot();
-    this._attachGlobalListeners();
-    this._startResizeObserver();
-    this._syncHostAttributes();
+    this._mkLight();
+    this._cs = mapInitCircuitBreaker.getSnapshot();
+    window.addEventListener("online", this._onOn);
+    document.addEventListener("visibilitychange", this._onVis);
+    this._startRo();
+    this._sync();
 
     if (
-      this._config.amap_key &&
-      this._containerWidth > 0 &&
-      this._containerHeight > 0 &&
-      !this._renderer.isInitialized()
+      this._cfg.amap_key &&
+      this._cw > 0 &&
+      this._ch > 0 &&
+      !this._rn.isInitialized()
     ) {
-      void this._ensureMapInitialized("mount");
+      void this._initMap("mount");
     }
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this._resizeObserver?.disconnect();
-    this._resizeObserver = undefined;
-    this._detachGlobalListeners();
-    this._clearRetryTimer();
-    this._initInFlight = null;
-    this._renderer.destroy();
+    this._ro?.disconnect();
+    this._ro = undefined;
+    window.removeEventListener("online", this._onOn);
+    document.removeEventListener("visibilitychange", this._onVis);
+    this._clrRt();
+    this._clrHist();
+    this._gSeq += 1;
+    this._geo.clearPending();
+    this._iif = null;
+    this._rn.destroy();
   }
 
-  private _clearRetryTimer(): void {
-    if (this._retryTimer !== undefined) {
-      window.clearTimeout(this._retryTimer);
-      this._retryTimer = undefined;
+  private _clrRt(): void {
+    if (this._rtm !== undefined) {
+      window.clearTimeout(this._rtm);
+      this._rtm = undefined;
     }
   }
 
   protected updated(changed: Map<string, unknown>): void {
     if (changed.has("layout")) {
-      this._updateLayoutMetrics(this._containerWidth, this._containerHeight);
+      this._updLay(this._cw, this._ch);
     }
-    this._syncHostAttributes();
+    this._sync();
   }
 
   private _resolveDarkMode(hass?: HomeAssistant): boolean {
-    if (this._config.theme_mode === "dark") {
+    if (this._cfg.theme_mode === "dark") {
       return true;
     }
-    if (this._config.theme_mode === "light") {
+    if (this._cfg.theme_mode === "light") {
       return false;
     }
     return Boolean(hass?.themes?.darkMode ?? false);
   }
 
-  private _resolveIsPanel(height: number): boolean {
+  private _isPan(height: number): boolean {
     if (this.layout === "panel") {
       return true;
     }
@@ -482,15 +436,15 @@ export class HaAmapCard extends LitElement {
     return height === 0 || height >= COMPACT_HEIGHT_THRESHOLD_PX;
   }
 
-  private _getPluginContext(): PluginAllowlistContext {
+  private _pCtx(): PluginAllowlistContext {
     return {
-      enableGeocoder: this._config.enable_geocoder,
-      enableZoneEdit: this._config.enable_zone_edit,
+      enableGeocoder: this._cfg.enable_geocoder,
+      enableZoneEdit: this._cfg.enable_zone_edit,
       isAdmin: Boolean(this._hass?.user?.is_admin),
     };
   }
 
-  private _ensureLightDomNodes(): void {
+  private _mkLight(): void {
     if (!this.querySelector(`:scope > style[${LOGO_GUARD_STYLE_ATTR}]`)) {
       const style = document.createElement("style");
       style.setAttribute(LOGO_GUARD_STYLE_ATTR, "true");
@@ -500,7 +454,7 @@ export class HaAmapCard extends LitElement {
 
     const existingHost = this.querySelector(":scope > .amap-light-host");
     if (existingHost instanceof HTMLElement) {
-      this._lightHost = existingHost;
+      this._lh = existingHost;
     } else {
       const host = document.createElement("div");
       host.setAttribute("slot", "map");
@@ -508,132 +462,122 @@ export class HaAmapCard extends LitElement {
       host.style.cssText =
         "width:100%;height:100%;position:relative;display:block;touch-action:none;";
       this.appendChild(host);
-      this._lightHost = host;
+      this._lh = host;
     }
   }
 
-  private _attachGlobalListeners(): void {
-    window.addEventListener("online", this._onWindowOnline);
-    document.addEventListener("visibilitychange", this._onVisibilityChange);
-  }
-
-  private _detachGlobalListeners(): void {
-    window.removeEventListener("online", this._onWindowOnline);
-    document.removeEventListener("visibilitychange", this._onVisibilityChange);
-  }
-
-  private _onWindowOnline = (): void => {
-    this._circuitSnapshot = mapInitCircuitBreaker.getSnapshot();
-    if (this._circuitSnapshot.state === "OPEN") {
+  private _onOn = (): void => {
+    this._cs = mapInitCircuitBreaker.getSnapshot();
+    if (this._cs.state === "OPEN") {
       return;
     }
     if (
-      this._config.amap_key &&
-      !this._renderer.isInitialized() &&
-      this._containerWidth > 0 &&
-      this._containerHeight > 0
+      this._cfg.amap_key &&
+      !this._rn.isInitialized() &&
+      this._cw > 0 &&
+      this._ch > 0
     ) {
-      void this._ensureMapInitialized("online");
+      void this._initMap("online");
     }
   };
 
-  private _onVisibilityChange = (): void => {
+  private _onVis = (): void => {
     if (document.visibilityState !== "visible") {
       return;
     }
-    this._circuitSnapshot = mapInitCircuitBreaker.getSnapshot();
-    if (this._circuitSnapshot.state === "OPEN") {
+    this._cs = mapInitCircuitBreaker.getSnapshot();
+    if (this._cs.state === "OPEN") {
       return;
     }
     if (
-      this._config.amap_key &&
-      (this._contextLostPendingRecovery || !this._renderer.isInitialized()) &&
-      this._containerWidth > 0 &&
-      this._containerHeight > 0
+      this._cfg.amap_key &&
+      (this._clr || !this._rn.isInitialized()) &&
+      this._cw > 0 &&
+      this._ch > 0
     ) {
-      this._contextLostPendingRecovery = false;
-      void this._ensureMapInitialized("visibility");
+      this._clr = false;
+      void this._initMap("visibility");
     }
   };
 
-  private _startResizeObserver(): void {
+  private _startRo(): void {
     if (typeof ResizeObserver === "undefined") {
       return;
     }
-    this._resizeObserver?.disconnect();
-    this._resizeObserver = new ResizeObserver((entries) => {
+    this._ro?.disconnect();
+    this._ro = new ResizeObserver((entries) => {
       const entry = entries[0];
       const width = Math.round(entry?.contentRect.width ?? this.clientWidth);
       const height = Math.round(entry?.contentRect.height ?? this.clientHeight);
-      this._handleResize(width, height);
+      this._onRsz(width, height);
     });
-    this._resizeObserver.observe(this);
+    this._ro.observe(this);
 
     const rect = this.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
-      this._handleResize(Math.round(rect.width), Math.round(rect.height));
+      this._onRsz(Math.round(rect.width), Math.round(rect.height));
     }
   }
 
-  private _handleResize(width: number, height: number): void {
-    const wasZero = this._containerWidth <= 0 || this._containerHeight <= 0;
-    this._containerWidth = width;
-    this._containerHeight = height;
+  private _onRsz(width: number, height: number): void {
+    const wasZero = this._cw <= 0 || this._ch <= 0;
+    this._cw = width;
+    this._ch = height;
 
     if (width <= 0 || height <= 0) {
       return;
     }
 
-    this._updateLayoutMetrics(width, height);
+    this._updLay(width, height);
 
-    if (this._renderer.isInitialized()) {
-      this._renderer.resize();
-      if (wasZero && this._needsInitialFit && this._config.auto_fit && !this._autofitPaused) {
-        this._needsInitialFit = false;
-        this._fitAll(true);
+    if (this._rn.isInitialized()) {
+      this._rn.resize();
+      if (wasZero && this._nif && this._cfg.auto_fit && !this._afp) {
+        this._nif = false;
+        this._fit(true);
       }
       return;
     }
 
-    if (this._config.amap_key && mapInitCircuitBreaker.getState() !== "OPEN") {
-      void this._ensureMapInitialized(wasZero ? "resize" : "mount");
+    if (this._cfg.amap_key && mapInitCircuitBreaker.getState() !== "OPEN") {
+      void this._initMap(wasZero ? "resize" : "mount");
     }
   }
 
-  private _updateLayoutMetrics(width: number, height: number): void {
-    const isPanel = this._resolveIsPanel(height);
-    this._isPanel = isPanel;
+  private _updLay(width: number, height: number): void {
+    const isPanel = this._isPan(height);
+    this._pn = isPanel;
 
     if (!isPanel && height > 0 && height < COMPACT_HEIGHT_THRESHOLD_PX) {
-      this._layoutMode = "compact";
+      this._lm = "compact";
     } else if (width > MOBILE_WIDTH_THRESHOLD_PX) {
-      this._layoutMode = "desktop";
+      this._lm = "desktop";
     } else {
-      this._layoutMode = "mobile";
+      this._lm = "mobile";
     }
 
     if (height > 0) {
-      this._sheetHalfHeight = Math.round(height * 0.5);
-      if (this._sheetVisibleHeight === 0) {
-        this._sheetVisibleHeight = this._sheetHalfHeight;
+      this._shh = Math.round(height * 0.5);
+      if (this._svh === 0) {
+        this._svh = this._shh;
       }
     }
 
-    this._updateLogoClearance();
-    this._syncHostAttributes();
+    this._updLogo();
+    this._sync();
   }
 
-  private _updateLogoClearance(): void {
+  private _updLogo(): void {
     let leftClear = 0;
     let bottomClear = 0;
 
-    if (this._layoutMode === "mobile") {
-      const half = this._sheetHalfHeight || Math.round(this._containerHeight * 0.5);
-      const visible = this._sheetVisibleHeight || half;
+    if (this._lm === "mobile") {
+      const half = this._shh || Math.round(this._ch * 0.5);
+      const visible = this._svh || half;
       bottomClear = Math.min(visible, half) + 6;
-    } else if (this._layoutMode === "desktop") {
+    } else if (this._lm === "desktop") {
       bottomClear = 8;
-      leftClear = this._sidebarCollapsed ? 0 : this._sidebarWidth + 16;
+      leftClear = this._sbc ? 0 : this._sbw + 16;
     } else {
       bottomClear = 4;
       leftClear = 4;
@@ -643,165 +587,170 @@ export class HaAmapCard extends LitElement {
     this.style.setProperty("--amap-bottom-clear", `${Math.max(0, Math.round(bottomClear))}px`);
   }
 
-  private _syncHostAttributes(): void {
-    this.setAttribute("data-layout-mode", this._layoutMode);
-    this.setAttribute("data-circuit-state", this._circuitSnapshot.state);
-    this.setAttribute("data-tab", this._activeTab);
+  private _sync(): void {
+    this.setAttribute("data-layout-mode", this._lm);
+    this.setAttribute("data-circuit-state", this._cs.state);
+    this.setAttribute("data-tab", this._tab);
     this.setAttribute(
       "data-detent",
-      this._layoutMode === "mobile" ? this._sheetDetent : "none",
+      this._lm === "mobile" ? this._sd : "none",
     );
-    this.setAttribute("data-theme", this._darkMode ? "dark" : "light");
-    this.setAttribute("data-panel", String(this._isPanel));
+    this.setAttribute("data-theme", this._dk ? "dark" : "light");
+    this.setAttribute("data-panel", String(this._pn));
   }
 
-  private _refreshEntities(): void {
+  private _refEnt(): void {
     if (!this._hass) {
-      this._snapshot = EMPTY_SNAPSHOT;
+      this._snap = EMPTY_SNAPSHOT;
       return;
     }
 
-    const nextSnapshot = parseEntities(this._hass, this._config);
-    this._snapshot = nextSnapshot;
+    const nextSnapshot = parseEntities(this._hass, this._cfg);
+    this._snap = nextSnapshot;
 
-    if (!nextSnapshot.availableTabs.includes(this._activeTab)) {
-      this._activeTab = nextSnapshot.availableTabs[0] ?? "people";
+    if (!nextSnapshot.availableTabs.includes(this._tab)) {
+      this._tab = nextSnapshot.availableTabs[0] ?? "people";
     }
-    if (this._selectedEntityId && !nextSnapshot.allById.has(this._selectedEntityId)) {
-      this._selectedEntityId = null;
+    if (this._sel && !nextSnapshot.allById.has(this._sel)) {
+      this._sel = null;
+      this._clrHist();
     }
 
     const nextSig = buildOverlaySignature(nextSnapshot);
-    if (nextSig !== this._lastOverlaySignature) {
-      this._lastOverlaySignature = nextSig;
-      this._renderMapEntities();
-      if (this._needsInitialFit && this._renderer.isInitialized() && this._config.auto_fit && !this._autofitPaused) {
-        this._needsInitialFit = false;
-        this._fitAll(true);
+    if (nextSig !== this._los) {
+      this._los = nextSig;
+      this._renMap();
+      if (this._nif && this._rn.isInitialized() && this._cfg.auto_fit && !this._afp) {
+        this._nif = false;
+        this._fit(true);
       }
+    }
+
+    if (this._cfg.enable_geocoder) {
+      void this._runGeo();
     }
   }
 
-  private _ensureMapInitialized(trigger: InitTrigger): Promise<void> {
-    if (!this._config.amap_key || !this._lightHost) {
+  private _initMap(trigger: InitTrigger): Promise<void> {
+    if (!this._cfg.amap_key || !this._lh) {
       return Promise.resolve();
     }
-    if (this._renderer.isInitialized() && !this._contextLostPendingRecovery) {
+    if (this._rn.isInitialized() && !this._clr) {
       return Promise.resolve();
     }
-    if (this._initInFlight) {
-      return this._initInFlight;
+    if (this._iif) {
+      return this._iif;
     }
 
-    this._circuitSnapshot = mapInitCircuitBreaker.getSnapshot();
-    if (this._circuitSnapshot.state === "OPEN") {
-      this._syncHostAttributes();
+    this._cs = mapInitCircuitBreaker.getSnapshot();
+    if (this._cs.state === "OPEN") {
+      this._sync();
       return Promise.resolve();
     }
 
-    const activeStyle = this._darkMode
-      ? this._config.dark_map_style
-      : this._config.light_map_style;
+    const activeStyle = this._dk
+      ? this._cfg.dark_map_style
+      : this._cfg.light_map_style;
 
     const runInit = async (): Promise<void> => {
       try {
-        if (!this._lightHost) {
+        if (!this._lh) {
           return;
         }
-        const initialized = await this._renderer.init({
-          lightHost: this._lightHost,
-          amapKey: this._config.amap_key,
-          securityJsCode: this._config.security_js_code,
-          serviceHost: this._config.service_host,
+        const initialized = await this._rn.init({
+          lightHost: this._lh,
+          amapKey: this._cfg.amap_key,
+          securityJsCode: this._cfg.security_js_code,
+          serviceHost: this._cfg.service_host,
           mapStyle: activeStyle,
-          viewMode: this._viewMode,
-          zoom: this._config.default_zoom,
-          layers: this._layers,
-          clusterMarkers: this._clusterEnabled,
-          pluginContext: this._getPluginContext(),
+          viewMode: this._vm,
+          zoom: this._cfg.default_zoom,
+          layers: this._ly,
+          clusterMarkers: this._cl,
+          pluginContext: this._pCtx(),
           trigger,
         });
 
-        this._circuitSnapshot = mapInitCircuitBreaker.getSnapshot();
-        this._syncHostAttributes();
+        this._cs = mapInitCircuitBreaker.getSnapshot();
+        this._sync();
 
         if (initialized && this.isConnected) {
-          this._clearRetryTimer();
-          this._renderer.setTheme(
-            this._darkMode,
-            this._config.dark_map_style,
-            this._config.light_map_style,
+          this._clrRt();
+          this._rn.setTheme(
+            this._dk,
+            this._cfg.dark_map_style,
+            this._cfg.light_map_style,
           );
-          this._renderer.setLayers(this._layers);
-          if (this._viewMode === "3D") {
-            this._renderer.getMap()?.setPitch?.(45, false, 0);
+          this._rn.setLayers(this._ly);
+          if (this._vm === "3D") {
+            this._rn.getMap()?.setPitch?.(45, false, 0);
           }
-          this._renderMapEntities();
-          if (this._needsInitialFit && this._config.auto_fit && !this._autofitPaused) {
-            this._needsInitialFit = false;
-            this._fitAll(true);
+          this._renMap();
+          if (this._nif && this._cfg.auto_fit && !this._afp) {
+            this._nif = false;
+            this._fit(true);
           }
         } else if (
           !initialized &&
           this.isConnected &&
-          this._config.amap_key &&
-          this._circuitSnapshot.state === "CLOSED" &&
-          this._retryTimer === undefined
+          this._cfg.amap_key &&
+          this._cs.state === "CLOSED" &&
+          this._rtm === undefined
         ) {
-          this._retryTimer = window.setTimeout(() => {
-            this._retryTimer = undefined;
+          this._rtm = window.setTimeout(() => {
+            this._rtm = undefined;
             if (this.isConnected && mapInitCircuitBreaker.getState() === "CLOSED") {
-              void this._ensureMapInitialized("retry");
+              void this._initMap("retry");
             }
           }, 80);
         }
       } finally {
-        if (this._initInFlight === promise) {
-          this._initInFlight = null;
+        if (this._iif === promise) {
+          this._iif = null;
         }
       }
     };
 
     const promise = runInit();
-    this._initInFlight = promise;
+    this._iif = promise;
     return promise;
   }
 
-  private _renderMapEntities(): void {
-    if (!this._renderer.isInitialized()) {
+  private _renMap(): void {
+    if (!this._rn.isInitialized()) {
       return;
     }
-    this._renderer.renderEntities({
-      snapshot: this._snapshot,
-      activeTab: this._activeTab,
-      selectedEntityId: this._selectedEntityId,
+    this._rn.renderEntities({
+      snapshot: this._snap,
+      activeTab: this._tab,
+      selectedEntityId: this._sel,
       config: {
-        show_zone_radius: this._config.show_zone_radius,
-        cluster_markers: this._clusterEnabled,
-        theme_mode: this._config.theme_mode,
+        show_zone_radius: this._cfg.show_zone_radius,
+        cluster_markers: this._cl,
+        theme_mode: this._cfg.theme_mode,
       },
-      isDark: this._darkMode,
+      isDark: this._dk,
     });
   }
 
-  private _fitAll(immediately: boolean): void {
-    if (!this._renderer.isInitialized()) {
+  private _fit(immediately: boolean): void {
+    if (!this._rn.isInitialized()) {
       return;
     }
-    this._renderer.fitAll({
-      snapshot: this._snapshot,
-      activeTab: this._activeTab,
-      layoutMode: this._layoutMode,
-      halfHeight: this._sheetHalfHeight || Math.round(this._containerHeight * 0.5),
-      sidebarWidth: this._sidebarWidth,
-      sidebarCollapsed: this._sidebarCollapsed,
-      fitZones: this._activeTab === "zones" || this._config.fit_zones,
+    this._rn.fitAll({
+      snapshot: this._snap,
+      activeTab: this._tab,
+      layoutMode: this._lm,
+      halfHeight: this._shh || Math.round(this._ch * 0.5),
+      sidebarWidth: this._sbw,
+      sidebarCollapsed: this._sbc,
+      fitZones: this._tab === "zones" || this._cfg.fit_zones,
       immediately,
     });
   }
 
-  private _handleSelectEntity(entityId: string): void {
-    if (this._layoutMode === "compact") {
+  private _selEnt(entityId: string): void {
+    if (this._lm === "compact") {
       this.dispatchEvent(
         new CustomEvent("hass-more-info", {
           detail: { entityId },
@@ -812,115 +761,282 @@ export class HaAmapCard extends LitElement {
       return;
     }
 
-    this._selectedEntityId = entityId;
-    this._autofitPaused = true;
+    this._sel = entityId;
+    this._afp = true;
 
-    if (this._layoutMode === "mobile") {
-      this._sheetDetent = "half";
-      const half = this._sheetHalfHeight || Math.round(this._containerHeight * 0.5);
-      this._sheetVisibleHeight = half;
-      this._updateLogoClearance();
+    if (this._lm === "mobile") {
+      this._sd = "half";
+      const half = this._shh || Math.round(this._ch * 0.5);
+      this._svh = half;
+      this._updLogo();
     }
 
-    this._renderMapEntities();
-    this._syncHostAttributes();
+    this._renMap();
+    this._sync();
 
-    const entity = this._snapshot.allById.get(entityId);
+    const entity = this._snap.allById.get(entityId);
     if (entity && entity.hasLocation) {
-      const halfHeight = this._sheetHalfHeight || Math.round(this._containerHeight * 0.5);
-      this._renderer.focusEntity(entity, {
-        layoutMode: this._layoutMode,
-        sheetVisibleHeight: this._layoutMode === "mobile" ? halfHeight : this._sheetVisibleHeight,
+      const halfHeight = this._shh || Math.round(this._ch * 0.5);
+      this._rn.focusEntity(entity, {
+        layoutMode: this._lm,
+        sheetVisibleHeight: this._lm === "mobile" ? halfHeight : this._svh,
         halfHeight,
-        sidebarWidth: this._sidebarWidth,
-        sidebarCollapsed: this._sidebarCollapsed,
+        sidebarWidth: this._sbw,
+        sidebarCollapsed: this._sbc,
       });
     }
+
+    void this._loadHist(entityId);
   }
 
-  private _onTabChange(event: CustomEvent<TabChangeDetail>): void {
-    this._activeTab = event.detail.tab;
-    this._selectedEntityId = null;
-    this._renderMapEntities();
-    this._syncHostAttributes();
+  private _clrHist(bumpSeq = true, error: string | null = null): void {
+    if (bumpSeq) {
+      this._hSeq += 1;
+    }
+    this._hl = false;
+    this._he = error;
+    this._hp = [];
+    this._za = [];
+    this._rn.clearTrack();
+  }
 
-    if (this._config.auto_fit && !this._autofitPaused) {
-      this._fitAll(false);
+  private async _loadHist(entityId: string): Promise<void> {
+    const seq = ++this._hSeq;
+    const entity = this._snap.allById.get(entityId);
+    if (!entity || this._hrs <= 0 || !this._hass?.callWS) {
+      this._clrHist(false);
+      return;
+    }
+
+    this._clrHist(false);
+    this._hl = true;
+
+    try {
+      const res = await fetchEntityHistory({
+        hass: this._hass,
+        entity,
+        zones: this._snap.zones,
+        hoursToShow: this._hrs,
+        isDark: this._dk,
+      });
+      if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
+        return;
+      }
+      this._hl = false;
+      this._hp = res.points;
+      this._za = res.zoneActivity;
+      if (entity.domain === "zone") {
+        this._rn.clearTrack();
+      } else {
+        this._rn.setTrack(res.segments);
+      }
+    } catch (error) {
+      if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
+        return;
+      }
+      this._clrHist(false, error instanceof Error ? error.message : "历史轨迹加载失败");
     }
   }
 
-  private _onBackToList(): void {
-    this._selectedEntityId = null;
-    this._renderMapEntities();
+  private _onHrs(event: CustomEvent<HistoryHoursChangeDetail>): void {
+    const hours = event.detail.hours;
+    if (!Number.isFinite(hours)) {
+      return;
+    }
+    this._hrs = Math.max(0, hours);
+    if (this._hrs <= 0) {
+      this._clrHist();
+      return;
+    }
+    if (this._sel) {
+      void this._loadHist(this._sel);
+    }
   }
 
-  private _onSheetHeightChange(event: CustomEvent<SheetHeightChangeDetail>): void {
-    this._sheetVisibleHeight = event.detail.sheetVisibleHeight;
+  private _onSample(event: CustomEvent<TimelineSampleDetail>): void {
+    const s = event.detail.sample;
+    this._rn.setPlaybackPoint(s, {
+      label: s?.zoneLabel ?? s?.state ?? undefined,
+      isDark: this._dk,
+    });
+  }
+
+  private _onFocusPt(event: CustomEvent<TimelineFocusPointDetail>): void {
+    const sel = this._sel ? this._snap.allById.get(this._sel) : undefined;
+    if (!sel) {
+      return;
+    }
+    const half = this._shh || Math.round(this._ch * 0.5);
+    this._rn.focusEntity(
+      { ...sel, hasLocation: true, gcjLng: event.detail.gcjLng, gcjLat: event.detail.gcjLat },
+      {
+        layoutMode: this._lm,
+        sheetVisibleHeight: this._lm === "mobile" ? half : this._svh,
+        halfHeight: half,
+        sidebarWidth: this._sbw,
+        sidebarCollapsed: this._sbc,
+      },
+    );
+  }
+
+  private _rstGeo(): void {
+    this._gSeq += 1;
+    this._geo.clearPending();
+    this._gKeys.clear();
+    if (Object.keys(this._ga).length > 0) {
+      this._ga = {};
+    }
+    this._gl = false;
+  }
+
+  private async _runGeo(): Promise<void> {
+    if (!this._cfg.enable_geocoder) {
+      return;
+    }
+    const seq = this._gSeq;
+    const amap = this._rn.getAmapNamespace();
+    const gm = this._cfg.geocoder_grid_meters;
+    this._gl = this._geo.getBudgetStatus().locked;
+
+    let pruned = false;
+    const nextMap = { ...this._ga };
+
+    for (const ent of [...this._snap.people, ...this._snap.devices]) {
+      if (!ent.hasLocation || ent.gcjLng === null || ent.gcjLat === null) {
+        continue;
+      }
+      if (ent.currentZoneId !== null) {
+        if (ent.entityId in nextMap) {
+          delete nextMap[ent.entityId];
+          pruned = true;
+        }
+        this._gKeys.delete(ent.entityId);
+        continue;
+      }
+      const sig = `${ent.gcjLng}:${ent.gcjLat}:${gm}`;
+      if (this._gKeys.get(ent.entityId) === sig) {
+        continue;
+      }
+      const res = await this._geo.lookup({
+        entityId: ent.entityId,
+        gcjLng: ent.gcjLng,
+        gcjLat: ent.gcjLat,
+        currentZoneId: ent.currentZoneId,
+        enableGeocoder: true,
+        gridMeters: gm,
+        amap,
+      });
+      if (!this.isConnected || !this._cfg.enable_geocoder || seq !== this._gSeq) {
+        return;
+      }
+      if (res.locked || this._geo.getBudgetStatus().locked) {
+        this._gl = true;
+      }
+      if (res.status === "cache_hit" || res.status === "geocoded" || res.status === "budget_locked") {
+        this._gKeys.set(ent.entityId, sig);
+      }
+      if (res.address) {
+        if (this._ga[ent.entityId] !== res.address) {
+          this._ga = { ...this._ga, [ent.entityId]: res.address };
+        }
+      } else if (res.status === "budget_locked" && ent.entityId in this._ga) {
+        const copy = { ...this._ga };
+        delete copy[ent.entityId];
+        this._ga = copy;
+      }
+    }
+
+    if (pruned) {
+      this._ga = nextMap;
+    }
+  }
+
+  private _onTab(event: CustomEvent<TabChangeDetail>): void {
+    this._tab = event.detail.tab;
+    this._sel = null;
+    this._clrHist();
+    this._renMap();
+    this._sync();
+
+    if (this._cfg.auto_fit && !this._afp) {
+      this._fit(false);
+    }
+  }
+
+  private _onBack(): void {
+    this._sel = null;
+    this._clrHist();
+    this._renMap();
+  }
+
+  private _onShH(event: CustomEvent<SheetHeightChangeDetail>): void {
+    this._svh = event.detail.sheetVisibleHeight;
     if (event.detail.halfHeight > 0) {
-      this._sheetHalfHeight = event.detail.halfHeight;
+      this._shh = event.detail.halfHeight;
     }
-    this._updateLogoClearance();
+    this._updLogo();
   }
 
-  private _onSheetSnapChange(event: CustomEvent<SheetSnapChangeDetail>): void {
-    this._sheetDetent = event.detail.detent;
-    this._syncHostAttributes();
+  private _onShS(event: CustomEvent<SheetSnapChangeDetail>): void {
+    this._sd = event.detail.detent;
+    this._sync();
   }
 
-  private _onSidebarLayoutChange(event: CustomEvent<SidebarLayoutChangeDetail>): void {
+  private _onSbL(event: CustomEvent<SidebarLayoutChangeDetail>): void {
     if (event.detail.width > 0) {
-      this._sidebarWidth = event.detail.width;
+      this._sbw = event.detail.width;
     }
-    this._sidebarCollapsed = event.detail.collapsed;
-    this._updateLogoClearance();
+    this._sbc = event.detail.collapsed;
+    this._updLogo();
   }
 
-  private _onSidebarCollapseToggle(): void {
-    this._sidebarCollapsed = !this._sidebarCollapsed;
-    this._updateLogoClearance();
+  private _onSbT(): void {
+    this._sbc = !this._sbc;
+    this._updLogo();
   }
 
-  private async _onToggleCluster(): Promise<void> {
-    this._clusterEnabled = !this._clusterEnabled;
-    if (this._clusterEnabled) {
-      await this._renderer.ensureClusterPluginReady(this._getPluginContext());
+  private async _onCl(): Promise<void> {
+    this._cl = !this._cl;
+    if (this._cl) {
+      await this._rn.ensureClusterPluginReady(this._pCtx());
     }
-    this._renderMapEntities();
+    this._renMap();
   }
 
-  private _onFitAll(): void {
-    this._autofitPaused = false;
-    this._selectedEntityId = null;
-    this._renderMapEntities();
-    this._fitAll(false);
+  private _onFA(): void {
+    this._afp = false;
+    this._sel = null;
+    this._clrHist();
+    this._renMap();
+    this._fit(false);
   }
 
-  private _onLayersChange(event: CustomEvent<LayersChangeDetail>): void {
-    this._layers = event.detail.layers;
-    this._renderer.setLayers(this._layers);
+  private _onLy(event: CustomEvent<LayersChangeDetail>): void {
+    this._ly = event.detail.layers;
+    this._rn.setLayers(this._ly);
   }
 
-  private _onViewModeChange(event: CustomEvent<ViewModeChangeDetail>): void {
-    this._viewMode = event.detail.viewMode;
-    this._renderer.getMap()?.setPitch?.(this._viewMode === "3D" ? 45 : 0, false, 250);
+  private _onVm(event: CustomEvent<ViewModeChangeDetail>): void {
+    this._vm = event.detail.viewMode;
+    this._rn.getMap()?.setPitch?.(this._vm === "3D" ? 45 : 0, false, 250);
   }
 
-  private _onManualRetry(): void {
-    this._clearRetryTimer();
-    if (this._renderer.isInitialized()) {
-      this._renderer.destroy();
+  private _onRty(): void {
+    this._clrRt();
+    if (this._rn.isInitialized()) {
+      this._rn.destroy();
     }
     mapInitCircuitBreaker.manualReset();
-    this._mapErrorMessage = null;
-    this._circuitSnapshot = mapInitCircuitBreaker.getSnapshot();
-    this._needsInitialFit = true;
-    this._syncHostAttributes();
-    void this._ensureMapInitialized("manual");
+    this._me = null;
+    this._cs = mapInitCircuitBreaker.getSnapshot();
+    this._nif = true;
+    this._sync();
+    void this._initMap("manual");
   }
 
-  private _renderMissingKeyOverlay() {
-    const peopleCount = this._snapshot.people.length;
-    const zoneCount = this._snapshot.zones.length;
+  private _mkOv() {
+    const peopleCount = this._snap.people.length;
+    const zoneCount = this._snap.zones.length;
 
     return html`
       <div class="status-backdrop" data-onboarding="missing-key">
@@ -945,10 +1061,10 @@ export class HaAmapCard extends LitElement {
     `;
   }
 
-  private _renderCircuitOpenOverlay() {
+  private _coOv() {
     const reasonText =
-      this._circuitSnapshot.message ||
-      this._mapErrorMessage ||
+      this._cs.message ||
+      this._me ||
       "地图初始化异常，已暂停自动重试以保护高德月配额。";
 
     return html`
@@ -959,14 +1075,14 @@ export class HaAmapCard extends LitElement {
             <span>地图加载已熔断保护</span>
           </div>
           <p class="status-desc">${reasonText}</p>
-          ${this._circuitSnapshot.infocode
-            ? html`<div class="status-meta">错误码：${this._circuitSnapshot.infocode}</div>`
+          ${this._cs.infocode
+            ? html`<div class="status-meta">错误码：${this._cs.infocode}</div>`
             : nothing}
           <button
             type="button"
             class="retry-btn"
             data-action="circuit-retry"
-            @click=${this._onManualRetry}
+            @click=${this._onRty}
           >
             ${renderCardIcon("refresh", 16)}
             <span>重试</span>
@@ -977,10 +1093,10 @@ export class HaAmapCard extends LitElement {
   }
 
   protected render() {
-    const missingKey = !this._config.amap_key;
-    const circuitOpen = this._circuitSnapshot.state === "OPEN";
+    const missingKey = !this._cfg.amap_key;
+    const circuitOpen = this._cs.state === "OPEN";
     const showControls = !missingKey && !circuitOpen;
-    const showOverview = showControls && this._layoutMode !== "compact";
+    const showOverview = showControls && this._lm !== "compact";
 
     return html`
       <div class="map-slot-wrap">
@@ -991,16 +1107,16 @@ export class HaAmapCard extends LitElement {
         ${showControls
           ? html`
               <amap-controls
-                .darkMode=${this._darkMode}
-                .clusterEnabled=${this._clusterEnabled}
-                .layers=${this._layers}
-                .viewMode=${this._viewMode}
-                @zoom-in=${() => this._renderer.zoomIn()}
-                @zoom-out=${() => this._renderer.zoomOut()}
-                @toggle-cluster=${this._onToggleCluster}
-                @fit-all=${this._onFitAll}
-                @layers-change=${this._onLayersChange}
-                @view-mode-change=${this._onViewModeChange}
+                .darkMode=${this._dk}
+                .clusterEnabled=${this._cl}
+                .layers=${this._ly}
+                .viewMode=${this._vm}
+                @zoom-in=${() => this._rn.zoomIn()}
+                @zoom-out=${() => this._rn.zoomOut()}
+                @toggle-cluster=${this._onCl}
+                @fit-all=${this._onFA}
+                @layers-change=${this._onLy}
+                @view-mode-change=${this._onVm}
               ></amap-controls>
             `
           : nothing}
@@ -1008,33 +1124,43 @@ export class HaAmapCard extends LitElement {
         ${showOverview
           ? html`
               <amap-overview
-                .layoutMode=${this._layoutMode === "desktop" ? "desktop" : "mobile"}
-                .darkMode=${this._darkMode}
-                .isPanel=${this._isPanel}
+                .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"}
+                .darkMode=${this._dk}
+                .isPanel=${this._pn}
                 .isAdmin=${Boolean(this._hass?.user?.is_admin)}
-                .snapshot=${this._snapshot}
-                .activeTab=${this._activeTab}
-                .selectedEntityId=${this._selectedEntityId}
-                .sheetDetent=${this._sheetDetent}
-                .containerHeight=${this._containerHeight}
-                .navigationProvider=${this._config.navigation_provider}
-                .sidebarCollapsed=${this._sidebarCollapsed}
-                @tab-change=${this._onTabChange}
+                .snapshot=${this._snap}
+                .activeTab=${this._tab}
+                .selectedEntityId=${this._sel}
+                .sheetDetent=${this._sd}
+                .containerHeight=${this._ch}
+                .navigationProvider=${this._cfg.navigation_provider}
+                .sidebarCollapsed=${this._sbc}
+                .hoursToShow=${this._hrs}
+                .historyLoading=${this._hl}
+                .historyError=${this._he}
+                .historyPoints=${this._hp}
+                .zoneActivity=${this._za}
+                .geocodedAddresses=${this._ga}
+                .geocoderBudgetLocked=${this._gl}
+                @tab-change=${this._onTab}
                 @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
-                  this._handleSelectEntity(e.detail.entityId)}
-                @back-to-list=${this._onBackToList}
-                @sheet-height-change=${this._onSheetHeightChange}
-                @sheet-snap-change=${this._onSheetSnapChange}
-                @sidebar-layout-change=${this._onSidebarLayoutChange}
-                @sidebar-collapse-toggle=${this._onSidebarCollapseToggle}
+                  this._selEnt(e.detail.entityId)}
+                @back-to-list=${this._onBack}
+                @sheet-height-change=${this._onShH}
+                @sheet-snap-change=${this._onShS}
+                @sidebar-layout-change=${this._onSbL}
+                @sidebar-collapse-toggle=${this._onSbT}
+                @history-hours-change=${this._onHrs}
+                @timeline-sample=${this._onSample}
+                @timeline-focus-point=${this._onFocusPt}
               ></amap-overview>
             `
           : nothing}
 
         ${missingKey
-          ? this._renderMissingKeyOverlay()
+          ? this._mkOv()
           : circuitOpen
-            ? this._renderCircuitOpenOverlay()
+            ? this._coOv()
             : nothing}
       </div>
     `;
@@ -1045,6 +1171,7 @@ export function registerHaAmapCard(): void {
   if (typeof customElements !== "undefined" && !customElements.get("ha-amap-card")) {
     customElements.define("ha-amap-card", HaAmapCard);
   }
+  registerHaAmapCardEditor();
 
   if (typeof window !== "undefined") {
     const cards: CustomCardEntry[] = window.customCards ?? [];

@@ -16,6 +16,8 @@ import type {
   AMapNamespace,
   AMapOverlay,
   AMapPixel,
+  AMapPolyline,
+  AMapPolylineOptions,
   AMapSecurityConfig,
   AMapSize,
   AMapTileLayer,
@@ -48,6 +50,17 @@ export interface MockAmapTelemetry {
   activeLayers: string[];
   markerCount: number;
   circleCount: number;
+  polylineCount: number;
+  polylineSegments: Array<{
+    path: Array<[number, number]>;
+    strokeColor?: string;
+    showDir?: boolean;
+    zIndex?: number;
+    extData?: unknown;
+  }>;
+  geocoderCalls: Array<{
+    lnglat: [number, number];
+  }>;
   clusterRenderCount: number;
   zoomEnableFalseObserved: boolean;
   securitySnapshots: Array<{
@@ -59,11 +72,13 @@ export interface MockAmapTelemetry {
 export interface MockAmapFailureConfig {
   remainingFailures: number;
   overLimit: boolean;
+  geocoderErrorCode: string | null;
 }
 
 export interface InstallMockAmapOptions {
   failInitCount?: number;
   overLimit?: boolean;
+  geocoderErrorCode?: string | null;
 }
 
 const TILE_SIZE = 256;
@@ -108,6 +123,9 @@ function createEmptyTelemetry(): MockAmapTelemetry {
     activeLayers: [],
     markerCount: 0,
     circleCount: 0,
+    polylineCount: 0,
+    polylineSegments: [],
+    geocoderCalls: [],
     clusterRenderCount: 0,
     zoomEnableFalseObserved: false,
     securitySnapshots: [],
@@ -490,6 +508,91 @@ class MockCircle extends MockEventEmitter implements AMapCircle {
   }
 }
 
+class MockPolyline extends MockEventEmitter implements AMapPolyline {
+  private path: MockLngLat[];
+  private options: AMapPolylineOptions;
+  private visible = true;
+  private map: MockMap | null = null;
+  readonly svgEl: SVGPolylineElement;
+
+  constructor(options: AMapPolylineOptions) {
+    super();
+    this.options = { ...options };
+    this.path = options.path.map((pt) => {
+      const [lng, lat] = toLngLatTuple(pt);
+      return new MockLngLat(lng, lat);
+    });
+    this.svgEl = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    this.svgEl.setAttribute("data-mock-polyline", "true");
+    this.svgEl.setAttribute("fill", "none");
+    this.syncAttributes();
+  }
+
+  private syncAttributes(): void {
+    this.svgEl.setAttribute("stroke", this.options.strokeColor ?? "#03a9f4");
+    this.svgEl.setAttribute("stroke-opacity", String(this.options.strokeOpacity ?? 0.92));
+    this.svgEl.setAttribute("stroke-width", String(this.options.strokeWeight ?? 7));
+    this.svgEl.setAttribute("stroke-linejoin", this.options.lineJoin ?? "round");
+    this.svgEl.setAttribute("stroke-linecap", this.options.lineCap ?? "round");
+    this.svgEl.setAttribute("data-show-dir", String(Boolean(this.options.showDir)));
+    if (typeof this.options.extData === "string" && this.options.extData.length > 0) {
+      this.svgEl.setAttribute("data-ext-data", this.options.extData);
+    }
+  }
+
+  attachToMap(map: MockMap | null): void {
+    this.map = map;
+  }
+
+  getStyleOptions(): AMapPolylineOptions {
+    return this.options;
+  }
+
+  setPath(path: AMapLngLatLike[]): void {
+    this.path = path.map((pt) => {
+      const [lng, lat] = toLngLatTuple(pt);
+      return new MockLngLat(lng, lat);
+    });
+    this.map?.requestRender();
+  }
+
+  getPath(): AMapLngLat[] {
+    return this.path;
+  }
+
+  setOptions(options: Partial<AMapPolylineOptions>): void {
+    this.options = { ...this.options, ...options };
+    if (options.path) {
+      this.setPath(options.path);
+    }
+    this.syncAttributes();
+    this.map?.requestRender();
+  }
+
+  setExtData(extData: unknown): void {
+    this.options.extData = extData;
+    this.syncAttributes();
+  }
+
+  getExtData(): unknown {
+    return this.options.extData;
+  }
+
+  show(): void {
+    this.visible = true;
+    this.svgEl.style.display = "";
+  }
+
+  hide(): void {
+    this.visible = false;
+    this.svgEl.style.display = "none";
+  }
+
+  isVisible(): boolean {
+    return this.visible;
+  }
+}
+
 class MockMarkerCluster extends MockEventEmitter implements AMapMarkerCluster {
   private map: MockMap | null;
   private data: AMapMarkerClusterDataItem[];
@@ -626,10 +729,35 @@ class MockCircleEditor extends MockEventEmitter implements AMapCircleEditor {
 }
 
 class MockGeocoder implements AMapGeocoder {
+  private readonly telemetry: MockAmapTelemetry;
+  private readonly failureConfig: MockAmapFailureConfig;
+
+  constructor(telemetry: MockAmapTelemetry, failureConfig: MockAmapFailureConfig) {
+    this.telemetry = telemetry;
+    this.failureConfig = failureConfig;
+  }
+
   getAddress(
-    _lnglat: AMapLngLatLike,
+    lnglat: AMapLngLatLike,
     callback: (status: string, result: unknown) => void,
   ): void {
+    const tuple = toLngLatTuple(lnglat);
+    this.telemetry.geocoderCalls.push({ lnglat: tuple });
+
+    const errCode = this.failureConfig.geocoderErrorCode;
+    if (errCode) {
+      const infoMap: Record<string, string> = {
+        "10001": "INVALID_USER_KEY",
+        "10003": "DAILY_QUERY_OVER_LIMIT",
+        "10004": "ACCESS_TOO_FREQUENT",
+      };
+      callback("error", {
+        infocode: errCode,
+        info: infoMap[errCode] ?? "GEOCODER_ERROR",
+      });
+      return;
+    }
+
     callback("complete", {
       regeocode: {
         formattedAddress: "北京市海淀区中关村大街1号",
@@ -654,7 +782,7 @@ class MockMap extends MockEventEmitter implements AMapMap {
   private pitch = 0;
   private destroyed = false;
 
-  private readonly overlays: Array<MockMarker | MockCircle> = [];
+  private readonly overlays: Array<MockMarker | MockCircle | MockPolyline> = [];
   private readonly layers: MockTileLayer[] = [];
   private readonly clusters: MockMarkerCluster[] = [];
   private readonly clusterMarkers: MockMarker[] = [];
@@ -958,6 +1086,17 @@ class MockMap extends MockEventEmitter implements AMapMap {
     this.telemetry.circleCount = this.overlays.filter(
       (item) => item instanceof MockCircle && item.isVisible(),
     ).length;
+    const polylines = this.overlays.filter(
+      (item): item is MockPolyline => item instanceof MockPolyline && item.isVisible(),
+    );
+    this.telemetry.polylineCount = polylines.length;
+    this.telemetry.polylineSegments = polylines.map((poly) => ({
+      path: poly.getPath().map((pt) => [pt.getLng(), pt.getLat()] as [number, number]),
+      strokeColor: poly.getStyleOptions().strokeColor,
+      showDir: poly.getStyleOptions().showDir,
+      zIndex: poly.getStyleOptions().zIndex,
+      extData: poly.getExtData(),
+    }));
   }
 
   private getDimensions(): { width: number; height: number } {
@@ -1020,6 +1159,15 @@ class MockMap extends MockEventEmitter implements AMapMap {
         overlay.svgEl.setAttribute("cx", String(Math.round(screen.x)));
         overlay.svgEl.setAttribute("cy", String(Math.round(screen.y)));
         overlay.svgEl.setAttribute("r", String(Math.round(radiusPx)));
+      } else if (overlay instanceof MockPolyline) {
+        const pts = overlay
+          .getPath()
+          .map((pt) => {
+            const screen = this.projectToScreen(pt.getLng(), pt.getLat());
+            return `${Math.round(screen.x)},${Math.round(screen.y)}`;
+          })
+          .join(" ");
+        overlay.svgEl.setAttribute("points", pts);
       }
     }
 
@@ -1319,6 +1467,12 @@ class MockMap extends MockEventEmitter implements AMapMap {
         }
         item.attachToMap(this);
         this.vectorsSvg.appendChild(item.svgEl);
+      } else if (item instanceof MockPolyline) {
+        if (!this.overlays.includes(item)) {
+          this.overlays.push(item);
+        }
+        item.attachToMap(this);
+        this.vectorsSvg.appendChild(item.svgEl);
       }
     }
     this.requestRender();
@@ -1329,7 +1483,7 @@ class MockMap extends MockEventEmitter implements AMapMap {
     for (const item of list) {
       if (item instanceof MockTileLayer) {
         this.detachLayer(item);
-      } else if (item instanceof MockMarker || item instanceof MockCircle) {
+      } else if (item instanceof MockMarker || item instanceof MockCircle || item instanceof MockPolyline) {
         const idx = this.overlays.indexOf(item);
         if (idx >= 0) {
           this.overlays.splice(idx, 1);
@@ -1407,6 +1561,7 @@ class MockMap extends MockEventEmitter implements AMapMap {
 export interface MockAmapHandle {
   telemetry: MockAmapTelemetry;
   setFailureConfig: (next: Partial<MockAmapFailureConfig>) => void;
+  setGeocoderErrorCode: (code: string | null) => void;
   resetTelemetry: () => void;
 }
 
@@ -1418,6 +1573,7 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
   const failureConfig: MockAmapFailureConfig = {
     remainingFailures: options.failInitCount ?? 0,
     overLimit: options.overLimit ?? false,
+    geocoderErrorCode: options.geocoderErrorCode ?? null,
   };
 
   const amapNamespace: AMapNamespace = {
@@ -1430,6 +1586,7 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
     LngLat: MockLngLat,
     Marker: MockMarker,
     Circle: MockCircle,
+    Polyline: MockPolyline,
     TileLayer: {
       Satellite: class extends MockTileLayer {
         constructor() {
@@ -1466,7 +1623,11 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
         } else if (name === "AMap.CircleEditor") {
           amapNamespace.CircleEditor = MockCircleEditor;
         } else if (name === "AMap.Geocoder") {
-          amapNamespace.Geocoder = MockGeocoder;
+          amapNamespace.Geocoder = class extends MockGeocoder {
+            constructor() {
+              super(telemetry, failureConfig);
+            }
+          };
         }
       }
       queueMicrotask(callback);
@@ -1484,6 +1645,12 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
       if (next.overLimit !== undefined) {
         failureConfig.overLimit = next.overLimit;
       }
+      if (next.geocoderErrorCode !== undefined) {
+        failureConfig.geocoderErrorCode = next.geocoderErrorCode;
+      }
+    },
+    setGeocoderErrorCode(code: string | null): void {
+      failureConfig.geocoderErrorCode = code;
     },
     resetTelemetry(): void {
       const empty = createEmptyTelemetry();

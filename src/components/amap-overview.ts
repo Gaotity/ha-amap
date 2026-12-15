@@ -1,11 +1,14 @@
 import { LitElement, css, html, nothing, type TemplateResult } from "lit";
+import { formatCoordinateFallback } from "../amap/geocoder-service";
 import type { ParsedEntitiesSnapshot, ParsedMapEntity } from "../data/entities";
+import type { HistoryTrackPoint, ZoneActivityItem } from "../data/history";
 import { buildNavigationTargets } from "../geo/navigation";
 import type { SheetDetent } from "../gesture/sheet-gesture";
 import { renderCardIcon, renderSvgPath, resolveEntityIconPath } from "../icons";
 import type { NavigationProvider, TabId } from "../types/config";
 import type { AmapBottomSheet } from "./amap-bottom-sheet";
 import "./amap-bottom-sheet";
+import "./amap-timeline";
 
 export type OverviewLayoutMode = "mobile" | "desktop";
 
@@ -61,6 +64,13 @@ export class AmapOverview extends LitElement {
     containerHeight: { type: Number },
     navigationProvider: { type: String },
     sidebarCollapsed: { type: Boolean },
+    hoursToShow: { type: Number },
+    historyLoading: { type: Boolean },
+    historyError: { type: String },
+    historyPoints: { type: Array },
+    zoneActivity: { type: Array },
+    geocodedAddresses: { type: Object },
+    geocoderBudgetLocked: { type: Boolean },
   };
 
   static styles = css`
@@ -71,29 +81,29 @@ export class AmapOverview extends LitElement {
       pointer-events: none;
       display: block;
       font-family: inherit;
-      --_bg: var(--ha-card-background, var(--card-background-color, #1c1c1c));
-      --_fg: var(--primary-text-color, #e1e1e1);
-      --_sub: var(--secondary-text-color, #9ca3af);
-      --_bdr: var(--divider-color, rgba(255, 255, 255, 0.1));
-      --_sec: var(--secondary-background-color, #141414);
-      --_pill: var(--card-background-color, #2a2a2a);
-      --_pill-fg: #ffffff;
-      --_avatar: var(--secondary-background-color, #2b2d3a);
-      --_meta-bg: var(--secondary-background-color, rgba(255, 255, 255, 0.04));
-      --_sh: 0 8px 28px rgba(0, 0, 0, 0.34);
+      --b: var(--ha-card-background, var(--card-background-color, #1c1c1c));
+      --f: var(--primary-text-color, #e1e1e1);
+      --s: var(--secondary-text-color, #9ca3af);
+      --r: var(--divider-color, rgba(255, 255, 255, 0.1));
+      --c: var(--secondary-background-color, #141414);
+      --p: var(--card-background-color, #2a2a2a);
+      --pf: #ffffff;
+      --a: var(--secondary-background-color, #2b2d3a);
+      --m: var(--secondary-background-color, rgba(255, 255, 255, 0.04));
+      --h: 0 8px 28px rgba(0, 0, 0, 0.34);
     }
 
     :host([data-theme="light"]) {
-      --_bg: var(--ha-card-background, var(--card-background-color, #ffffff));
-      --_fg: var(--primary-text-color, #212121);
-      --_sub: var(--secondary-text-color, #6b7280);
-      --_bdr: var(--divider-color, rgba(0, 0, 0, 0.1));
-      --_sec: var(--secondary-background-color, #eef1f4);
-      --_pill: #ffffff;
-      --_pill-fg: #111827;
-      --_avatar: var(--secondary-background-color, #e5e7eb);
-      --_meta-bg: var(--secondary-background-color, #f3f4f6);
-      --_sh: 0 8px 24px rgba(0, 0, 0, 0.14);
+      --b: var(--ha-card-background, var(--card-background-color, #ffffff));
+      --f: var(--primary-text-color, #212121);
+      --s: var(--secondary-text-color, #6b7280);
+      --r: var(--divider-color, rgba(0, 0, 0, 0.1));
+      --c: var(--secondary-background-color, #eef1f4);
+      --p: #ffffff;
+      --pf: #111827;
+      --a: var(--secondary-background-color, #e5e7eb);
+      --m: var(--secondary-background-color, #f3f4f6);
+      --h: 0 8px 24px rgba(0, 0, 0, 0.14);
     }
 
     .desktop-sidebar {
@@ -104,10 +114,10 @@ export class AmapOverview extends LitElement {
       display: flex;
       flex-direction: column;
       border-radius: 16px;
-      background: var(--_bg);
-      color: var(--_fg);
-      border: 1px solid var(--_bdr);
-      box-shadow: var(--_sh);
+      background: var(--b);
+      color: var(--f);
+      border: 1px solid var(--r);
+      box-shadow: var(--h);
       pointer-events: auto;
       overflow: hidden;
       transition: width 200ms cubic-bezier(0.2, 0, 0, 1);
@@ -177,7 +187,7 @@ export class AmapOverview extends LitElement {
       gap: 4px;
       padding: 4px;
       border-radius: 12px;
-      background: var(--_sec);
+      background: var(--c);
     }
 
     .tab-btn {
@@ -185,7 +195,7 @@ export class AmapOverview extends LitElement {
       border: 0;
       border-radius: 9px;
       background: transparent;
-      color: var(--_sub);
+      color: var(--s);
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
@@ -193,8 +203,8 @@ export class AmapOverview extends LitElement {
     }
 
     .tab-btn[aria-selected="true"] {
-      background: var(--_pill);
-      color: var(--_pill-fg);
+      background: var(--p);
+      color: var(--pf);
       box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
     }
 
@@ -241,8 +251,8 @@ export class AmapOverview extends LitElement {
       align-items: center;
       justify-content: center;
       overflow: hidden;
-      background: var(--_avatar);
-      color: var(--_fg);
+      background: var(--a);
+      color: var(--f);
       font-size: 15px;
       font-weight: 600;
     }
@@ -285,7 +295,7 @@ export class AmapOverview extends LitElement {
     .row-subtitle {
       font-size: 12px;
       line-height: 1.25;
-      color: var(--_sub);
+      color: var(--s);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -295,7 +305,7 @@ export class AmapOverview extends LitElement {
       padding: 20px 16px;
       text-align: center;
       font-size: 13px;
-      color: var(--_sub);
+      color: var(--s);
     }
 
     .detail-header {
@@ -337,7 +347,7 @@ export class AmapOverview extends LitElement {
       gap: 8px;
       padding: 10px 12px;
       border-radius: 12px;
-      background: var(--_meta-bg);
+      background: var(--m);
       font-size: 12px;
     }
 
@@ -349,7 +359,12 @@ export class AmapOverview extends LitElement {
     }
 
     .meta-label {
-      color: var(--_sub);
+      color: var(--s);
+    }
+
+    .meta-hint {
+      font-size: 11px;
+      color: var(--s);
     }
 
     .nav-actions {
@@ -418,23 +433,30 @@ export class AmapOverview extends LitElement {
   containerHeight = 0;
   navigationProvider: NavigationProvider = "both";
   sidebarCollapsed = false;
+  hoursToShow = 24;
+  historyLoading = false;
+  historyError: string | null = null;
+  historyPoints: HistoryTrackPoint[] = [];
+  zoneActivity: ZoneActivityItem[] = [];
+  geocodedAddresses: Record<string, string> = {};
+  geocoderBudgetLocked = false;
 
-  private _sidebarObserver?: ResizeObserver;
-  private _lastSidebarWidth = 0;
-  private _lastSidebarCollapsed = false;
+  private _so?: ResizeObserver;
+  private _sw = 0;
+  private _sc = false;
 
-  private get _sidebarEl(): HTMLElement | null {
+  private get _sbEl(): HTMLElement | null {
     return this.renderRoot.querySelector(".desktop-sidebar");
   }
 
-  private get _sheetEl(): AmapBottomSheet | null {
+  private get _shEl(): AmapBottomSheet | null {
     return this.renderRoot.querySelector("amap-bottom-sheet");
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this._sidebarObserver?.disconnect();
-    this._sidebarObserver = undefined;
+    this._so?.disconnect();
+    this._so = undefined;
   }
 
   protected updated(changed: Map<string, unknown>): void {
@@ -447,112 +469,101 @@ export class AmapOverview extends LitElement {
       changed.has("sidebarCollapsed") ||
       changed.has("snapshot")
     ) {
-      this._observeDesktopSidebar();
+      this._obs();
     }
   }
 
-  private _observeDesktopSidebar(): void {
+  private _obs(): void {
     if (this.layoutMode !== "desktop") {
-      this._sidebarObserver?.disconnect();
-      this._sidebarObserver = undefined;
+      this._so?.disconnect();
+      this._so = undefined;
       return;
     }
 
-    const sidebar = this._sidebarEl;
+    const sidebar = this._sbEl;
     if (!sidebar) {
       return;
     }
 
     const emitCurrent = (measuredWidth: number) => {
       const width = Math.round(measuredWidth);
-      if (
-        width !== this._lastSidebarWidth ||
-        this.sidebarCollapsed !== this._lastSidebarCollapsed
-      ) {
-        this._lastSidebarWidth = width;
-        this._lastSidebarCollapsed = this.sidebarCollapsed;
-        this.dispatchEvent(
-          new CustomEvent<SidebarLayoutChangeDetail>("sidebar-layout-change", {
-            detail: { width, collapsed: this.sidebarCollapsed },
-            bubbles: true,
-            composed: true,
-          }),
-        );
+      if (width !== this._sw || this.sidebarCollapsed !== this._sc) {
+        this._sw = width;
+        this._sc = this.sidebarCollapsed;
+        this._emit("sidebar-layout-change", { width, collapsed: this.sidebarCollapsed });
       }
     };
 
-    if (typeof ResizeObserver !== "undefined" && !this._sidebarObserver) {
-      this._sidebarObserver = new ResizeObserver((entries) => {
+    if (typeof ResizeObserver !== "undefined" && !this._so) {
+      this._so = new ResizeObserver((entries) => {
         const entry = entries[0];
-        const width = entry?.contentRect.width ?? sidebar.offsetWidth;
-        emitCurrent(width);
+        emitCurrent(entry?.contentRect.width ?? sidebar.offsetWidth);
       });
-      this._sidebarObserver.observe(sidebar);
+      this._so.observe(sidebar);
     }
 
     emitCurrent(sidebar.offsetWidth || (this.snapshot.hasStandaloneDevices ? 360 : 300));
   }
 
-  private _onSelectTab(tab: TabId): void {
-    this.dispatchEvent(
-      new CustomEvent<TabChangeDetail>("tab-change", {
-        detail: { tab },
-        bubbles: true,
-        composed: true,
-      }),
-    );
+  private _emit(name: string, detail?: unknown): void {
+    this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
   }
 
-  private _onSelectEntity(entityId: string): void {
-    this.dispatchEvent(
-      new CustomEvent<SelectEntityDetail>("select-entity", {
-        detail: { entityId },
-        bubbles: true,
-        composed: true,
-      }),
-    );
-  }
-
-  private _onBackToList(): void {
-    this.dispatchEvent(
-      new CustomEvent("back-to-list", { bubbles: true, composed: true }),
-    );
-  }
-
-  private _onOpenSettings(entityId: string): void {
-    this.dispatchEvent(
-      new CustomEvent<HassMoreInfoDetail>("hass-more-info", {
-        detail: { entityId, view: "settings" },
-        bubbles: true,
-        composed: true,
-      }),
-    );
-  }
-
-  private _onToggleSidebarCollapse(): void {
-    this.dispatchEvent(
-      new CustomEvent("sidebar-collapse-toggle", {
-        bubbles: true,
-        composed: true,
-      }),
-    );
-  }
-
-  private _onScrimClick(): void {
+  private _scrim(): void {
     if (this.sheetDetent !== "full") {
       return;
     }
-    this._sheetEl?.snapTo("half", true);
-    this.dispatchEvent(
-      new CustomEvent("sheet-snap-change", {
-        detail: { detent: "half" },
-        bubbles: true,
-        composed: true,
-      }),
-    );
+    this._shEl?.snapTo("half", true);
+    this._emit("sheet-snap-change", { detent: "half" });
   }
 
-  private _renderAvatar(entity: ParsedMapEntity): TemplateResult {
+  private _place(entity: ParsedMapEntity): {
+    locationLabel: string;
+    subtitle: string;
+    isBudgetFallback: boolean;
+  } {
+    if (entity.domain === "zone" || entity.currentZoneId !== null) {
+      return {
+        locationLabel: entity.locationLabel,
+        subtitle: entity.subtitle,
+        isBudgetFallback: false,
+      };
+    }
+
+    const rawAddress = this.geocodedAddresses?.[entity.entityId];
+    const geocoded = typeof rawAddress === "string" ? rawAddress.trim() : "";
+    if (geocoded) {
+      return {
+        locationLabel: geocoded,
+        subtitle: entity.relativeTime ? `${geocoded} · ${entity.relativeTime}` : geocoded,
+        isBudgetFallback: false,
+      };
+    }
+
+    if (
+      this.geocoderBudgetLocked &&
+      entity.hasLocation &&
+      entity.gcjLng !== null &&
+      entity.gcjLat !== null
+    ) {
+      const coords = formatCoordinateFallback(entity.gcjLng, entity.gcjLat);
+      if (coords) {
+        return {
+          locationLabel: coords,
+          subtitle: entity.relativeTime ? `${coords} · ${entity.relativeTime}` : coords,
+          isBudgetFallback: true,
+        };
+      }
+    }
+
+    return {
+      locationLabel: entity.locationLabel,
+      subtitle: entity.subtitle,
+      isBudgetFallback: false,
+    };
+  }
+
+  private _av(entity: ParsedMapEntity): TemplateResult {
     if (entity.domain === "zone") {
       const fallback = entity.entityId === "zone.home" ? "home" : "pin";
       const iconPath = resolveEntityIconPath(entity.icon ?? undefined, fallback);
@@ -584,7 +595,7 @@ export class AmapOverview extends LitElement {
     return html`<div class="avatar-box">${initial}</div>`;
   }
 
-  private _renderTabs(): TemplateResult {
+  private _rt(): TemplateResult {
     return html`
       <div class="tabs-bar">
         <div class="segmented-track" role="tablist" aria-label="地图概览分类">
@@ -596,7 +607,7 @@ export class AmapOverview extends LitElement {
                 class="tab-btn"
                 data-tab=${tab}
                 aria-selected=${String(this.activeTab === tab)}
-                @click=${() => this._onSelectTab(tab)}
+                @click=${() => this._emit("tab-change", { tab })}
               >
                 ${TAB_LABELS[tab]}
               </button>
@@ -607,7 +618,7 @@ export class AmapOverview extends LitElement {
     `;
   }
 
-  private _renderEntityList(): TemplateResult {
+  private _rl(): TemplateResult {
     let items: ParsedMapEntity[];
     if (this.activeTab === "zones") {
       items = this.snapshot.zones;
@@ -636,6 +647,8 @@ export class AmapOverview extends LitElement {
             .filter(Boolean)
             .join(" ");
 
+          const display = this._place(entity);
+
           return html`
             <button
               type="button"
@@ -643,12 +656,12 @@ export class AmapOverview extends LitElement {
               class=${classes}
               data-entity-id=${entity.entityId}
               data-located=${String(entity.hasLocation)}
-              @click=${() => this._onSelectEntity(entity.entityId)}
+              @click=${() => this._emit("select-entity", { entityId: entity.entityId })}
             >
-              ${this._renderAvatar(entity)}
+              ${this._av(entity)}
               <div class="row-text">
                 <div class="row-title">${entity.displayName}</div>
-                <div class="row-subtitle">${entity.subtitle || entity.state}</div>
+                <div class="row-subtitle">${display.subtitle || entity.state}</div>
               </div>
             </button>
           `;
@@ -657,7 +670,8 @@ export class AmapOverview extends LitElement {
     `;
   }
 
-  private _renderDetailHeader(entity: ParsedMapEntity): TemplateResult {
+  private _dh(entity: ParsedMapEntity): TemplateResult {
+    const display = this._place(entity);
     return html`
       <div class="detail-header">
         <button
@@ -666,14 +680,14 @@ export class AmapOverview extends LitElement {
           data-action="back"
           aria-label="返回列表"
           title="返回列表"
-          @click=${this._onBackToList}
+          @click=${() => this._emit("back-to-list")}
         >
           ${renderCardIcon("back", 18)}
         </button>
-        ${this._renderAvatar(entity)}
+        ${this._av(entity)}
         <div class="row-text">
           <div class="row-title">${entity.displayName}</div>
-          <div class="row-subtitle">${entity.subtitle || entity.state}</div>
+          <div class="row-subtitle">${display.subtitle || entity.state}</div>
         </div>
         ${this.isAdmin
           ? html`
@@ -683,7 +697,7 @@ export class AmapOverview extends LitElement {
                 data-action="entity-settings"
                 aria-label="实体设置"
                 title="实体设置"
-                @click=${() => this._onOpenSettings(entity.entityId)}
+                @click=${() => this._emit("hass-more-info", { entityId: entity.entityId, view: "settings" })}
               >
                 ${renderCardIcon("settings", 18)}
               </button>
@@ -693,7 +707,8 @@ export class AmapOverview extends LitElement {
     `;
   }
 
-  private _renderDetailBody(entity: ParsedMapEntity): TemplateResult {
+  private _db(entity: ParsedMapEntity): TemplateResult {
+    const display = this._place(entity);
     const hasCoords =
       entity.hasLocation && entity.gcjLng !== null && entity.gcjLat !== null;
     const targets = hasCoords
@@ -717,8 +732,15 @@ export class AmapOverview extends LitElement {
         <div class="detail-meta-list">
           <div class="meta-row">
             <span class="meta-label">状态</span>
-            <span>${entity.locationLabel || entity.state}</span>
+            <span>${display.locationLabel || entity.state}</span>
           </div>
+          ${display.isBudgetFallback
+            ? html`
+                <div class="meta-hint" data-geocoder-fallback="locked">
+                  逆地理已降级（今日配额保护）
+                </div>
+              `
+            : nothing}
           ${entity.relativeTime
             ? html`
                 <div class="meta-row">
@@ -788,6 +810,20 @@ export class AmapOverview extends LitElement {
               </div>
             `
           : html`<div class="empty-state">暂无有效坐标位置</div>`}
+
+        ${this.hoursToShow > 0
+          ? html`
+              <amap-timeline
+                .entityId=${entity.entityId}
+                .hoursToShow=${this.hoursToShow}
+                .loading=${this.historyLoading}
+                .error=${this.historyError}
+                .points=${this.historyPoints}
+                .zoneActivity=${this.zoneActivity}
+                .darkMode=${this.darkMode}
+              ></amap-timeline>
+            `
+          : nothing}
       </div>
     `;
   }
@@ -821,7 +857,7 @@ export class AmapOverview extends LitElement {
                     class="collapse-pill-btn"
                     data-action="toggle-collapse"
                     aria-label="展开侧边栏"
-                    @click=${this._onToggleSidebarCollapse}
+                    @click=${() => this._emit("sidebar-collapse-toggle")}
                   >
                     <span>${selectedEntity ? selectedEntity.displayName : TAB_LABELS[this.activeTab]}</span>
                     ${renderCardIcon("collapseRight", 18)}
@@ -832,8 +868,8 @@ export class AmapOverview extends LitElement {
                 <div class="desktop-header">
                   <div class="desktop-tabs-wrap">
                     ${selectedEntity
-                      ? this._renderDetailHeader(selectedEntity)
-                      : this._renderTabs()}
+                      ? this._dh(selectedEntity)
+                      : this._rt()}
                   </div>
                   <button
                     type="button"
@@ -841,15 +877,15 @@ export class AmapOverview extends LitElement {
                     data-action="toggle-collapse"
                     aria-label="收起侧边栏"
                     title="收起侧边栏"
-                    @click=${this._onToggleSidebarCollapse}
+                    @click=${() => this._emit("sidebar-collapse-toggle")}
                   >
                     ${renderCardIcon("collapseLeft", 18)}
                   </button>
                 </div>
                 <div class="desktop-scroll">
                   ${selectedEntity
-                    ? this._renderDetailBody(selectedEntity)
-                    : this._renderEntityList()}
+                    ? this._db(selectedEntity)
+                    : this._rl()}
                 </div>
               `}
         </aside>
@@ -859,7 +895,7 @@ export class AmapOverview extends LitElement {
     return html`
       <div
         class=${this.sheetDetent === "full" ? "scrim visible" : "scrim"}
-        @click=${this._onScrimClick}
+        @click=${this._scrim}
       ></div>
       <amap-bottom-sheet
         .detent=${this.sheetDetent}
@@ -867,12 +903,12 @@ export class AmapOverview extends LitElement {
       >
         <div slot="peek">
           ${selectedEntity
-            ? this._renderDetailHeader(selectedEntity)
-            : this._renderTabs()}
+            ? this._dh(selectedEntity)
+            : this._rt()}
         </div>
         ${selectedEntity
-          ? this._renderDetailBody(selectedEntity)
-          : this._renderEntityList()}
+          ? this._db(selectedEntity)
+          : this._rl()}
       </amap-bottom-sheet>
     `;
   }
