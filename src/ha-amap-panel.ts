@@ -46,9 +46,11 @@ export class HaAmapPanel extends LitElement {
       display: flex;
       flex-direction: column;
       width: 100%;
-      height: 100%;
+      height: calc(100vh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px));
+      height: calc(100dvh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px));
       min-height: 0;
       overflow: hidden;
+      box-sizing: border-box;
       background: var(--primary-background-color, #111111);
       color: var(--primary-text-color, #e5e7eb);
       font-family: inherit;
@@ -102,8 +104,11 @@ export class HaAmapPanel extends LitElement {
       min-height: 0;
       width: 100%;
       position: relative;
+      overflow: hidden;
     }
     .panel-body > ha-amap-card {
+      position: absolute;
+      inset: 0;
       display: block;
       width: 100%;
       height: 100%;

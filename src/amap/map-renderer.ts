@@ -456,6 +456,8 @@ export class AmapMapRenderer {
         mapStyle: resolvedStyle,
         zoomEnable: true,
         dragEnable: true,
+        showMapGrid: false,
+        zooms: [3, 20],
         pitch: options.viewMode === "3D" ? 45 : 0,
         showBuildingBlock: options.viewMode === "3D"
       });

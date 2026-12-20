@@ -161,6 +161,8 @@ export interface AMapMapOptions {
   showBuildingBlock?: boolean;
   zoomEnable?: boolean;
   dragEnable?: boolean;
+  showMapGrid?: boolean;
+  zooms?: [number, number];
   layers?: AMapTileLayer[];
   WebGLParams?: Record<string, unknown>;
 }

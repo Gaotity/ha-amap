@@ -22,6 +22,7 @@ export interface SelectEntityDetail {
 
 export interface SidebarLayoutChangeDetail {
   width: number;
+  height: number;
   collapsed: boolean;
 }
 
@@ -443,6 +444,7 @@ export class AmapOverview extends LitElement {
 
   private _so?: ResizeObserver;
   private _sw = 0;
+  private _sh = 0;
   private _sc = false;
 
   private get _sbEl(): HTMLElement | null {
@@ -467,7 +469,10 @@ export class AmapOverview extends LitElement {
     if (
       changed.has("layoutMode") ||
       changed.has("sidebarCollapsed") ||
-      changed.has("snapshot")
+      changed.has("snapshot") ||
+      changed.has("selectedEntityId") ||
+      changed.has("activeTab") ||
+      changed.has("historyPoints")
     ) {
       this._obs();
     }
@@ -485,24 +490,32 @@ export class AmapOverview extends LitElement {
       return;
     }
 
-    const emitCurrent = (measuredWidth: number) => {
+    const emitCurrent = (measuredWidth: number, measuredHeight: number) => {
       const width = Math.round(measuredWidth);
-      if (width !== this._sw || this.sidebarCollapsed !== this._sc) {
+      const height = Math.round(measuredHeight);
+      if (width !== this._sw || height !== this._sh || this.sidebarCollapsed !== this._sc) {
         this._sw = width;
+        this._sh = height;
         this._sc = this.sidebarCollapsed;
-        this._emit("sidebar-layout-change", { width, collapsed: this.sidebarCollapsed });
+        this._emit("sidebar-layout-change", { width, height, collapsed: this.sidebarCollapsed });
       }
     };
 
     if (typeof ResizeObserver !== "undefined" && !this._so) {
       this._so = new ResizeObserver((entries) => {
         const entry = entries[0];
-        emitCurrent(entry?.contentRect.width ?? sidebar.offsetWidth);
+        emitCurrent(
+          entry?.contentRect.width ?? sidebar.offsetWidth,
+          entry?.contentRect.height ?? sidebar.offsetHeight,
+        );
       });
       this._so.observe(sidebar);
     }
 
-    emitCurrent(sidebar.offsetWidth || (this.snapshot.hasStandaloneDevices ? 360 : 300));
+    emitCurrent(
+      sidebar.offsetWidth || (this.snapshot.hasStandaloneDevices ? 360 : 300),
+      sidebar.offsetHeight,
+    );
   }
 
   private _emit(name: string, detail?: unknown): void {

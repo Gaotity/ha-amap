@@ -384,11 +384,29 @@
         viewHostEl.style.overflow = "hidden";
         viewHostEl.style.padding = "0";
 
+        const safeTop = searchParams.get("safeTop");
+        const safeBottom = searchParams.get("safeBottom");
+        if (safeTop !== null) {
+          document.documentElement.style.setProperty("--safe-area-inset-top", `${Number(safeTop)}px`);
+        }
+        if (safeBottom !== null) {
+          document.documentElement.style.setProperty(
+            "--safe-area-inset-bottom",
+            `${Number(safeBottom)}px`,
+          );
+        }
+
+        const customPanelSim = document.createElement("div");
+        customPanelSim.className = "ha-panel-custom-sim";
+        customPanelSim.style.cssText =
+          "display:block;box-sizing:border-box;padding-top:var(--safe-area-inset-top,0px);padding-bottom:var(--safe-area-inset-bottom,0px);";
+
         const panel = document.createElement("ha-amap-panel");
         panel.narrow = window.innerWidth <= 600;
         panel.panel = { title: "高德地图", config: { title: "高德地图", entry_id: "e1", version: "0.3.0" } };
         panel.hass = currentHass;
-        viewHostEl.appendChild(panel);
+        customPanelSim.appendChild(panel);
+        viewHostEl.appendChild(customPanelSim);
         panelEl = panel;
         window.__HARNESS__.card = null;
         window.__HARNESS__.editor = null;
