@@ -79,6 +79,7 @@ export interface InstallMockAmapOptions {
   failInitCount?: number;
   overLimit?: boolean;
   geocoderErrorCode?: string | null;
+  simulateDynamicStyle?: boolean;
 }
 
 const TILE_SIZE = 256;
@@ -775,6 +776,7 @@ class MockMap extends MockEventEmitter implements AMapMap {
   private readonly clusterLayer: HTMLDivElement;
   private readonly canvasEl: HTMLCanvasElement;
   private readonly telemetry: MockAmapTelemetry;
+  private readonly simulateDynamicStyle: boolean;
 
   private zoom: number;
   private center: MockLngLat;
@@ -792,9 +794,11 @@ class MockMap extends MockEventEmitter implements AMapMap {
     options: AMapMapOptions = {},
     telemetry: MockAmapTelemetry,
     failureConfig: MockAmapFailureConfig,
+    simulateDynamicStyle = false,
   ) {
     super();
     this.telemetry = telemetry;
+    this.simulateDynamicStyle = simulateDynamicStyle;
     this.telemetry.initCount += 1;
     this.telemetry.securitySnapshots.push({
       forceWebGL: typeof window !== "undefined" ? window.forceWebGL : undefined,
@@ -937,6 +941,20 @@ class MockMap extends MockEventEmitter implements AMapMap {
       logoEl,
       copyrightEl,
     );
+
+    if (this.simulateDynamicStyle) {
+      const resizeFrame = document.createElement("iframe");
+      resizeFrame.setAttribute("data-mock-resize-frame", "true");
+      resizeFrame.style.cssText =
+        "position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent;";
+      this.containerEl.prepend(resizeFrame);
+      if (!document.getElementById("AMap_Dynamic_style")) {
+        const dynamicStyle = document.createElement("style");
+        dynamicStyle.id = "AMap_Dynamic_style";
+        dynamicStyle.textContent = ".amap-container{position:relative;}.amap-dynamic-marker{cursor:pointer;}";
+        document.head.appendChild(dynamicStyle);
+      }
+    }
 
     this.containerEl.addEventListener("click", () => {
       this.emit("click", {});
@@ -1579,7 +1597,7 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
   const amapNamespace: AMapNamespace = {
     Map: class extends MockMap {
       constructor(container: string | HTMLElement, mapOptions?: AMapMapOptions) {
-        super(container, mapOptions, telemetry, failureConfig);
+        super(container, mapOptions, telemetry, failureConfig, Boolean(options.simulateDynamicStyle));
       }
     },
     Pixel: MockPixel,

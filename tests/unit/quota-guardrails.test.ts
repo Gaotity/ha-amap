@@ -769,7 +769,9 @@ describe("quota-guardrails", () => {
         plugins: []
       });
       expect(insertedScripts).toHaveLength(2);
-      expect(observedBeforeAppend[1]?.security).toEqual({ serviceHost: "/_AMapService" });
+      expect(observedBeforeAppend[1]?.security).toEqual({
+        serviceHost: `${window.location.origin.replace(/\/+$/, "")}/_AMapService`,
+      });
 
       const mock = createMockAmapNamespace();
       window.AMap = mock.namespace;

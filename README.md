@@ -1,6 +1,7 @@
-# ha-amap-card
+# ha-amap
 
-`ha-amap-card` is a custom map card for Home Assistant that uses AMap JS API 2.0.
+`ha-amap` is a Home Assistant custom integration that adds a full-screen AMap sidebar panel and registers the
+`ha-amap-card` Lovelace card. It uses AMap JS API 2.0.
 
 ## Preview
 
@@ -10,11 +11,15 @@
 
 ## Features
 
+- The integration adds a full-screen map panel to the Home Assistant sidebar after one configuration step.
+- The integration loads `ha-amap-card` automatically, so dashboard cards can use the shared integration credentials.
+- The optional `/_AMapService` backend proxy keeps `securityJsCode` on the Home Assistant server and out of browsers.
 - The card renders `person`, `device_tracker`, and `zone` entities on an AMap WebGL vector map.
 - The card adapts the layout at `600px` width for phones, tablets, and desktops.
 - The card shows a touch bottom sheet with `collapsed`, `half`, and `full` positions on narrow screens.
 - The card shows a collapsible left panel on wide screens, and it shows a compact map in short grid cards.
 - The card changes between dark and light map styles from the Home Assistant theme at zero quota cost.
+- The card mirrors AMap dynamic styles into enclosing Shadow DOM roots so drag and wheel controls work.
 - The card adds controls for zoom, marker cluster toggle, viewport center, satellite tiles, road networks, and traffic.
 - The card changes `wgs84`, `gcj02`, and `bd09` coordinates locally with zero AMap API requests.
 - The card opens navigation links in AMap or Apple Maps from entity views.
@@ -30,7 +35,8 @@ Keep your AMap account balance at `0.00` RMB without traffic packs or automatic 
 
 Client-side limits operate for each browser. If you erase browser storage, the counts start from zero again.
 
-Keep the AMap Referer whitelist empty on private Tailnet or LAN networks because Home Assistant sends `Referrer-Policy: no-referrer`.
+Keep the AMap Referer whitelist empty on private Tailnet or LAN networks because Home Assistant sends
+`Referrer-Policy: no-referrer`.
 
 Make a key of type `Web端(JS API)` in the AMap console. Record both `amap_key` and `security_js_code`.
 
@@ -38,24 +44,39 @@ Keep `enable_geocoder` at `false` unless you want `AMap.Geocoder` calls.
 
 ## Installation
 
-### HACS
+### Home Assistant Marketplace or HACS
 
-1. Open HACS in Home Assistant.
-2. Add this repository URL as a custom dashboard repository.
-3. Get `HA AMap Card` in HACS.
-4. Open the browser page again.
+1. Open **Settings -> Marketplace** (or **HACS**) in Home Assistant.
+2. Add `https://github.com/Gaotity/ha-amap` as a custom repository of type **Integration**.
+3. Download `HA AMap`.
+4. Restart Home Assistant.
+5. Open **Settings -> Devices & Services -> Add Integration**, and select **HA AMap**.
+6. Enter your `amap_key` and `security_js_code`.
+7. Open the sidebar entry (default title: `高德地图`).
 
 ### Manual Installation
 
-1. Get `ha-amap-card.js` from the latest GitHub release.
-2. Put the file in `/config/www/ha-amap-card.js` on your Home Assistant server.
-3. Open **Settings -> Dashboards -> Resources** in Home Assistant.
-4. Add a JavaScript Module resource with URL `/local/ha-amap-card.js?v=1`.
-5. Increase the query string number each time you replace the file so WebView caches update.
+1. Get `ha_amap.zip` from the latest GitHub release.
+2. Extract the archive contents into `/config/custom_components/ha_amap/`.
+3. Restart Home Assistant.
+4. Open **Settings -> Devices & Services -> Add Integration**, and select **HA AMap**.
 
-## Configuration
+## Security Proxy Mode
 
-Add the card to a `type: panel` view for a full-screen map. You can also add the card to a standard dashboard grid.
+When `use_proxy` is `true` (default), the integration registers `/_AMapService` on Home Assistant.
+The WebSocket endpoint `ha_amap/config` returns `service_host: "/_AMapService"` and omits `security_js_code`.
+The backend adds `jscode` only to allowlisted AMap style, count, and `v3` requests that match the configured key.
+When `use_proxy` is `false`, browsers send requests directly to AMap with `security_js_code`.
+
+## Card Configuration
+
+Dashboard cards inherit credentials and defaults from the HA AMap integration when `amap_key` is empty:
+
+```yaml
+type: custom:ha-amap-card
+```
+
+You can also override any field for one card:
 
 ```yaml
 type: custom:ha-amap-card
@@ -67,11 +88,11 @@ show_all: true
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `type` | `string` | `custom:ha-amap-card` | Card type identifier. |
-| `amap_key` | `string` | `""` | AMap Web JS API key. |
+| `amap_key` | `string` | `""` | AMap Web JS API key. Inherits the integration key when empty. |
 | `security_js_code` | `string` | `""` | AMap security key that goes with `amap_key`. |
-| `service_host` | `string` | - | Optional reverse proxy path for public deployments. |
+| `service_host` | `string` | - | Optional reverse proxy path, for example `/_AMapService`. |
 | `theme_mode` | `auto \| dark \| light` | `auto` | Theme mode for dark or light map style selection. |
-| `dark_map_style` | `string` | `amap://styles/dark` | Map style URL for dark mode, for example `amap://styles/grey` or a GeoHUB style ID. |
+| `dark_map_style` | `string` | `amap://styles/dark` | Map style URL for dark mode, for example `amap://styles/grey`. |
 | `light_map_style` | `string` | `amap://styles/whitesmoke` | Map style URL for light mode. |
 | `show_all` | `boolean` | `true` | Includes all `person`, `zone`, and standalone `device_tracker` entities. |
 | `entities` | `array` | `[]` | List of entity IDs or entity objects with `coord_type`. |
@@ -94,7 +115,7 @@ show_all: true
 
 ### Visual Editor
 
-Open the card editor in Home Assistant to set `amap_key`, `security_js_code`, `theme_mode`, `hours_to_show`, and geocoder settings.
+Open the card editor in Home Assistant to set card overrides, per-entity `coord_type`, and geocoder settings.
 
 - If `ha-form` is not available, the editor shows a standard fallback form for the same fields.
 - Use the `entities.coord_type` section to set `auto`, `wgs84`, `gcj02`, or `bd09` for each entity.

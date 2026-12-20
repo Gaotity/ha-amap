@@ -24,12 +24,29 @@ const DEFAULT_PLUGIN_CONTEXT: PluginAllowlistContext = {
 
 let loadingPromise: Promise<AMapNamespace> | null = null;
 
+/**
+ * Converts a relative serviceHost path into an absolute origin URL for AMap JS API 2.0.
+ */
+export function normalizeServiceHost(serviceHost?: string): string {
+  const trimmed = (serviceHost ?? "").trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    return "";
+  }
+  if (trimmed.startsWith("/") && typeof window !== "undefined") {
+    const origin = window.location?.origin ?? "";
+    if (origin.startsWith("http://") || origin.startsWith("https://")) {
+      return `${origin.replace(/\/+$/, "")}${trimmed}`;
+    }
+  }
+  return trimmed;
+}
+
 function writeSecurityGlobals(options: EnsureAMapLoadedOptions): void {
   if (typeof window === "undefined") {
     return;
   }
   window.forceWebGL = true;
-  const serviceHost = options.serviceHost?.trim();
+  const serviceHost = normalizeServiceHost(options.serviceHost);
   const securityJsCode = options.securityJsCode?.trim() ?? "";
   window._AMapSecurityConfig = serviceHost ? { serviceHost } : { securityJsCode };
 }

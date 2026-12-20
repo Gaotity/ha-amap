@@ -204,7 +204,12 @@ export async function runAmapConnectivityDiagnostic(
   const base = host ? host.replace(/\/+$/, "") : DEFAULT_HOST;
   const styleId = rawStyle ? rawStyle.slice(STYLE_PREFIX.length).trim() || "dark" : "dark";
   const endpoint = `${base}/v4/map/styles`;
-  const url = `${endpoint}?key=${encodeURIComponent(key)}&jscode=${encodeURIComponent(scode)}&styleid=${encodeURIComponent(styleId)}`;
+  const parts = [`key=${encodeURIComponent(key)}`];
+  if (scode) {
+    parts.push(`jscode=${encodeURIComponent(scode)}`);
+  }
+  parts.push(`styleid=${encodeURIComponent(styleId)}`);
+  const url = `${endpoint}?${parts.join("&")}`;
 
   const fetcher = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetcher !== "function") {

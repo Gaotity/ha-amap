@@ -1,14 +1,15 @@
 {
-  "name": "ha-amap-card",
-  "version": "0.2.0",
+  "name": "ha-amap",
+  "version": "0.3.0",
   "private": true,
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@10.33.0",
-  "description": "Custom Home Assistant Lovelace map card built on AMap JS API 2.0",
+  "description": "Home Assistant AMap integration, sidebar map panel, and Lovelace card built on AMap JS API 2.0",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "package:integration": "bash scripts/package-integration.sh",
     "typecheck": "tsc --noEmit",
     "test:unit": "vitest run",
     "test:e2e": "playwright test",

@@ -22,32 +22,35 @@ jobs:
         with:
           node-version: "24"
           cache: "pnpm"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Typecheck
         run: pnpm typecheck
       - name: Build single-file ESM bundle
         run: pnpm build
-      - name: Verify single output file in dist
+      - name: Verify single JS bundle and package integration archive
         run: |
-          test -f dist/ha-amap-card.js
+          test -f dist/ha-amap.js
           file_count=$(find dist -maxdepth 1 -type f | wc -l)
           if [ "$file_count" -ne 1 ]; then
-            echo "Expected 1 file in dist/, found $file_count:"
+            echo "Expected 1 file in dist/ before packaging, found $file_count:"
             ls -la dist
             exit 1
           fi
-      - name: Verify bundle size, HACS filename, and README preview images
-        run: |
-          gzip_bytes=$(gzip -c dist/ha-amap-card.js | wc -c | tr -d ' ')
-          echo "dist/ha-amap-card.js gzip size: ${gzip_bytes} bytes"
-          if [ "$gzip_bytes" -ge 51200 ]; then
-            echo "Expected gzip size < 51200 bytes, got ${gzip_bytes}"
+
+          gzip_bytes=$(gzip -c dist/ha-amap.js | wc -c | tr -d ' ')
+          echo "dist/ha-amap.js gzip size: ${gzip_bytes} bytes"
+          if [ "$gzip_bytes" -ge 65536 ]; then
+            echo "Expected gzip size < 65536 bytes, got ${gzip_bytes}"
             exit 1
           fi
 
+          bash scripts/package-integration.sh
           hacs_filename=$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync("hacs.json","utf8")).filename);')
-          if [ "$hacs_filename" != "ha-amap-card.js" ] || [ ! -f "dist/${hacs_filename}" ]; then
+          if [ "$hacs_filename" != "ha_amap.zip" ] || [ ! -f "dist/${hacs_filename}" ]; then
             echo "hacs.json filename mismatch or missing dist/${hacs_filename}"
             exit 1
           fi
@@ -56,12 +59,20 @@ jobs:
             test -f "$img"
             grep -qF "$img" README.md
           done
-      - name: Run unit tests
+      - name: Run frontend unit tests
         run: pnpm test:unit
+      - name: Run Python integration unit tests
+        run: python3 -m unittest discover -s tests/python -v
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: Run Playwright E2E tests
         run: pnpm test:e2e
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
 
   hacs:
     if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
@@ -72,7 +83,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          category: "plugin"
+          category: "integration"
 
   nix:
     runs-on: ubuntu-latest

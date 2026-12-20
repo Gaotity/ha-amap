@@ -7,6 +7,7 @@ import {
 import { GeocoderService } from "./amap/geocoder-service";
 import { AmapMapRenderer } from "./amap/map-renderer";
 import type { PluginAllowlistContext } from "./amap/plugin-allowlist";
+import { AmapShadowStyleSync, HOST_GUARD_CSS } from "./amap/shadow-style-sync";
 import "./components/amap-controls";
 import "./components/amap-overview";
 import type { LayersChangeDetail, ViewModeChangeDetail } from "./components/amap-controls";
@@ -31,6 +32,11 @@ import {
   normalizeConfig,
 } from "./config/schema";
 import { parseEntities, type ParsedEntitiesSnapshot } from "./data/entities";
+import {
+  fetchIntegrationConfig,
+  mergeIntegrationWithCardConfig,
+  type HaAmapIntegrationConfig,
+} from "./data/integration-config";
 import {
   buildGradientSegments,
   fetchEntityHistory,
@@ -66,19 +72,6 @@ const EMPTY_SNAPSHOT: ParsedEntitiesSnapshot = {
   hasStandaloneDevices: false,
   availableTabs: ["people", "zones"],
 };
-
-const LOGO_GUARD_CSS = `
-ha-amap-card .amap-light-host .amap-logo,
-ha-amap-card .amap-light-host .amap-copyright {
-  transform: translate(
-    var(--amap-left-clear, 0px),
-    calc(-1 * var(--amap-bottom-clear, 0px))
-  ) !important;
-  transition: transform 220ms cubic-bezier(0.2, 0, 0, 1);
-  visibility: visible !important;
-  pointer-events: auto;
-}
-`.trim();
 
 function hasPanelAncestor(element: HTMLElement): boolean {
   let current: Node | null = element;
@@ -172,6 +165,10 @@ export class HaAmapCard extends LitElement {
 
   layout?: string;
 
+  private _rawCfg: HaAmapCardConfig = { type: DEFAULT_CARD_TYPE };
+  private _intCfg: HaAmapIntegrationConfig | null = null;
+  private _intFetched = false;
+  private _intLoading = false;
   private _cfg: ResolvedHaAmapCardConfig = normalizeConfig({ type: DEFAULT_CARD_TYPE });
   private _snap: ParsedEntitiesSnapshot = EMPTY_SNAPSHOT;
   private _dk = true;
@@ -204,6 +201,7 @@ export class HaAmapCard extends LitElement {
   private _ro?: ResizeObserver;
   private _rn: AmapMapRenderer;
   private readonly _geo = new GeocoderService();
+  private readonly _styleSync = new AmapShadowStyleSync();
   private _afp = false;
   private _nif = true;
   private _clr = false;
@@ -225,6 +223,7 @@ export class HaAmapCard extends LitElement {
           this._sync();
         },
         onMapReady: () => {
+          this._styleSync.syncNow();
           this._me = null;
           this._clr = false;
           this._renMap();
@@ -265,6 +264,10 @@ export class HaAmapCard extends LitElement {
 
     this._refEnt();
 
+    if (!this._rawCfg.amap_key && !this._intFetched && !this._intLoading && value?.callWS) {
+      void this._hydrateFromIntegration(value);
+    }
+
     if (themeChanged) {
       this._rn.setTheme(
         this._dk,
@@ -283,7 +286,28 @@ export class HaAmapCard extends LitElement {
   }
 
   setConfig(rawConfig: HaAmapCardConfig): void {
-    const resolved = normalizeConfig(rawConfig);
+    this._rawCfg = rawConfig && typeof rawConfig === "object" ? { ...rawConfig } : { type: DEFAULT_CARD_TYPE };
+    const effectiveRaw = mergeIntegrationWithCardConfig(this._intCfg, this._rawCfg);
+    this._applyResolvedConfig(normalizeConfig(effectiveRaw));
+  }
+
+  private async _hydrateFromIntegration(hass: HomeAssistant): Promise<void> {
+    this._intLoading = true;
+    try {
+      const cfg = await fetchIntegrationConfig(hass);
+      this._intFetched = true;
+      this._intCfg = cfg;
+      if (!cfg?.configured || !this.isConnected || this._rawCfg.amap_key) {
+        return;
+      }
+      const effectiveRaw = mergeIntegrationWithCardConfig(cfg, this._rawCfg);
+      this._applyResolvedConfig(normalizeConfig(effectiveRaw));
+    } finally {
+      this._intLoading = false;
+    }
+  }
+
+  private _applyResolvedConfig(resolved: ResolvedHaAmapCardConfig): void {
     const prevKeySignature = this._aks;
     const prevHours = this._cfg.hours_to_show;
     const prevEntitiesSig = JSON.stringify(this._cfg.entities);
@@ -369,6 +393,7 @@ export class HaAmapCard extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this._mkLight();
+    this._styleSync.attach(this);
     this._cs = mapInitCircuitBreaker.getSnapshot();
     window.addEventListener("online", this._onOn);
     document.addEventListener("visibilitychange", this._onVis);
@@ -395,6 +420,7 @@ export class HaAmapCard extends LitElement {
     this._clrHist();
     this._gSeq += 1;
     this._geo.clearPending();
+    this._styleSync.detach();
     this._iif = null;
     this._rn.destroy();
   }
@@ -445,10 +471,15 @@ export class HaAmapCard extends LitElement {
   }
 
   private _mkLight(): void {
-    if (!this.querySelector(`:scope > style[${LOGO_GUARD_STYLE_ATTR}]`)) {
+    const existingStyle = this.querySelector(`:scope > style[${LOGO_GUARD_STYLE_ATTR}]`);
+    if (existingStyle instanceof HTMLStyleElement) {
+      if (existingStyle.textContent !== HOST_GUARD_CSS) {
+        existingStyle.textContent = HOST_GUARD_CSS;
+      }
+    } else {
       const style = document.createElement("style");
       style.setAttribute(LOGO_GUARD_STYLE_ATTR, "true");
-      style.textContent = LOGO_GUARD_CSS;
+      style.textContent = HOST_GUARD_CSS;
       this.appendChild(style);
     }
 
@@ -675,6 +706,7 @@ export class HaAmapCard extends LitElement {
         this._sync();
 
         if (initialized && this.isConnected) {
+          this._styleSync.syncNow();
           this._clrRt();
           this._rn.setTheme(
             this._dk,
@@ -1182,7 +1214,7 @@ export function registerHaAmapCard(): void {
         name: "HA AMap Card",
         description: "Home Assistant 高德矢量地图卡片，适配手机底部手势抽屉与桌面浮窗",
         preview: true,
-        documentationURL: "https://github.com/Gaotity/ha-amap-card",
+        documentationURL: "https://github.com/Gaotity/ha-amap",
       });
     }
   }

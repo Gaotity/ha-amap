@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to examine and publish, for example v0.1.0"
+        description: "Release tag to examine and publish, for example v0.3.0"
         required: true
         type: string
 
@@ -28,7 +28,10 @@ jobs:
         with:
           node-version: "24"
           cache: "pnpm"
-      - name: Examine tag format and package version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Examine tag format and package versions
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid release tag: ${RELEASE_TAG}"
@@ -36,9 +39,10 @@ jobs:
           fi
 
           pkg_version=$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync("package.json","utf8")).version);')
+          manifest_version=$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync("custom_components/ha_amap/manifest.json","utf8")).version);')
           tag_version="${RELEASE_TAG#v}"
-          if [ "$tag_version" != "$pkg_version" ]; then
-            echo "Tag version ${tag_version} does not match package.json version ${pkg_version}"
+          if [ "$tag_version" != "$pkg_version" ] || [ "$tag_version" != "$manifest_version" ]; then
+            echo "Version mismatch: tag=${tag_version} package.json=${pkg_version} manifest.json=${manifest_version}"
             exit 1
           fi
       - name: Install dependencies
@@ -47,26 +51,26 @@ jobs:
         run: pnpm typecheck
       - name: Build single-file ESM bundle
         run: pnpm build
-      - name: Examine single output file in dist
+      - name: Examine bundle size, package integration archive, and README preview images
         run: |
-          test -f dist/ha-amap-card.js
+          test -f dist/ha-amap.js
           file_count=$(find dist -maxdepth 1 -type f | wc -l)
           if [ "$file_count" -ne 1 ]; then
-            echo "Expected 1 file in dist/, found $file_count:"
+            echo "Expected 1 file in dist/ before packaging, found $file_count:"
             ls -la dist
             exit 1
           fi
-      - name: Examine bundle size, HACS filename, and README preview images
-        run: |
-          gzip_bytes=$(gzip -c dist/ha-amap-card.js | wc -c | tr -d ' ')
-          echo "dist/ha-amap-card.js gzip size: ${gzip_bytes} bytes"
-          if [ "$gzip_bytes" -ge 51200 ]; then
-            echo "Expected gzip size < 51200 bytes, got ${gzip_bytes}"
+
+          gzip_bytes=$(gzip -c dist/ha-amap.js | wc -c | tr -d ' ')
+          echo "dist/ha-amap.js gzip size: ${gzip_bytes} bytes"
+          if [ "$gzip_bytes" -ge 65536 ]; then
+            echo "Expected gzip size < 65536 bytes, got ${gzip_bytes}"
             exit 1
           fi
 
+          bash scripts/package-integration.sh
           hacs_filename=$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync("hacs.json","utf8")).filename);')
-          if [ "$hacs_filename" != "ha-amap-card.js" ] || [ ! -f "dist/${hacs_filename}" ]; then
+          if [ "$hacs_filename" != "ha_amap.zip" ] || [ ! -f "dist/${hacs_filename}" ]; then
             echo "hacs.json filename mismatch or missing dist/${hacs_filename}"
             exit 1
           fi
@@ -75,18 +79,30 @@ jobs:
             test -f "$img"
             grep -qF "$img" README.md
           done
-      - name: Do unit tests
+      - name: Do frontend unit tests
         run: pnpm test:unit
+      - name: Do Python integration unit tests
+        run: python3 -m unittest discover -s tests/python -v
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: Do Playwright end-to-end tests
         run: pnpm test:e2e
       - uses: actions/upload-artifact@v4
         with:
-          name: ha-amap-card-bundle
-          path: dist/ha-amap-card.js
+          name: ha-amap-release-assets
+          path: |
+            dist/ha_amap.zip
+            dist/ha-amap.js
           retention-days: 1
           if-no-files-found: error
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: home-assistant/actions/hassfest@master
 
   nix:
     runs-on: ubuntu-latest
@@ -101,7 +117,7 @@ jobs:
         run: nix flake check
 
   publish:
-    needs: [verify, nix]
+    needs: [verify, hassfest, nix]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -114,21 +130,21 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
       - uses: actions/download-artifact@v4
         with:
-          name: ha-amap-card-bundle
+          name: ha-amap-release-assets
           path: dist
-      - name: Examine bundle asset and hacs.json filename
+      - name: Examine release archive and hacs.json filename
         run: |
           hacs_filename=$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync("hacs.json","utf8")).filename);')
-          test "$hacs_filename" = "ha-amap-card.js"
+          test "$hacs_filename" = "ha_amap.zip"
           test -f "dist/${hacs_filename}"
       - name: Create or update GitHub release
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/ha-amap-card.js --clobber
+            gh release upload "$RELEASE_TAG" dist/ha_amap.zip dist/ha-amap.js --clobber
           elif [[ "$RELEASE_TAG" == *-* ]]; then
-            gh release create "$RELEASE_TAG" dist/ha-amap-card.js --title "$RELEASE_TAG" --generate-notes --verify-tag --prerelease
+            gh release create "$RELEASE_TAG" dist/ha_amap.zip dist/ha-amap.js --title "$RELEASE_TAG" --generate-notes --verify-tag --prerelease
           else
-            gh release create "$RELEASE_TAG" dist/ha-amap-card.js --title "$RELEASE_TAG" --generate-notes --verify-tag
+            gh release create "$RELEASE_TAG" dist/ha_amap.zip dist/ha-amap.js --title "$RELEASE_TAG" --generate-notes --verify-tag
           fi
 
   hacs:
@@ -144,4 +160,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          category: "plugin"
+          category: "integration"
