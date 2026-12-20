@@ -10,6 +10,13 @@ ha-amap-card .amap-light-host {
   overflow: hidden;
   touch-action: none;
 }
+ha-amap-card .amap-light-host.amap-container {
+  background-image: none !important;
+  background-color: #1e1e1e !important;
+}
+ha-amap-card[data-theme="light"] .amap-light-host.amap-container {
+  background-color: #f5f6f8 !important;
+}
 ha-amap-card .amap-light-host > iframe,
 ha-amap-card .amap-light-host > .amap-container > iframe {
   pointer-events: none !important;
@@ -55,6 +62,17 @@ ha-amap-card .amap-light-host .amap-copyright {
   transition: transform 220ms cubic-bezier(0.2, 0, 0, 1);
   visibility: visible !important;
   pointer-events: auto;
+}
+ha-amap-card[data-theme="dark"] .amap-light-host .amap-logo {
+  background: rgba(255, 255, 255, 0.84);
+  padding: 2px 6px;
+  border-radius: 6px;
+  box-sizing: content-box;
+}
+ha-amap-card[data-theme="dark"] .amap-light-host .amap-copyright {
+  left: 102px;
+  color: rgba(229, 231, 235, 0.82);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
 }
 `.trim();
 

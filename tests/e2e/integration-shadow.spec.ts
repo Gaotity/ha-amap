@@ -43,8 +43,35 @@ test.describe("Shadow DOM guard and integration panel", () => {
   test("renders ha-amap-panel with hydrated integration config on desktop and narrow mobile", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/tests/e2e/harness.html?mode=panel&theme=dark", {
+      waitUntil: "domcontentloaded",
+    });
+    await page.waitForFunction(() => {
+      const win = window as unknown as { __HARNESS__?: { ready?: boolean } };
+      return Boolean(win.__HARNESS__?.ready);
+    });
+
+    await expect(page.locator("ha-amap-panel")).toBeVisible();
+    await expect(page.locator("ha-amap-panel ha-amap-card")).toBeVisible();
+    await expect(page.locator("ha-amap-panel ha-amap-card .amap-container")).toBeVisible();
+
+    const desktopBoxes = await page.evaluate(() => {
+      const panel = document.querySelector("ha-amap-panel");
+      const card = panel?.shadowRoot?.querySelector("ha-amap-card");
+      const map = card?.querySelector(".amap-container");
+      return {
+        panelH: panel?.getBoundingClientRect().height ?? 0,
+        cardH: card?.getBoundingClientRect().height ?? 0,
+        mapH: map?.getBoundingClientRect().height ?? 0,
+      };
+    });
+    expect(Math.abs(desktopBoxes.panelH - 900)).toBeLessThanOrEqual(1);
+    expect(Math.abs(desktopBoxes.cardH - 844)).toBeLessThanOrEqual(1);
+    expect(Math.abs(desktopBoxes.mapH - 844)).toBeLessThanOrEqual(1);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/tests/e2e/harness.html?mode=panel&theme=dark&safeTop=47&safeBottom=34", {
       waitUntil: "domcontentloaded",
     });
     await page.waitForFunction(() => {
@@ -57,5 +84,19 @@ test.describe("Shadow DOM guard and integration panel", () => {
     await expect(page.locator('ha-amap-panel button[data-action="toggle-menu"]')).toBeVisible();
     await expect(page.locator("ha-amap-panel ha-amap-card")).toBeVisible();
     await expect(page.locator("ha-amap-panel ha-amap-card .amap-container")).toBeVisible();
+
+    const mobileBoxes = await page.evaluate(() => {
+      const sim = document.querySelector(".ha-panel-custom-sim");
+      const panel = document.querySelector("ha-amap-panel");
+      const card = panel?.shadowRoot?.querySelector("ha-amap-card");
+      return {
+        simH: sim?.getBoundingClientRect().height ?? 0,
+        panelH: panel?.getBoundingClientRect().height ?? 0,
+        cardH: card?.getBoundingClientRect().height ?? 0,
+      };
+    });
+    expect(Math.abs(mobileBoxes.simH - 844)).toBeLessThanOrEqual(1);
+    expect(Math.abs(mobileBoxes.panelH - 763)).toBeLessThanOrEqual(1);
+    expect(Math.abs(mobileBoxes.cardH - 707)).toBeLessThanOrEqual(1);
   });
 });

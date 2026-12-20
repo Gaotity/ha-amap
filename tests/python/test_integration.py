@@ -236,6 +236,13 @@ class IntegrationMetadataTests(unittest.TestCase):
         self.assertEqual(manifest["domain"], const.DOMAIN)
         self.assertEqual(manifest["version"], pkg["version"])
         self.assertEqual(manifest["version"], const.VERSION)
+        self.assertEqual(manifest["categories"], ["presence_location"])
+        self.assertTrue((COMPONENT_DIR / "brand" / "icon.png").is_file())
+        self.assertTrue((COMPONENT_DIR / "brand" / "icon@2x.png").is_file())
+        self.assertTrue((COMPONENT_DIR / "brand" / "logo.png").is_file())
+        self.assertTrue((COMPONENT_DIR / "brand" / "logo@2x.png").is_file())
+        self.assertTrue((COMPONENT_DIR / "brand" / "dark_logo.png").is_file())
+        self.assertTrue((COMPONENT_DIR / "brand" / "dark_logo@2x.png").is_file())
         self.assertTrue(manifest["config_flow"])
         self.assertTrue(manifest["single_config_entry"])
 

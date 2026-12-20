@@ -509,8 +509,14 @@ test.describe("HA AMap Card E2E", () => {
       const logoBox = await getBox(page, "ha-amap-card .amap-logo");
       const copyBox = await getBox(page, "ha-amap-card .amap-copyright");
 
-      expect(logoBox.x).toBeGreaterThanOrEqual(sidebarBox.right);
-      expect(copyBox.x).toBeGreaterThanOrEqual(sidebarBox.right);
+      const logoClear = logoBox.x >= sidebarBox.right || logoBox.y >= sidebarBox.bottom;
+      const copyClear = copyBox.x >= sidebarBox.right || copyBox.y >= sidebarBox.bottom;
+      expect(logoClear).toBe(true);
+      expect(copyClear).toBe(true);
+      // Short desktop sidebar leaves the bottom-left corner free for the logo.
+      if (sidebarBox.bottom < 848) {
+        expect(logoBox.x).toBeLessThan(40);
+      }
 
       const telemetry = await getTelemetry(page);
       expect(telemetry.zoomEnableFalseObserved).toBe(false);

@@ -182,6 +182,7 @@ export class HaAmapCard extends LitElement {
   private _svh = 0;
   private _shh = 0;
   private _sbw = DEFAULT_SIDEBAR_WIDTH_PX;
+  private _sbh = 0;
   private _sbc = false;
   private _cl = true;
   private _ly: LayerVisibility = { satellite: false, road_net: false, traffic: false };
@@ -608,7 +609,9 @@ export class HaAmapCard extends LitElement {
       bottomClear = Math.min(visible, half) + 6;
     } else if (this._lm === "desktop") {
       bottomClear = 8;
-      leftClear = this._sbc ? 0 : this._sbw + 16;
+      const overlapsBottom =
+        !this._sbc && this._sbh > 0 && this._ch > 0 && this._sbh + 24 >= this._ch - 52;
+      leftClear = overlapsBottom ? this._sbw + 16 : 8;
     } else {
       bottomClear = 4;
       leftClear = 4;
@@ -1017,6 +1020,9 @@ export class HaAmapCard extends LitElement {
   private _onSbL(event: CustomEvent<SidebarLayoutChangeDetail>): void {
     if (event.detail.width > 0) {
       this._sbw = event.detail.width;
+    }
+    if (event.detail.height >= 0) {
+      this._sbh = event.detail.height;
     }
     this._sbc = event.detail.collapsed;
     this._updLogo();

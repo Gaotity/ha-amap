@@ -22,6 +22,9 @@ describe("AmapShadowStyleSync", () => {
     expect(HOST_GUARD_CSS).toContain("pointer-events: none !important");
     expect(HOST_GUARD_CSS).toContain("z-index: -1 !important");
     expect(HOST_GUARD_CSS).toContain("ha-amap-card .amap-light-host .amap-maps");
+    expect(HOST_GUARD_CSS).toContain("background-image: none !important");
+    expect(HOST_GUARD_CSS).toContain("#1e1e1e !important");
+    expect(HOST_GUARD_CSS).toContain("#f5f6f8 !important");
     expect(HOST_GUARD_CSS).toContain("var(--amap-bottom-clear, 0px)");
   });
 

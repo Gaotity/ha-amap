@@ -1,6 +1,7 @@
 {
   "domain": "ha_amap",
   "name": "HA AMap",
+  "categories": ["presence_location"],
   "codeowners": ["@Gaotity"],
   "config_flow": true,
   "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
@@ -10,5 +11,5 @@
   "issue_tracker": "https://github.com/Gaotity/ha-amap/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.3.0"
+  "version": "0.3.1"
 }
