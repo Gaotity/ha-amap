@@ -99,3 +99,7 @@ Open the card editor in Home Assistant to set `amap_key`, `security_js_code`, `t
 - If `ha-form` is not available, the editor shows a standard fallback form for the same fields.
 - Use the `entities.coord_type` section to set `auto`, `wgs84`, `gcj02`, or `bd09` for each entity.
 - Select **测试高德 Key 与样式连通性** to do a check of the AMap style endpoint and see error code help (`10006`, `10008`, `10009`).
+
+## License
+
+This repository uses the MIT License. Refer to [LICENSE](LICENSE).

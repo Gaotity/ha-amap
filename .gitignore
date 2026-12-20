@@ -5,3 +5,4 @@ test-results/
 .vite/
 .DS_Store
 *.tsbuildinfo
+.pnpm-store/
