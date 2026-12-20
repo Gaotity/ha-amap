@@ -1,0 +1,74 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "HA AMap 已经完成配置。"
+    },
+    "error": {
+      "cannot_connect": "无法连接高德服务，请检查网络后重试。",
+      "domain_whitelist": "域名白名单校验失败 (10006)，请在高德控制台保持域名白名单留空。",
+      "insufficient_privileges": "该高德 Key 缺少地图样式权限 (10012)。",
+      "invalid_key": "高德 Key 无效 (10001)，请核对 Web 端 (JS API) Key。",
+      "invalid_scode": "安全密钥校验失败 (10008)，请成对填写匹配的 Key 与 securityJsCode。",
+      "invalid_style": "地图样式必须以 amap://styles/ 开头。",
+      "wrong_key_platform": "Key 类型错误 (10009)，请选择「Web端(JS API)」而不是 Web 服务。"
+    },
+    "step": {
+      "user": {
+        "title": "配置 HA AMap 高德地图",
+        "description": "填入高德 Web 端（JS API）Key 与 securityJsCode。请保持账号余额为 0.00 元、不开通流量包和自动扣费；私网环境下域名白名单请保持留空。",
+        "data": {
+          "amap_key": "高德 Web JS API Key",
+          "security_js_code": "高德安全密钥 (securityJsCode)",
+          "use_proxy": "启用 Home Assistant /_AMapService 代理（不在浏览器暴露 securityJsCode）",
+          "sidebar_enabled": "在侧边栏显示全屏高德地图面板",
+          "sidebar_title": "侧边栏标题",
+          "sidebar_icon": "侧边栏图标",
+          "require_admin": "仅限管理员可见"
+        }
+      }
+    }
+  },
+  "options": {
+    "error": {
+      "cannot_connect": "无法连接高德服务，请检查网络后重试。",
+      "domain_whitelist": "域名白名单校验失败 (10006)，请在高德控制台保持域名白名单留空。",
+      "insufficient_privileges": "该高德 Key 缺少地图样式权限 (10012)。",
+      "invalid_key": "高德 Key 无效 (10001)，请核对 Web 端 (JS API) Key。",
+      "invalid_scode": "安全密钥校验失败 (10008)，请成对填写匹配的 Key 与 securityJsCode。",
+      "invalid_style": "地图样式必须以 amap://styles/ 开头。",
+      "wrong_key_platform": "Key 类型错误 (10009)，请选择「Web端(JS API)」而不是 Web 服务。"
+    },
+    "step": {
+      "init": {
+        "title": "HA AMap 选项",
+        "description": "更新凭据、侧边栏入口以及面板与卡片共享的默认配置。",
+        "data": {
+          "amap_key": "高德 Web JS API Key",
+          "security_js_code": "高德安全密钥 (securityJsCode)",
+          "use_proxy": "启用 Home Assistant /_AMapService 代理（不在浏览器暴露 securityJsCode）",
+          "sidebar_enabled": "在侧边栏显示全屏高德地图面板",
+          "sidebar_title": "侧边栏标题",
+          "sidebar_icon": "侧边栏图标",
+          "require_admin": "仅限管理员可见",
+          "theme_mode": "主题模式",
+          "dark_map_style": "暗色地图样式",
+          "light_map_style": "亮色地图样式",
+          "view_mode": "地图视角模式",
+          "show_all": "显示所有人员、设备与区域",
+          "auto_fit": "自动缩放适配视野",
+          "fit_zones": "自动视野包含区域",
+          "show_zone_radius": "显示区域半径圆圈",
+          "cluster_markers": "开启点聚合",
+          "default_zoom": "默认缩放级别",
+          "default_tab": "默认标签页",
+          "default_sheet_snap": "移动端抽屉默认位置",
+          "hours_to_show": "历史轨迹时长（小时）",
+          "navigation_provider": "外部导航应用",
+          "enable_geocoder": "启用逆地理编码",
+          "geocoder_grid_meters": "逆地理缓存网格（米）",
+          "geocoder_daily_cap": "单浏览器每日逆地理上限"
+        }
+      }
+    }
+  }
+}

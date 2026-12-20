@@ -1,0 +1,74 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "HA AMap is already configured."
+    },
+    "error": {
+      "cannot_connect": "Unable to connect to AMap. Check your network and try again.",
+      "domain_whitelist": "AMap rejected the domain whitelist (10006). Keep the Referer whitelist empty in the AMap console.",
+      "insufficient_privileges": "This AMap key does not have style permissions (10012).",
+      "invalid_key": "Invalid AMap key (10001). Check your Web JS API key.",
+      "invalid_scode": "AMap security code mismatch (10008). Save the matching key and securityJsCode pair.",
+      "invalid_style": "Map style must start with amap://styles/.",
+      "wrong_key_platform": "Wrong AMap key type (10009). Create a Web (JS API) key, not a Web Service key."
+    },
+    "step": {
+      "user": {
+        "title": "Configure HA AMap",
+        "description": "Enter your AMap Web (JS API) key and securityJsCode. Keep your AMap account balance at 0.00 RMB without traffic packs or automatic billing. Keep the Referer whitelist empty on private networks.",
+        "data": {
+          "amap_key": "AMap Web JS API Key",
+          "security_js_code": "AMap Security Code (securityJsCode)",
+          "use_proxy": "Use Home Assistant /_AMapService proxy (hide securityJsCode from browsers)",
+          "sidebar_enabled": "Show full-screen map panel in sidebar",
+          "sidebar_title": "Sidebar title",
+          "sidebar_icon": "Sidebar icon",
+          "require_admin": "Admin only"
+        }
+      }
+    }
+  },
+  "options": {
+    "error": {
+      "cannot_connect": "Unable to connect to AMap. Check your network and try again.",
+      "domain_whitelist": "AMap rejected the domain whitelist (10006). Keep the Referer whitelist empty in the AMap console.",
+      "insufficient_privileges": "This AMap key does not have style permissions (10012).",
+      "invalid_key": "Invalid AMap key (10001). Check your Web JS API key.",
+      "invalid_scode": "AMap security code mismatch (10008). Save the matching key and securityJsCode pair.",
+      "invalid_style": "Map style must start with amap://styles/.",
+      "wrong_key_platform": "Wrong AMap key type (10009). Create a Web (JS API) key, not a Web Service key."
+    },
+    "step": {
+      "init": {
+        "title": "HA AMap Options",
+        "description": "Update credentials, sidebar settings, and shared map defaults for the panel and cards.",
+        "data": {
+          "amap_key": "AMap Web JS API Key",
+          "security_js_code": "AMap Security Code (securityJsCode)",
+          "use_proxy": "Use Home Assistant /_AMapService proxy (hide securityJsCode from browsers)",
+          "sidebar_enabled": "Show full-screen map panel in sidebar",
+          "sidebar_title": "Sidebar title",
+          "sidebar_icon": "Sidebar icon",
+          "require_admin": "Admin only",
+          "theme_mode": "Theme mode",
+          "dark_map_style": "Dark map style",
+          "light_map_style": "Light map style",
+          "view_mode": "Map view mode",
+          "show_all": "Show all tracked entities and zones",
+          "auto_fit": "Auto fit viewport",
+          "fit_zones": "Include zones in auto fit",
+          "show_zone_radius": "Show zone radius circles",
+          "cluster_markers": "Cluster map markers",
+          "default_zoom": "Default zoom level",
+          "default_tab": "Default tab",
+          "default_sheet_snap": "Default mobile sheet position",
+          "hours_to_show": "History hours",
+          "navigation_provider": "Navigation app",
+          "enable_geocoder": "Enable reverse geocoding",
+          "geocoder_grid_meters": "Geocoder cache grid (meters)",
+          "geocoder_daily_cap": "Daily geocoder limit per browser"
+        }
+      }
+    }
+  }
+}

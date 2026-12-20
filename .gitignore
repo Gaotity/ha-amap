@@ -6,3 +6,6 @@ test-results/
 .DS_Store
 *.tsbuildinfo
 .pnpm-store/
+custom_components/ha_amap/frontend/
+__pycache__/
+*.pyc

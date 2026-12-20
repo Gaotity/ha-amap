@@ -133,9 +133,9 @@ export default defineConfig({
     cssCodeSplit: false,
     lib: {
       entry: fileURLToPath(new URL("src/index.ts", import.meta.url)),
-      name: "HaAmapCard",
+      name: "HaAmap",
       formats: ["es"],
-      fileName: () => "ha-amap-card.js",
+      fileName: () => "ha-amap.js",
     },
     rollupOptions: {
       output: {

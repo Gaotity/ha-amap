@@ -9,6 +9,11 @@ import {
   MAX_DAILY_GEOCODER_CAP,
   getHaAmapCardConfigForm,
 } from "../config/schema";
+import {
+  fetchIntegrationConfig,
+  mergeIntegrationWithCardConfig,
+  type HaAmapIntegrationConfig,
+} from "../data/integration-config";
 import { renderCardIcon } from "../icons";
 import type {
   AmapEntityConfig,
@@ -110,6 +115,7 @@ export class HaAmapCardEditor extends LitElement {
     _ds: { state: true },
     _ni: { state: true },
     _nc: { state: true },
+    _ic: { state: true },
   };
 
   static styles = css`
@@ -135,6 +141,7 @@ export class HaAmapCardEditor extends LitElement {
     button.ib{width:34px;padding:0;background:rgba(127,127,127,.16);color:inherit}
     .dr.ok{background:rgba(16,185,129,.12);border-color:rgba(16,185,129,.45)}
     .dr.error{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.45)}
+    .dr.info{background:rgba(3,169,244,.12);border-color:rgba(3,169,244,.4)}
     .dc{font:11px ui-monospace,monospace;padding:1px 6px;border-radius:99px;background:rgba(127,127,127,.22)}
   `;
 
@@ -147,6 +154,8 @@ export class HaAmapCardEditor extends LitElement {
   private _ds: AmapDiagnosticResult | null = null;
   private _ni = "";
   private _nc: CoordType = "auto";
+  private _ic: HaAmapIntegrationConfig | null = null;
+  private _if = false;
 
   private _fm: HaConfigForm = getHaAmapCardConfigForm();
   private _sc: HaFormSchema[] = stripEntities(this._fm.schema);
@@ -174,6 +183,24 @@ export class HaAmapCardEditor extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     void this._pb();
+    void this._pi();
+  }
+
+  protected updated(changed: Map<string, unknown>): void {
+    if (changed.has("hass") && this.hass?.callWS && !this._if) {
+      void this._pi();
+    }
+  }
+
+  private async _pi(): Promise<void> {
+    if (this._if || !this.hass?.callWS) {
+      return;
+    }
+    this._if = true;
+    const cfg = await fetchIntegrationConfig(this.hass);
+    if (this.isConnected) {
+      this._ic = cfg;
+    }
   }
 
   disconnectedCallback(): void {
@@ -297,15 +324,16 @@ export class HaAmapCardEditor extends LitElement {
     const seq = ++this._dq;
     this._dr = true;
     const runner = this.diagnosticRunner ?? runAmapConnectivityDiagnostic;
+    const eff = mergeIntegrationWithCardConfig(this._ic, this._c);
     const useLight =
-      this._c.theme_mode === "light" ||
-      (this._c.theme_mode !== "dark" && this.hass?.themes?.darkMode === false && !this._c.dark_map_style);
+      eff.theme_mode === "light" ||
+      (eff.theme_mode !== "dark" && this.hass?.themes?.darkMode === false && !eff.dark_map_style);
     try {
       const res = await runner({
-        amapKey: this._c.amap_key ?? "",
-        securityJsCode: this._c.security_js_code,
-        serviceHost: this._c.service_host,
-        mapStyle: useLight ? (this._c.light_map_style ?? DEFAULT_LIGHT_MAP_STYLE) : (this._c.dark_map_style ?? DEFAULT_DARK_MAP_STYLE),
+        amapKey: eff.amap_key ?? "",
+        securityJsCode: eff.security_js_code,
+        serviceHost: eff.service_host,
+        mapStyle: useLight ? (eff.light_map_style ?? DEFAULT_LIGHT_MAP_STYLE) : (eff.dark_map_style ?? DEFAULT_DARK_MAP_STYLE),
       });
       if (seq === this._dq) {
         this._ds = res;
@@ -482,9 +510,17 @@ export class HaAmapCardEditor extends LitElement {
 
   private _rd() {
     const r = this._ds;
+    const inherited = Boolean(this._ic?.configured && !this._c.amap_key?.trim());
     return html`
       <div class="sec" data-section="diagnostics">
         <h4 class="st">高德连通性诊断</h4>
+        ${inherited
+          ? html`
+              <div class="dr info" data-integration-inherited="true">
+                <div class="dd">已自动继承 HA AMap 集成全局配置，留空即可；在下方填写将仅覆盖此卡片。</div>
+              </div>
+            `
+          : nothing}
         <div>
           <button type="button" data-action="test-amap" ?disabled=${this._dr} @click=${this._rdg}>
             ${this._dr ? "测试中..." : "测试高德 Key 与样式连通性"}

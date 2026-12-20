@@ -174,11 +174,14 @@
       const hasExplicitHeight = searchParams.has("height");
       const showChrome = searchParams.get("chrome") !== "0";
       const isEditorMode = searchParams.get("mode") === "editor";
+      const isPanelMode = searchParams.get("mode") === "panel";
+      const useNestedShadow = searchParams.get("shadow") === "1";
       let currentOptions = parseHarnessOptionsFromSearch(window.location.search);
 
       const mockHandle = installMockAMap({
         failInitCount: currentOptions.failInitCount,
         overLimit: currentOptions.overLimit,
+        simulateDynamicStyle: useNestedShadow,
       });
 
       const shellEl = document.getElementById("shell");
@@ -191,10 +194,11 @@
 
       applyTheme(currentOptions.theme);
 
-      await import("/dist/ha-amap-card.js");
+      await import("/dist/ha-amap.js");
 
       let cardEl = null;
       let editorEl = null;
+      let panelEl = null;
       let stageEl = null;
       const wsCalls = [];
       const editorConfigEvents = [];
@@ -251,6 +255,10 @@
           editorEl.remove();
         }
         editorEl = null;
+        if (panelEl && panelEl.isConnected) {
+          panelEl.remove();
+        }
+        panelEl = null;
       }
 
       function mountCard(overrideOptions = {}) {
@@ -267,7 +275,16 @@
         card.setAttribute("layout", currentOptions.layout);
         card.setConfig(currentConfig);
         card.hass = currentHass;
-        stageEl.appendChild(card);
+        if (useNestedShadow) {
+          const shadowWrapper = document.createElement("div");
+          shadowWrapper.id = "ha-shadow-wrapper";
+          shadowWrapper.style.cssText = "width:100%;height:100%;position:relative;";
+          const shadowRoot = shadowWrapper.attachShadow({ mode: "open" });
+          shadowRoot.appendChild(card);
+          stageEl.appendChild(shadowWrapper);
+        } else {
+          stageEl.appendChild(card);
+        }
         cardEl = card;
         window.__HARNESS__.card = card;
         window.__HARNESS__.editor = null;
@@ -332,12 +349,62 @@
         }
       }
 
+      function mountPanel(overrideOptions = {}) {
+        currentOptions = { ...currentOptions, ...overrideOptions };
+        applyTheme(currentOptions.theme);
+        const baseHass = createMockHass(currentOptions, Date.now(), wsCalls);
+        const origCallWS = baseHass.callWS;
+        currentHass = {
+          ...baseHass,
+          callWS: async (msg) => {
+            wsCalls.push(msg);
+            if (msg?.type === "ha_amap/config") {
+              return {
+                configured: true,
+                amap_key: currentOptions.key || "test-integration-key",
+                security_js_code: "",
+                service_host: "/_AMapService",
+                use_proxy: true,
+                sidebar_title: "高德地图",
+                theme_mode: currentOptions.theme,
+                show_all: true,
+                auto_fit: true,
+                cluster_markers: true,
+                hours_to_show: 24,
+              };
+            }
+            return origCallWS ? origCallWS(msg) : [];
+          },
+        };
+
+        unmountCard();
+        viewHostEl.replaceChildren();
+        headerEl.style.display = "none";
+        viewHostEl.style.display = "block";
+        viewHostEl.style.overflow = "hidden";
+        viewHostEl.style.padding = "0";
+
+        const panel = document.createElement("ha-amap-panel");
+        panel.narrow = window.innerWidth <= 600;
+        panel.panel = { title: "高德地图", config: { title: "高德地图", entry_id: "e1", version: "0.3.0" } };
+        panel.hass = currentHass;
+        viewHostEl.appendChild(panel);
+        panelEl = panel;
+        window.__HARNESS__.card = null;
+        window.__HARNESS__.editor = null;
+        window.__HARNESS__.panel = panel;
+        window.__HARNESS__.options = currentOptions;
+        window.__HARNESS__.hass = currentHass;
+        return panel;
+      }
+
       window.__HARNESS__ = {
         options: currentOptions,
         hass: currentHass,
         config: currentConfig,
         card: null,
         editor: null,
+        panel: null,
         telemetry: mockHandle.telemetry,
         mockControl: mockHandle,
         moreInfoEvents,
@@ -345,6 +412,7 @@
         editorConfigEvents,
         mountCard,
         mountEditor,
+        mountPanel,
         unmountCard,
         remountCard: (overrideOptions = {}) => mountCard(overrideOptions),
         setOptions: (partial = {}) => mountCard(partial),
@@ -365,6 +433,8 @@
 
       if (isEditorMode) {
         mountEditor();
+      } else if (isPanelMode) {
+        mountPanel();
       } else {
         mountCard();
       }

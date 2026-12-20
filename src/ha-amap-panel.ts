@@ -1,0 +1,340 @@
+import { LitElement, css, html, nothing } from "lit";
+import { DEFAULT_CARD_TYPE } from "./config/schema";
+import {
+  fetchIntegrationConfig,
+  mergeIntegrationWithCardConfig,
+  type HaAmapIntegrationConfig,
+} from "./data/integration-config";
+import type { HaAmapCard } from "./ha-amap-card";
+import { renderCardIcon } from "./icons";
+import type { HaAmapCardConfig, HomeAssistant } from "./types/config";
+
+export interface HaPanelInfo {
+  title?: string;
+  config?: {
+    title?: string;
+    entry_id?: string;
+    version?: string;
+  };
+}
+
+function navigateTo(path: string): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  window.history.pushState(null, "", path);
+  window.dispatchEvent(new Event("location-changed"));
+}
+
+/**
+ * Full-screen Home Assistant sidebar panel that mounts ha-amap-card.
+ */
+export class HaAmapPanel extends LitElement {
+  static properties = {
+    hass: { attribute: false },
+    narrow: { type: Boolean },
+    route: { attribute: false },
+    panel: { attribute: false },
+    _cfg: { state: true },
+    _title: { state: true },
+    _loading: { state: true },
+    _err: { state: true },
+  };
+
+  static styles = css`
+    :host {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--primary-background-color, #111111);
+      color: var(--primary-text-color, #e5e7eb);
+      font-family: inherit;
+    }
+    .panel-header {
+      flex: 0 0 var(--header-height, 56px);
+      height: var(--header-height, 56px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 8px 0 12px;
+      box-sizing: border-box;
+      background: var(--app-header-background-color, var(--primary-color, #101218));
+      color: var(--app-header-text-color, #ffffff);
+      border-bottom: 1px solid var(--divider-color, rgba(255, 255, 255, 0.1));
+      user-select: none;
+    }
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .header-title {
+      font-size: 19px;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .icon-btn {
+      width: 40px;
+      height: 40px;
+      border: 0;
+      border-radius: 999px;
+      background: transparent;
+      color: inherit;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex: 0 0 40px;
+      padding: 0;
+    }
+    .icon-btn:hover {
+      background: rgba(127, 127, 127, 0.18);
+    }
+    .panel-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      position: relative;
+    }
+    .panel-body > ha-amap-card {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .state-box {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      box-sizing: border-box;
+    }
+    .state-card {
+      width: min(380px, 100%);
+      padding: 20px;
+      border-radius: 16px;
+      background: var(--ha-card-background, var(--card-background-color, #1c1c1c));
+      border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.12));
+      color: var(--primary-text-color, #e5e7eb);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .state-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 0;
+    }
+    .state-desc {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--secondary-text-color, #9ca3af);
+    }
+    .state-btn {
+      align-self: flex-start;
+      height: 36px;
+      padding: 0 14px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--primary-color, #03a9f4);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  `;
+
+  narrow = false;
+  route?: unknown;
+  panel?: HaPanelInfo;
+
+  private _hass?: HomeAssistant;
+  private _cfg: HaAmapCardConfig | null = null;
+  private _title = "";
+  private _loading = true;
+  private _err: string | null = null;
+  private _loadedKey = "";
+  private _seq = 0;
+
+  get hass(): HomeAssistant | undefined {
+    return this._hass;
+  }
+
+  set hass(value: HomeAssistant | undefined) {
+    this._hass = value;
+    const card = this.renderRoot?.querySelector("ha-amap-card") as HaAmapCard | null;
+    if (card && value) {
+      card.hass = value;
+    }
+    const nextKey = `${this.panel?.config?.entry_id ?? ""}:${this.panel?.config?.version ?? ""}`;
+    if (value?.callWS && (this._loadedKey !== nextKey || (!this._cfg && !this._loading && !this._err))) {
+      void this._loadConfig(nextKey);
+    }
+  }
+
+  protected updated(changed: Map<string, unknown>): void {
+    if (changed.has("panel") && this._hass?.callWS) {
+      const nextKey = `${this.panel?.config?.entry_id ?? ""}:${this.panel?.config?.version ?? ""}`;
+      if (this._loadedKey !== nextKey) {
+        void this._loadConfig(nextKey);
+      }
+    }
+    if (changed.has("_cfg")) {
+      const card = this.renderRoot?.querySelector("ha-amap-card") as HaAmapCard | null;
+      if (card && this._cfg) {
+        card.setConfig(this._cfg);
+        if (this._hass) {
+          card.hass = this._hass;
+        }
+      }
+    } else if (changed.has("hass") && this._hass) {
+      const card = this.renderRoot?.querySelector("ha-amap-card") as HaAmapCard | null;
+      if (card) {
+        card.hass = this._hass;
+      }
+    }
+  }
+
+  private async _loadConfig(loadKey: string): Promise<void> {
+    const seq = ++this._seq;
+    this._loadedKey = loadKey;
+    this._loading = true;
+    this._err = null;
+
+    const payload: HaAmapIntegrationConfig | null = await fetchIntegrationConfig(
+      this._hass,
+      true,
+    );
+    if (!this.isConnected && seq !== this._seq) {
+      return;
+    }
+    if (seq !== this._seq) {
+      return;
+    }
+    this._loading = false;
+
+    if (!payload) {
+      this._cfg = null;
+      this._err = "无法从 Home Assistant 读取 HA AMap 集成配置。";
+      return;
+    }
+    if (!payload.configured) {
+      this._cfg = null;
+      this._err = "HA AMap 集成尚未完成配置，请前往设备与服务中添加集成。";
+      return;
+    }
+    this._title = payload.sidebar_title ?? "";
+    this._cfg = mergeIntegrationWithCardConfig(payload, { type: DEFAULT_CARD_TYPE });
+  }
+
+  private _onToggleMenu(): void {
+    this.dispatchEvent(
+      new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true }),
+    );
+  }
+
+  private _onOpenSettings(): void {
+    navigateTo("/config/integrations/integration/ha_amap");
+  }
+
+  protected render() {
+    const title = this.panel?.config?.title || this.panel?.title || this._title || "高德地图";
+    const isAdmin = Boolean(this._hass?.user?.is_admin);
+    const hasHaMenuBtn =
+      typeof customElements !== "undefined" && Boolean(customElements.get("ha-menu-button"));
+
+    return html`
+      <header class="panel-header">
+        <div class="header-left">
+          ${hasHaMenuBtn
+            ? html`<ha-menu-button .hass=${this._hass} .narrow=${this.narrow}></ha-menu-button>`
+            : this.narrow
+              ? html`
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    data-action="toggle-menu"
+                    aria-label="菜单"
+                    @click=${this._onToggleMenu}
+                  >
+                    ${renderCardIcon("menu", 22)}
+                  </button>
+                `
+              : nothing}
+          <span class="header-title">${title}</span>
+        </div>
+        ${isAdmin
+          ? html`
+              <button
+                type="button"
+                class="icon-btn"
+                data-action="open-settings"
+                aria-label="集成配置"
+                title="集成配置"
+                @click=${this._onOpenSettings}
+              >
+                ${renderCardIcon("settings", 20)}
+              </button>
+            `
+          : nothing}
+      </header>
+      <main class="panel-body">
+        ${this._cfg
+          ? html`<ha-amap-card layout="panel"></ha-amap-card>`
+          : this._loading
+            ? html`
+                <div class="state-box" data-panel-state="loading">
+                  <div class="state-card">
+                    <h4 class="state-title">正在加载高德地图</h4>
+                    <p class="state-desc">正在读取 HA AMap 集成配置...</p>
+                  </div>
+                </div>
+              `
+            : html`
+                <div class="state-box" data-panel-state="error">
+                  <div class="state-card">
+                    <h4 class="state-title">高德地图暂不可用</h4>
+                    <p class="state-desc">${this._err ?? "请检查 HA AMap 集成配置。"}</p>
+                    ${isAdmin
+                      ? html`
+                          <button
+                            type="button"
+                            class="state-btn"
+                            data-action="open-settings"
+                            @click=${this._onOpenSettings}
+                          >
+                            前往集成配置
+                          </button>
+                        `
+                      : nothing}
+                  </div>
+                </div>
+              `}
+      </main>
+    `;
+  }
+}
+
+/**
+ * Adds the ha-amap-panel custom element to customElements.
+ */
+export function registerHaAmapPanel(): void {
+  if (typeof customElements !== "undefined" && !customElements.get("ha-amap-panel")) {
+    customElements.define("ha-amap-panel", HaAmapPanel);
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "ha-amap-panel": HaAmapPanel;
+  }
+}
