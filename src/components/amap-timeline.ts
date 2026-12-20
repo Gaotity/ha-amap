@@ -1,0 +1,361 @@
+import { LitElement, css, html, nothing } from "lit";
+import {
+  formatDurationZh,
+  formatTimeHm,
+  interpolateTrackAtTime,
+  type HistoryTrackPoint,
+  type PlaybackSample,
+  type ZoneActivityItem,
+} from "../data/history";
+import { renderCardIcon } from "../icons";
+
+const HOURS = [6, 12, 24, 48] as const;
+const SPEEDS = [1, 2, 4] as const;
+const BASE_MS = 12_000;
+const MAX_DT = 100;
+const STEPS = 1000;
+
+export interface HistoryHoursChangeDetail {
+  hours: number;
+}
+
+export interface TimelineSampleDetail {
+  sample: PlaybackSample | null;
+}
+
+export interface TimelineFocusPointDetail {
+  gcjLng: number;
+  gcjLat: number;
+  item: ZoneActivityItem;
+}
+
+function sampleLabel(s: PlaybackSample): string {
+  if (s.zoneLabel) {
+    return s.zoneLabel;
+  }
+  if (s.state === "not_home") {
+    return "离家";
+  }
+  if (s.state === "home") {
+    return "家";
+  }
+  if (s.state === "unavailable") {
+    return "不可用";
+  }
+  return s.state && s.state !== "unknown" ? s.state : "未知";
+}
+
+export class AmapTimeline extends LitElement {
+  static properties = {
+    entityId: { type: String },
+    hoursToShow: { type: Number },
+    loading: { type: Boolean },
+    error: { type: String },
+    points: { type: Array },
+    zoneActivity: { type: Array },
+    darkMode: { type: Boolean },
+    _pl: { state: true },
+    _si: { state: true },
+    _pr: { state: true },
+  };
+
+  static styles = css`
+    :host{display:block;font-family:inherit;--f:var(--primary-text-color,#e1e1e1);--s:var(--secondary-text-color,#9ca3af);--b:var(--divider-color,rgba(255,255,255,.1));--g:var(--secondary-background-color,rgba(255,255,255,.04));--n:rgba(127,127,127,.14);--a:var(--primary-color,#03a9f4)}
+    :host([data-theme=light]){--f:var(--primary-text-color,#212121);--s:var(--secondary-text-color,#6b7280);--b:var(--divider-color,rgba(0,0,0,.1));--g:var(--secondary-background-color,#f3f4f6)}
+    .card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:var(--g);color:var(--f)}
+    .h,.c,.r{display:flex;align-items:center;gap:6px}
+    .h{justify-content:space-between}
+    .t{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600}
+    .hb,.ab{border:0;border-radius:8px;background:var(--n);color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}
+    .hb{height:24px;padding:0 7px;font-size:11px;font-weight:600;color:var(--s)}
+    .hb.on{background:var(--a);color:#fff}
+    .ab{width:28px;height:28px;flex:0 0 auto;font-size:11px;font-weight:700}
+    .ab.w{width:auto;padding:0 8px}
+    .ab:disabled{opacity:.4;cursor:default}
+    .sl{flex:1 1 auto;min-width:0;margin:0;accent-color:var(--a);touch-action:none;cursor:pointer}
+    .st{font-size:11px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .st.er{color:#ef4444}
+    .al{display:flex;flex-direction:column;gap:4px;max-height:168px;overflow-y:auto;border-top:1px solid var(--b);padding-top:6px}
+    .act-row{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:start;cursor:pointer}
+    .act-row:hover{background:var(--n)}
+    .ap{display:inline-flex;align-items:center;gap:6px;min-width:0}
+    .dt{width:8px;height:8px;border-radius:50%;flex:0 0 8px}
+    .an{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .am{font-size:11px;color:var(--s);white-space:nowrap;flex:0 0 auto}
+  `;
+
+  entityId: string | null = null;
+  hoursToShow = 24;
+  loading = false;
+  error: string | null = null;
+  points: HistoryTrackPoint[] = [];
+  zoneActivity: ZoneActivityItem[] = [];
+  darkMode = true;
+
+  private _pl = false;
+  private _si = 0;
+  private _pr = 0;
+  private _rf: number | null = null;
+  private _lt: number | null = null;
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this._stop();
+  }
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has("entityId") || changed.has("points") || (changed.has("hoursToShow") && this.hoursToShow <= 0)) {
+      this._stop();
+      this._pr = 0;
+    }
+  }
+
+  protected updated(changed: Map<string, unknown>): void {
+    if (changed.has("darkMode")) {
+      this.setAttribute("data-theme", this.darkMode ? "dark" : "light");
+    }
+  }
+
+  private _stop(): void {
+    if (this._rf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this._rf);
+    }
+    this._rf = null;
+    this._lt = null;
+    this._pl = false;
+  }
+
+  private _at(progress: number): PlaybackSample | null {
+    if (this.points.length === 0) {
+      return null;
+    }
+    const clamped = Math.max(0, Math.min(1, progress));
+    const s = this.points[0]!.timestampMs;
+    const e = this.points[this.points.length - 1]!.timestampMs;
+    return interpolateTrackAtTime(this.points, s + (e - s) * clamped);
+  }
+
+  private _em(name: string, detail: unknown): void {
+    this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
+  }
+
+  private _emitS(sample: PlaybackSample | null): void {
+    this._em("timeline-sample", { sample } satisfies TimelineSampleDetail);
+  }
+
+  private _onFrame = (t: number): void => {
+    this._rf = null;
+    if (!this._pl || !this.isConnected || this.hoursToShow <= 0 || this.points.length < 2) {
+      this._stop();
+      return;
+    }
+    if (this._lt === null) {
+      this._lt = t;
+      this._rf = requestAnimationFrame(this._onFrame);
+      return;
+    }
+    const dt = Math.min(MAX_DT, Math.max(0, t - this._lt));
+    this._lt = t;
+    const next = Math.min(1, this._pr + (dt * (SPEEDS[this._si] ?? 1)) / BASE_MS);
+    this._pr = next;
+    this._emitS(this._at(next));
+    if (next >= 1) {
+      this._stop();
+      return;
+    }
+    this._rf = requestAnimationFrame(this._onFrame);
+  };
+
+  private _play(): void {
+    if (this.points.length < 2 || this.loading) {
+      return;
+    }
+    if (this._pl) {
+      this._stop();
+      return;
+    }
+    if (this._pr >= 1) {
+      this._pr = 0;
+    }
+    this._pl = true;
+    this._lt = null;
+    this._emitS(this._at(this._pr));
+    if (typeof requestAnimationFrame === "function") {
+      this._rf = requestAnimationFrame(this._onFrame);
+    }
+  }
+
+  private _rst(): void {
+    this._stop();
+    this._pr = 0;
+    this._emitS(null);
+  }
+
+  private _inp(e: Event): void {
+    const el = e.target;
+    if (!(el instanceof HTMLInputElement)) {
+      return;
+    }
+    this._stop();
+    const raw = Number(el.value);
+    const next = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw / STEPS)) : 0;
+    this._pr = next;
+    this._emitS(this._at(next));
+  }
+
+  private _act(item: ZoneActivityItem): void {
+    this._stop();
+    const mkDirect = (lng: number, lat: number): PlaybackSample => ({
+      timestampMs: item.startMs,
+      gcjLng: lng,
+      gcjLat: lat,
+      state: item.label,
+      zoneId: item.zoneId,
+      zoneLabel: item.zoneId ? item.label : null,
+    });
+
+    let sample: PlaybackSample | null = null;
+    if (this.points.length >= 2) {
+      const s = this.points[0]!.timestampMs;
+      const e = this.points[this.points.length - 1]!.timestampMs;
+      const c = Math.max(s, Math.min(e, item.startMs));
+      this._pr = e > s ? (c - s) / (e - s) : 0;
+      sample =
+        (item.startMs < s || item.startMs > e) && item.gcjLng !== null && item.gcjLat !== null
+          ? mkDirect(item.gcjLng, item.gcjLat)
+          : interpolateTrackAtTime(this.points, c);
+    } else if (item.gcjLng !== null && item.gcjLat !== null) {
+      sample = mkDirect(item.gcjLng, item.gcjLat);
+    } else if (this.points.length === 1) {
+      this._pr = 0;
+      sample = interpolateTrackAtTime(this.points, this.points[0]!.timestampMs);
+    }
+
+    if (sample) {
+      this._emitS(sample);
+    }
+    const lng = item.gcjLng ?? sample?.gcjLng ?? null;
+    const lat = item.gcjLat ?? sample?.gcjLat ?? null;
+    if (lng !== null && lat !== null) {
+      this._em("timeline-focus-point", { gcjLng: lng, gcjLat: lat, item } satisfies TimelineFocusPointDetail);
+    }
+  }
+
+  private _status() {
+    if (this.loading) {
+      return html`<div class="st" data-timeline-status="loading">正在加载历史轨迹…</div>`;
+    }
+    if (this.error) {
+      return html`<div class="st er" data-timeline-status="error">${this.error}</div>`;
+    }
+    const s = this._at(this._pr);
+    if (s) {
+      return html`<div class="st" data-timeline-status="ready">${formatTimeHm(s.timestampMs)} · ${sampleLabel(s)}</div>`;
+    }
+    if (this.zoneActivity.length > 0) {
+      const top = this.zoneActivity[0]!;
+      return html`<div class="st" data-timeline-status="activity">${formatTimeHm(top.startMs)} · ${top.label}</div>`;
+    }
+    return html`<div class="st" data-timeline-status="empty">该时段暂无轨迹记录</div>`;
+  }
+
+  protected render() {
+    if (this.hoursToShow <= 0) {
+      return nothing;
+    }
+    const spd = SPEEDS[this._si] ?? 1;
+    return html`
+      <div class="card">
+        <div class="h">
+          <span class="t">${renderCardIcon("history", 15)}<span>历史轨迹</span></span>
+          <div class="r" role="group" aria-label="历史时段">
+            ${HOURS.map(
+              (h) => html`
+                <button
+                  type="button"
+                  class=${this.hoursToShow === h ? "hb on" : "hb"}
+                  data-hours=${h}
+                  @click=${() => this._em("history-hours-change", { hours: h } satisfies HistoryHoursChangeDetail)}
+                >
+                  ${h}h
+                </button>
+              `,
+            )}
+          </div>
+        </div>
+        <div class="c">
+          <button
+            type="button"
+            class="ab"
+            data-action="timeline-play"
+            aria-label=${this._pl ? "暂停回放" : "播放轨迹"}
+            ?disabled=${this.points.length < 2 || this.loading}
+            @click=${this._play}
+          >
+            ${renderCardIcon(this._pl ? "pause" : "play", 16)}
+          </button>
+          <input
+            type="range"
+            class="sl"
+            data-control="timeline-slider"
+            min="0"
+            max=${String(STEPS)}
+            step="1"
+            .value=${String(Math.round(this._pr * STEPS))}
+            ?disabled=${this.points.length < 2}
+            aria-label="轨迹时间轴"
+            @pointerdown=${(e: Event) => e.stopPropagation()}
+            @touchstart=${(e: Event) => e.stopPropagation()}
+            @input=${this._inp}
+          />
+          <button
+            type="button"
+            class="ab w"
+            data-action="timeline-speed"
+            aria-label="切换倍速"
+            @click=${() => {
+              this._si = (this._si + 1) % SPEEDS.length;
+            }}
+          >
+            ${spd}×
+          </button>
+          <button
+            type="button"
+            class="ab"
+            data-action="timeline-reset"
+            aria-label="重置轨迹"
+            ?disabled=${this.points.length === 0}
+            @click=${this._rst}
+          >
+            ${renderCardIcon("refresh", 16)}
+          </button>
+        </div>
+        ${this._status()}
+        ${this.zoneActivity.length > 0
+          ? html`
+              <div class="al" role="list">
+                ${this.zoneActivity.map(
+                  (it) => html`
+                    <button type="button" role="listitem" class="act-row" data-activity-key=${it.key} @click=${() => this._act(it)}>
+                      <span class="ap"><span class="dt" style="background:${it.zoneColor}"></span><span class="an">${it.label}</span></span>
+                      <span class="am">${formatTimeHm(it.startMs)}-${it.isCurrent ? "现在" : formatTimeHm(it.endMs)} · ${formatDurationZh(it.durationMs)}</span>
+                    </button>
+                  `,
+                )}
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+}
+
+if (typeof customElements !== "undefined" && !customElements.get("amap-timeline")) {
+  customElements.define("amap-timeline", AmapTimeline);
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "amap-timeline": AmapTimeline;
+  }
+}

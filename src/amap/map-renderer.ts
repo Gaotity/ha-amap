@@ -1,4 +1,5 @@
 import type { ParsedEntitiesSnapshot, ParsedMapEntity } from "../data/entities";
+import type { PlaybackSample, TrackSegment } from "../data/history";
 import {
   clampFocusZoom,
   computeCompensatedCenter,
@@ -32,6 +33,7 @@ import {
 import { attachWebGLContextLossHandlers, destroyAmapInstance } from "./lifecycle";
 import { loadAllowedPlugins, type PluginAllowlistContext } from "./plugin-allowlist";
 import { ensureAMapLoaded } from "./sdk-loader";
+import { AmapTrackLayer, type PlaybackMarkerOptions } from "./track-layer";
 
 const DEFAULT_CENTER: [number, number] = [116.397428, 39.90923];
 
@@ -308,6 +310,7 @@ function buildClusterBubbleContent(count: number, isDark: boolean): HTMLElement 
 export class AmapMapRenderer {
   private readonly circuitBreaker: MapInitCircuitBreaker;
   private readonly callbacks: AmapRendererCallbacks;
+  private readonly trackLayer = new AmapTrackLayer();
 
   private amap: AMapNamespace | null = null;
   private map: AMapMap | null = null;
@@ -348,8 +351,24 @@ export class AmapMapRenderer {
     return this.map;
   }
 
+  getAmapNamespace(): AMapNamespace | null {
+    return this.amap;
+  }
+
   isInitialized(): boolean {
     return this.map !== null;
+  }
+
+  setTrack(segments: TrackSegment[]): void {
+    this.trackLayer.setTrack(this.amap, this.map, segments);
+  }
+
+  setPlaybackPoint(sample: PlaybackSample | null, options?: PlaybackMarkerOptions): void {
+    this.trackLayer.setPlaybackSample(this.amap, this.map, sample, options);
+  }
+
+  clearTrack(): void {
+    this.trackLayer.clear(this.map);
   }
 
   async init(options: AmapRendererInitOptions): Promise<boolean> {
@@ -970,6 +989,8 @@ export class AmapMapRenderer {
         }
       }
     }
+
+    this.trackLayer.clear(this.map);
 
     destroyAmapInstance({
       map: this.map,

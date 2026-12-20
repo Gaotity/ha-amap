@@ -173,6 +173,7 @@
       const searchParams = new URLSearchParams(window.location.search);
       const hasExplicitHeight = searchParams.has("height");
       const showChrome = searchParams.get("chrome") !== "0";
+      const isEditorMode = searchParams.get("mode") === "editor";
       let currentOptions = parseHarnessOptionsFromSearch(window.location.search);
 
       const mockHandle = installMockAMap({
@@ -193,8 +194,11 @@
       await import("/dist/ha-amap-card.js");
 
       let cardEl = null;
+      let editorEl = null;
       let stageEl = null;
-      let currentHass = createMockHass(currentOptions);
+      const wsCalls = [];
+      const editorConfigEvents = [];
+      let currentHass = createMockHass(currentOptions, Date.now(), wsCalls);
       let currentConfig = createMockCardConfig(currentOptions);
       const moreInfoEvents = [];
 
@@ -243,12 +247,16 @@
           cardEl.remove();
         }
         cardEl = null;
+        if (editorEl && editorEl.isConnected) {
+          editorEl.remove();
+        }
+        editorEl = null;
       }
 
       function mountCard(overrideOptions = {}) {
         currentOptions = { ...currentOptions, ...overrideOptions };
         applyTheme(currentOptions.theme);
-        currentHass = createMockHass(currentOptions);
+        currentHass = createMockHass(currentOptions, Date.now(), wsCalls);
         currentConfig = createMockCardConfig(currentOptions);
 
         unmountCard();
@@ -262,10 +270,49 @@
         stageEl.appendChild(card);
         cardEl = card;
         window.__HARNESS__.card = card;
+        window.__HARNESS__.editor = null;
         window.__HARNESS__.options = currentOptions;
         window.__HARNESS__.hass = currentHass;
         window.__HARNESS__.config = currentConfig;
         return card;
+      }
+
+      function mountEditor(overrideConfig = null, overrideOptions = {}) {
+        currentOptions = { ...currentOptions, ...overrideOptions };
+        applyTheme(currentOptions.theme);
+        currentHass = createMockHass(currentOptions, Date.now(), wsCalls);
+        currentConfig = overrideConfig
+          ? { ...overrideConfig }
+          : createMockCardConfig(currentOptions);
+
+        unmountCard();
+        viewHostEl.replaceChildren();
+        headerEl.style.display = "none";
+        viewHostEl.style.display = "block";
+        viewHostEl.style.overflowY = "auto";
+        viewHostEl.style.padding = "16px";
+
+        const CardClass = customElements.get("ha-amap-card");
+        const editor = CardClass.getConfigElement();
+        editor.hass = currentHass;
+        editor.setConfig(currentConfig);
+        editor.addEventListener("config-changed", (event) => {
+          const next = event.detail?.config;
+          if (next) {
+            currentConfig = next;
+            editorConfigEvents.push(JSON.parse(JSON.stringify(next)));
+            window.__HARNESS__.config = next;
+            editor.setConfig(next);
+          }
+        });
+        viewHostEl.appendChild(editor);
+        editorEl = editor;
+        window.__HARNESS__.card = null;
+        window.__HARNESS__.editor = editor;
+        window.__HARNESS__.options = currentOptions;
+        window.__HARNESS__.hass = currentHass;
+        window.__HARNESS__.config = currentConfig;
+        return editor;
       }
 
       function setTheme(theme) {
@@ -290,22 +337,37 @@
         hass: currentHass,
         config: currentConfig,
         card: null,
+        editor: null,
         telemetry: mockHandle.telemetry,
         mockControl: mockHandle,
         moreInfoEvents,
+        wsCalls,
+        editorConfigEvents,
         mountCard,
+        mountEditor,
         unmountCard,
         remountCard: (overrideOptions = {}) => mountCard(overrideOptions),
         setOptions: (partial = {}) => mountCard(partial),
         setTheme,
         setFailureConfig: (next = {}) => mockHandle.setFailureConfig(next),
+        setGeocoderErrorCode: (code) => mockHandle.setGeocoderErrorCode(code),
         clearMoreInfoEvents: () => {
           moreInfoEvents.length = 0;
+        },
+        clearWsCalls: () => {
+          wsCalls.length = 0;
+        },
+        clearEditorConfigEvents: () => {
+          editorConfigEvents.length = 0;
         },
         ready: false,
       };
 
-      mountCard();
+      if (isEditorMode) {
+        mountEditor();
+      } else {
+        mountCard();
+      }
       window.__HARNESS__.ready = true;
     </script>
   </body>

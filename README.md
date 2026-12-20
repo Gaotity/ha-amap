@@ -18,6 +18,10 @@
 - The card adds controls for zoom, marker cluster toggle, viewport center, satellite tiles, road networks, and traffic.
 - The card changes `wgs84`, `gcj02`, and `bd09` coordinates locally with zero AMap API requests.
 - The card opens navigation links in AMap or Apple Maps from entity views.
+- The card gets entity history from Home Assistant, shows gradient tracks on the map, and shows when entities stay in zones.
+- The card moves a marker along the history track on the map with 6h, 12h, 24h, and 48h ranges and speed controls.
+- When `enable_geocoder` is `true`, the card uses zones, grid cells, a 24-hour local cache, and daily browser limits.
+- The visual editor gives a standard fallback form, per-entity `coord_type` settings, and a check for AMap key connection.
 - The card uses a circuit breaker for map initialization, an allowlist for plugins, and a browser geocoder limit.
 
 ## Quota and Network Notices
@@ -83,7 +87,15 @@ show_all: true
 | `view_mode` | `2D \| 3D` | `2D` | AMap camera mode. |
 | `default_layers` | `object` | `{ satellite: false, road_net: false, traffic: false }` | Initial state of map layers. |
 | `enable_geocoder` | `boolean` | `false` | Lets the card call `AMap.Geocoder` for street names. |
-| `geocoder_grid_meters` | `number` | `100` | Grid size in meters for geocoder cache keys. |
+| `geocoder_grid_meters` | `number` | `100` | Grid dimension in meters for geocoder cache keys. |
 | `geocoder_daily_cap` | `number` | `100` | Daily browser limit for `AMap.Geocoder` with a maximum of `200`. |
 | `enable_zone_edit` | `boolean` | `false` | For administrator zone radius edits in a later release. |
 | `navigation_provider` | `amap \| apple \| both` | `both` | Navigation buttons on entity views. |
+
+### Visual Editor
+
+Open the card editor in Home Assistant to set `amap_key`, `security_js_code`, `theme_mode`, `hours_to_show`, and geocoder settings.
+
+- If `ha-form` is not available, the editor shows a standard fallback form for the same fields.
+- Use the `entities.coord_type` section to set `auto`, `wgs84`, `gcj02`, or `bd09` for each entity.
+- Select **测试高德 Key 与样式连通性** to do a check of the AMap style endpoint and see error code help (`10006`, `10008`, `10009`).

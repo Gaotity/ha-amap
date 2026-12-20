@@ -28,10 +28,10 @@ export class AmapBottomSheet extends LitElement {
   static properties = {
     detent: { type: String, reflect: true, attribute: "data-detent" },
     containerHeight: { type: Number },
-    _peekHeight: { state: true },
-    _gestureState: { state: true },
-    _translateY: { state: true },
-    _visibleHeight: { state: true },
+    _ph: { state: true },
+    _gs: { state: true },
+    _ty: { state: true },
+    _vh: { state: true },
   };
 
   static styles = css`
@@ -133,71 +133,71 @@ export class AmapBottomSheet extends LitElement {
   detent: SheetDetent = "half";
   containerHeight = 0;
 
-  private _peekHeight = DEFAULT_PEEK_HEIGHT_PX;
-  private _gestureState: GestureState = "IDLE";
-  private _translateY = 0;
-  private _visibleHeight = 0;
+  private _ph = DEFAULT_PEEK_HEIGHT_PX;
+  private _gs: GestureState = "IDLE";
+  private _ty = 0;
+  private _vh = 0;
 
-  private readonly _machine = new SheetGestureMachine();
-  private _peekObserver?: ResizeObserver;
-  private _activePointerId: number | null = null;
-  private _suppressNextClick = false;
-  private _suppressTimer?: number;
-  private _settleTimer?: number;
-  private _touchStartX = 0;
-  private _touchStartY = 0;
-  private _touchStartScrollTop = 0;
-  private _pendingTouchFromHandle = false;
-  private _lastEmittedHeight = -1;
+  private readonly _mc = new SheetGestureMachine();
+  private _po?: ResizeObserver;
+  private _pid: number | null = null;
+  private _sc = false;
+  private _ut?: number;
+  private _st?: number;
+  private _tsx = 0;
+  private _tsy = 0;
+  private _tst = 0;
+  private _pth = false;
+  private _leh = -1;
 
-  private get _sheetEl(): HTMLElement | null {
+  private get _se(): HTMLElement | null {
     return this.renderRoot.querySelector(".sheet");
   }
 
-  private get _peekEl(): HTMLElement | null {
+  private get _pe(): HTMLElement | null {
     return this.renderRoot.querySelector(".peek");
   }
 
-  private get _scrollBodyEl(): HTMLElement | null {
+  private get _sbe(): HTMLElement | null {
     return this.renderRoot.querySelector(".scroll-body");
   }
 
   connectedCallback(): void {
     super.connectedCallback();
-    this._syncLayoutMetrics();
+    this._slm();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this._peekObserver?.disconnect();
-    this._peekObserver = undefined;
-    this._clearTimers();
-    this._detachTouchListeners();
+    this._po?.disconnect();
+    this._po = undefined;
+    this._ct();
+    this._dtl();
   }
 
   protected firstUpdated(): void {
-    if (this._peekEl && typeof ResizeObserver !== "undefined") {
-      this._peekObserver = new ResizeObserver((entries) => {
+    if (this._pe && typeof ResizeObserver !== "undefined") {
+      this._po = new ResizeObserver((entries) => {
         const entry = entries[0];
-        const measured = Math.round(entry?.contentRect.height ?? this._peekEl?.offsetHeight ?? 0);
-        if (measured > 0 && measured !== this._peekHeight) {
-          this._peekHeight = measured;
-          this._syncLayoutMetrics();
+        const measured = Math.round(entry?.contentRect.height ?? this._pe?.offsetHeight ?? 0);
+        if (measured > 0 && measured !== this._ph) {
+          this._ph = measured;
+          this._slm();
         }
       });
-      this._peekObserver.observe(this._peekEl);
+      this._po.observe(this._pe);
     }
 
-    this._attachTouchListeners();
-    this._syncLayoutMetrics();
+    this._atl();
+    this._slm();
   }
 
   protected updated(changed: Map<string, unknown>): void {
     if (changed.has("containerHeight") || changed.has("detent")) {
-      if (changed.has("detent") && this._machine.state === "IDLE") {
-        this._machine.syncDetent(this.detent);
+      if (changed.has("detent") && this._mc.state === "IDLE") {
+        this._mc.syncDetent(this.detent);
       }
-      this._syncLayoutMetrics();
+      this._slm();
     }
   }
 
@@ -205,58 +205,64 @@ export class AmapBottomSheet extends LitElement {
    * Moves the sheet programmatically to a target detent.
    */
   snapTo(target: SheetDetent, animate = true): void {
-    const previousOffset = this._translateY;
+    const previousOffset = this._ty;
     this.detent = target;
-    this._machine.syncDetent(target);
-    const { offsets, fullVisible } = this._computeMetrics();
+    this._mc.syncDetent(target);
+    const { offsets, fullVisible } = this._met();
     const nextOffset = offsets[target];
 
+    this._setOff(nextOffset, fullVisible);
     if (animate && Math.abs(previousOffset - nextOffset) >= 0.5) {
-      this._gestureState = "SETTLING";
-      this._translateY = nextOffset;
-      this._visibleHeight = Math.max(0, fullVisible - nextOffset);
-      this._scheduleSettleFinish();
+      this._gs = "SETTLING";
+      this._ssf();
     } else {
-      this._gestureState = "IDLE";
-      this._translateY = nextOffset;
-      this._visibleHeight = Math.max(0, fullVisible - nextOffset);
+      this._gs = "IDLE";
     }
 
-    this._emitHeightChange();
+    this._ehc();
   }
 
-  private _attachTouchListeners(): void {
-    const sheet = this._sheetEl;
+  private _setOff(offset: number, fullVisible: number): void {
+    this._ty = offset;
+    this._vh = Math.max(0, fullVisible - offset);
+  }
+
+  private _clrSt(): void {
+    if (this._st !== undefined) {
+      window.clearTimeout(this._st);
+      this._st = undefined;
+    }
+  }
+
+  private _atl(): void {
+    const sheet = this._se;
     if (!sheet) {
       return;
     }
-    sheet.addEventListener("touchstart", this._onTouchStart, { passive: true });
-    sheet.addEventListener("touchmove", this._onTouchMove, { passive: false });
-    sheet.addEventListener("click", this._onClickCapture, { capture: true });
+    sheet.addEventListener("touchstart", this._ts, { passive: true });
+    sheet.addEventListener("touchmove", this._tm, { passive: false });
+    sheet.addEventListener("click", this._cc, { capture: true });
   }
 
-  private _detachTouchListeners(): void {
-    const sheet = this._sheetEl;
+  private _dtl(): void {
+    const sheet = this._se;
     if (!sheet) {
       return;
     }
-    sheet.removeEventListener("touchstart", this._onTouchStart);
-    sheet.removeEventListener("touchmove", this._onTouchMove);
-    sheet.removeEventListener("click", this._onClickCapture, { capture: true });
+    sheet.removeEventListener("touchstart", this._ts);
+    sheet.removeEventListener("touchmove", this._tm);
+    sheet.removeEventListener("click", this._cc, { capture: true });
   }
 
-  private _clearTimers(): void {
-    if (this._settleTimer !== undefined) {
-      window.clearTimeout(this._settleTimer);
-      this._settleTimer = undefined;
-    }
-    if (this._suppressTimer !== undefined) {
-      window.clearTimeout(this._suppressTimer);
-      this._suppressTimer = undefined;
+  private _ct(): void {
+    this._clrSt();
+    if (this._ut !== undefined) {
+      window.clearTimeout(this._ut);
+      this._ut = undefined;
     }
   }
 
-  private _computeMetrics(): {
+  private _met(): {
     collapsedVisible: number;
     halfVisible: number;
     fullVisible: number;
@@ -264,7 +270,7 @@ export class AmapBottomSheet extends LitElement {
     dimension: number;
   } {
     const height = this.containerHeight > 0 ? this.containerHeight : this.parentElement?.clientHeight || 600;
-    const collapsedVisible = Math.min(this._peekHeight, Math.max(48, height - FULL_TOP_GAP_PX));
+    const collapsedVisible = Math.min(this._ph, Math.max(48, height - FULL_TOP_GAP_PX));
     const halfVisible = Math.max(collapsedVisible, Math.round(height * 0.5));
     const fullVisible = Math.max(halfVisible, height - FULL_TOP_GAP_PX);
 
@@ -284,25 +290,24 @@ export class AmapBottomSheet extends LitElement {
     };
   }
 
-  private _syncLayoutMetrics(): void {
-    const { offsets, fullVisible, dimension } = this._computeMetrics();
-    this._machine.setDetentLayout(offsets, dimension);
-    if (this._machine.state === "IDLE" || this._machine.state === "SETTLING") {
-      this._translateY = offsets[this.detent];
-      this._visibleHeight = Math.max(0, fullVisible - this._translateY);
+  private _slm(): void {
+    const { offsets, fullVisible, dimension } = this._met();
+    this._mc.setDetentLayout(offsets, dimension);
+    if (this._mc.state === "IDLE" || this._mc.state === "SETTLING") {
+      this._setOff(offsets[this.detent], fullVisible);
     }
-    this._emitHeightChange();
+    this._ehc();
   }
 
-  private _emitHeightChange(): void {
-    const { collapsedVisible, halfVisible, fullVisible } = this._computeMetrics();
+  private _ehc(): void {
+    const { collapsedVisible, halfVisible, fullVisible } = this._met();
     const sheetVisibleHeight = Math.round(
-      this._visibleHeight > 0 ? this._visibleHeight : halfVisible,
+      this._vh > 0 ? this._vh : halfVisible,
     );
-    if (sheetVisibleHeight === this._lastEmittedHeight) {
+    if (sheetVisibleHeight === this._leh) {
       return;
     }
-    this._lastEmittedHeight = sheetVisibleHeight;
+    this._leh = sheetVisibleHeight;
     this.dispatchEvent(
       new CustomEvent<SheetHeightChangeDetail>("sheet-height-change", {
         detail: {
@@ -319,7 +324,7 @@ export class AmapBottomSheet extends LitElement {
     );
   }
 
-  private _emitSnapChange(nextDetent: SheetDetent): void {
+  private _esc(nextDetent: SheetDetent): void {
     this.dispatchEvent(
       new CustomEvent<SheetSnapChangeDetail>("sheet-snap-change", {
         detail: { detent: nextDetent },
@@ -329,30 +334,30 @@ export class AmapBottomSheet extends LitElement {
     );
   }
 
-  private _isFromHandle(event: Event): boolean {
-    const peek = this._peekEl;
+  private _fh(event: Event): boolean {
+    const peek = this._pe;
     if (!peek) {
       return false;
     }
     return event.composedPath().includes(peek);
   }
 
-  private _onTouchStart = (event: TouchEvent): void => {
+  private _ts = (event: TouchEvent): void => {
     if (event.touches.length !== 1) {
       return;
     }
     const touch = event.touches[0]!;
-    this._pendingTouchFromHandle = this._isFromHandle(event);
-    this._touchStartX = touch.clientX;
-    this._touchStartY = touch.clientY;
-    this._touchStartScrollTop = this._scrollBodyEl?.scrollTop ?? 0;
+    this._pth = this._fh(event);
+    this._tsx = touch.clientX;
+    this._tsy = touch.clientY;
+    this._tst = this._sbe?.scrollTop ?? 0;
   };
 
-  private _onTouchMove = (event: TouchEvent): void => {
+  private _tm = (event: TouchEvent): void => {
     if (event.touches.length !== 1) {
       return;
     }
-    const state = this._machine.state;
+    const state = this._mc.state;
     if (state === "DRAGGING_SHEET") {
       if (event.cancelable) {
         event.preventDefault();
@@ -362,11 +367,11 @@ export class AmapBottomSheet extends LitElement {
     if (state === "PENDING") {
       const touch = event.touches[0]!;
       const decision = evaluateLockDecision({
-        dx: touch.clientX - this._touchStartX,
-        dy: touch.clientY - this._touchStartY,
-        fromHandle: this._pendingTouchFromHandle,
+        dx: touch.clientX - this._tsx,
+        dy: touch.clientY - this._tsy,
+        fromHandle: this._pth,
         detent: this.detent,
-        scrollTop: this._scrollBodyEl?.scrollTop ?? this._touchStartScrollTop,
+        scrollTop: this._sbe?.scrollTop ?? this._tst,
       });
       if (decision === "DRAGGING_SHEET" && event.cancelable) {
         event.preventDefault();
@@ -374,170 +379,162 @@ export class AmapBottomSheet extends LitElement {
     }
   };
 
-  private _onClickCapture = (event: Event): void => {
-    if (!this._suppressNextClick) {
+  private _cc = (event: Event): void => {
+    if (!this._sc) {
       return;
     }
-    this._suppressNextClick = false;
+    this._sc = false;
     event.preventDefault();
     event.stopPropagation();
   };
 
-  private _onPointerDown(event: PointerEvent): void {
+  private _pd(event: PointerEvent): void {
     if (!event.isPrimary) {
       return;
     }
     if (event.pointerType === "mouse" && event.button !== 0) {
       return;
     }
-    if (this._settleTimer !== undefined) {
-      window.clearTimeout(this._settleTimer);
-      this._settleTimer = undefined;
-      this._machine.finishSettle();
+    if (this._st !== undefined) {
+      this._clrSt();
+      this._mc.finishSettle();
     }
 
-    const fromHandle = this._isFromHandle(event);
-    const { offsets, dimension } = this._computeMetrics();
-    this._machine.setDetentLayout(offsets, dimension);
-    this._activePointerId = event.pointerId;
-    this._suppressNextClick = false;
+    const fromHandle = this._fh(event);
+    const { offsets, dimension } = this._met();
+    this._mc.setDetentLayout(offsets, dimension);
+    this._pid = event.pointerId;
+    this._sc = false;
 
-    this._machine.start({
+    this._mc.start({
       clientX: event.clientX,
       clientY: event.clientY,
       timeStamp: event.timeStamp,
       fromHandle,
-      scrollTop: this._scrollBodyEl?.scrollTop ?? 0,
+      scrollTop: this._sbe?.scrollTop ?? 0,
       detent: this.detent,
-      startOffset: this._translateY,
+      startOffset: this._ty,
     });
-    this._gestureState = this._machine.state;
+    this._gs = this._mc.state;
   }
 
-  private _onPointerMove(event: PointerEvent): void {
-    if (this._activePointerId !== event.pointerId) {
+  private _pm(event: PointerEvent): void {
+    if (this._pid !== event.pointerId) {
       return;
     }
-    const result = this._machine.move({
+    const result = this._mc.move({
       clientX: event.clientX,
       clientY: event.clientY,
       timeStamp: event.timeStamp,
-      scrollTop: this._scrollBodyEl?.scrollTop ?? 0,
+      scrollTop: this._sbe?.scrollTop ?? 0,
     });
-    this._gestureState = result.state;
+    this._gs = result.state;
 
     if (result.justLockedToDrag) {
-      this._suppressNextClick = true;
+      this._sc = true;
       try {
-        this._sheetEl?.setPointerCapture(event.pointerId);
+        this._se?.setPointerCapture(event.pointerId);
       } catch {
         // Ignore pointer capture errors in synthetic pointer tests.
       }
     }
 
     if (result.state === "DRAGGING_SHEET" && result.offset !== null) {
-      const { fullVisible } = this._computeMetrics();
-      this._translateY = result.offset;
-      this._visibleHeight = Math.max(0, fullVisible - result.offset);
-      this._emitHeightChange();
+      const { fullVisible } = this._met();
+      this._setOff(result.offset, fullVisible);
+      this._ehc();
     }
   }
 
-  private _onPointerEnd(event: PointerEvent, cancelled: boolean): void {
-    if (this._activePointerId !== event.pointerId) {
+  private _ped(event: PointerEvent, cancelled: boolean): void {
+    if (this._pid !== event.pointerId) {
       return;
     }
-    this._activePointerId = null;
+    this._pid = null;
 
     try {
-      if (this._sheetEl?.hasPointerCapture(event.pointerId)) {
-        this._sheetEl.releasePointerCapture(event.pointerId);
+      if (this._se?.hasPointerCapture(event.pointerId)) {
+        this._se.releasePointerCapture(event.pointerId);
       }
     } catch {
       // Ignore pointer release errors when capture is not active.
     }
 
-    const beforeOffset = this._translateY;
-    const result = this._machine.end({
+    const beforeOffset = this._ty;
+    const result = this._mc.end({
       timeStamp: event.timeStamp,
       cancelled,
     });
 
-    if (this._suppressNextClick) {
-      if (this._suppressTimer !== undefined) {
-        window.clearTimeout(this._suppressTimer);
+    if (this._sc) {
+      if (this._ut !== undefined) {
+        window.clearTimeout(this._ut);
       }
-      this._suppressTimer = window.setTimeout(() => {
-        this._suppressNextClick = false;
-        this._suppressTimer = undefined;
+      this._ut = window.setTimeout(() => {
+        this._sc = false;
+        this._ut = undefined;
       }, 80);
     }
 
     if (result.state === "SETTLING" && result.snapDetent) {
       const previousDetent = this.detent;
       const nextDetent = result.snapDetent;
-      const { offsets, fullVisible } = this._computeMetrics();
+      const { offsets, fullVisible } = this._met();
       const targetOffset = offsets[nextDetent];
 
       this.detent = nextDetent;
-      this._translateY = targetOffset;
-      this._visibleHeight = Math.max(0, fullVisible - targetOffset);
-      this._emitHeightChange();
+      this._setOff(targetOffset, fullVisible);
+      this._ehc();
 
       if (nextDetent !== previousDetent) {
-        this._emitSnapChange(nextDetent);
+        this._esc(nextDetent);
       }
 
       if (Math.abs(beforeOffset - targetOffset) < 0.5) {
-        this._machine.finishSettle();
-        this._gestureState = "IDLE";
+        this._mc.finishSettle();
+        this._gs = "IDLE";
       } else {
-        this._gestureState = "SETTLING";
-        this._scheduleSettleFinish();
+        this._gs = "SETTLING";
+        this._ssf();
       }
       return;
     }
 
-    this._gestureState = result.state;
+    this._gs = result.state;
   }
 
-  private _scheduleSettleFinish(): void {
-    if (this._settleTimer !== undefined) {
-      window.clearTimeout(this._settleTimer);
-    }
-    this._settleTimer = window.setTimeout(() => {
-      this._settleTimer = undefined;
-      this._machine.finishSettle();
-      this._gestureState = this._machine.state;
+  private _ssf(): void {
+    this._clrSt();
+    this._st = window.setTimeout(() => {
+      this._st = undefined;
+      this._mc.finishSettle();
+      this._gs = this._mc.state;
     }, SETTLE_FALLBACK_MS);
   }
 
-  private _onTransitionEnd(event: TransitionEvent): void {
-    if (event.target !== this._sheetEl || event.propertyName !== "transform") {
+  private _te(event: TransitionEvent): void {
+    if (event.target !== this._se || event.propertyName !== "transform") {
       return;
     }
-    if (this._settleTimer !== undefined) {
-      window.clearTimeout(this._settleTimer);
-      this._settleTimer = undefined;
-    }
-    this._machine.finishSettle();
-    this._gestureState = this._machine.state;
+    this._clrSt();
+    this._mc.finishSettle();
+    this._gs = this._mc.state;
   }
 
-  private _onGrabberClick(): void {
-    if (this._suppressNextClick) {
+  private _gc(): void {
+    if (this._sc) {
       return;
     }
     const next: SheetDetent =
       this.detent === "collapsed" ? "half" : this.detent === "half" ? "full" : "half";
     this.snapTo(next, true);
-    this._emitSnapChange(next);
+    this._esc(next);
   }
 
   protected render() {
-    const { fullVisible } = this._computeMetrics();
-    const isDragging = this._gestureState === "DRAGGING_SHEET";
-    const isSettling = this._gestureState === "SETTLING";
+    const { fullVisible } = this._met();
+    const isDragging = this._gs === "DRAGGING_SHEET";
+    const isSettling = this._gs === "SETTLING";
     const sheetClasses = [
       "sheet",
       isDragging ? "dragging" : "",
@@ -548,22 +545,22 @@ export class AmapBottomSheet extends LitElement {
 
     const sheetStyle = [
       `height: calc(${fullVisible}px + var(--panel-bleed-bottom, 0px))`,
-      `transform: translate3d(0, ${this._translateY}px, 0)`,
-      `--amap-peek-height: ${this._peekHeight}px`,
-      `--sheet-visible-height: ${Math.max(0, Math.round(this._visibleHeight))}px`,
+      `transform: translate3d(0, ${this._ty}px, 0)`,
+      `--amap-peek-height: ${this._ph}px`,
+      `--sheet-visible-height: ${Math.max(0, Math.round(this._vh))}px`,
     ].join("; ");
 
     return html`
       <section
         class=${sheetClasses}
         style=${sheetStyle}
-        data-gesture-state=${this._gestureState}
+        data-gesture-state=${this._gs}
         data-detent=${this.detent}
-        @pointerdown=${this._onPointerDown}
-        @pointermove=${this._onPointerMove}
-        @pointerup=${(event: PointerEvent) => this._onPointerEnd(event, false)}
-        @pointercancel=${(event: PointerEvent) => this._onPointerEnd(event, true)}
-        @transitionend=${this._onTransitionEnd}
+        @pointerdown=${this._pd}
+        @pointermove=${this._pm}
+        @pointerup=${(event: PointerEvent) => this._ped(event, false)}
+        @pointercancel=${(event: PointerEvent) => this._ped(event, true)}
+        @transitionend=${this._te}
       >
         <div class="peek">
           <div class="grabber-row">
@@ -571,7 +568,7 @@ export class AmapBottomSheet extends LitElement {
               type="button"
               class="grabber-btn"
               aria-label="调整抽屉高度"
-              @click=${this._onGrabberClick}
+              @click=${this._gc}
             >
               <span class="grabber-pill"></span>
             </button>

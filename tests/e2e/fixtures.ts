@@ -13,6 +13,10 @@ export interface HarnessOptions {
   defaultTab: TabId;
   defaultSheetSnap: SheetSnap;
   clusterMarkers: boolean;
+  hoursToShow: number;
+  enableGeocoder: boolean;
+  geocoderDailyCap: number;
+  geocoderGridMeters: number;
 }
 
 export const DEFAULT_HARNESS_OPTIONS: HarnessOptions = {
@@ -28,6 +32,10 @@ export const DEFAULT_HARNESS_OPTIONS: HarnessOptions = {
   defaultTab: "people",
   defaultSheetSnap: "half",
   clusterMarkers: true,
+  hoursToShow: 24,
+  enableGeocoder: false,
+  geocoderDailyCap: 100,
+  geocoderGridMeters: 100,
 };
 
 function makeAvatarDataUrl(initials: string, bg: string, fg = "#ffffff"): string {
@@ -56,6 +64,9 @@ export function parseHarnessOptionsFromSearch(search: string): HarnessOptions {
   const snapParam = params.get("snap");
   const heightRaw = Number(params.get("height"));
   const failInitRaw = Number(params.get("failInitCount"));
+  const hoursRaw = params.has("hoursToShow") ? Number(params.get("hoursToShow")) : Number.NaN;
+  const capRaw = params.has("geocoderDailyCap") ? Number(params.get("geocoderDailyCap")) : Number.NaN;
+  const gridRaw = params.has("geocoderGridMeters") ? Number(params.get("geocoderGridMeters")) : Number.NaN;
 
   return {
     layout: layoutParam === "grid" ? "grid" : "panel",
@@ -70,7 +81,77 @@ export function parseHarnessOptionsFromSearch(search: string): HarnessOptions {
     defaultTab: tabParam === "devices" || tabParam === "zones" ? tabParam : "people",
     defaultSheetSnap: snapParam === "collapsed" || snapParam === "full" ? snapParam : "half",
     clusterMarkers: params.get("cluster") !== "0",
+    hoursToShow: Number.isFinite(hoursRaw) && hoursRaw >= 0 ? hoursRaw : 24,
+    enableGeocoder: params.get("enableGeocoder") === "1",
+    geocoderDailyCap: Number.isFinite(capRaw) && capRaw >= 0 ? capRaw : 100,
+    geocoderGridMeters: Number.isFinite(gridRaw) && gridRaw >= 10 ? gridRaw : 100,
   };
+}
+
+function buildMockEntityHistory(
+  entityId: string,
+  states: Record<string, HassEntity>,
+  startMs: number,
+  endMs: number,
+): unknown[] {
+  const entity = states[entityId];
+  if (!entity) {
+    return [];
+  }
+
+  const span = Math.max(60_000, endMs - startMs);
+  if (entityId.startsWith("zone.")) {
+    return [
+      { s: "1", a: { persons: ["person.linxi"] }, lu: (startMs + span * 0.1) / 1000 },
+      { s: "0", a: { persons: [] }, lu: (startMs + span * 0.4) / 1000 },
+      { s: "2", a: { persons: ["person.linxi", "person.chenmo"] }, lu: (startMs + span * 0.75) / 1000 },
+    ];
+  }
+
+  const endLat = typeof entity.attributes.latitude === "number" ? entity.attributes.latitude : 39.9395;
+  const endLng = typeof entity.attributes.longitude === "number" ? entity.attributes.longitude : 116.4012;
+  const entries: unknown[] = [];
+  const total = 20;
+
+  for (let i = 0; i < total; i += 1) {
+    const t = i / (total - 1);
+    const tsMs = Math.round(startMs + span * t);
+    let state = "not_home";
+    let lat = endLat;
+    let lng = endLng;
+
+    if (i < 4) {
+      state = "home";
+      lat = 39.98412 + i * 0.0002;
+      lng = 116.30749 + i * 0.0003;
+    } else if (i < 11) {
+      const k = (i - 3) / 8;
+      state = "not_home";
+      lat = 39.975 - k * 0.032;
+      lng = 116.318 + k * 0.145;
+    } else if (i < 15) {
+      state = "朝阳公园";
+      lat = 39.94451 + (i - 11) * 0.0002;
+      lng = 116.47922 - (i - 11) * 0.0002;
+    } else {
+      const k = (i - 14) / 5;
+      state = entity.state || "not_home";
+      lat = 39.94451 + (endLat - 39.94451) * k;
+      lng = 116.47922 + (endLng - 116.47922) * k;
+    }
+
+    if (i % 2 === 0) {
+      entries.push({ s: state, a: { latitude: lat, longitude: lng }, lu: tsMs / 1000 });
+    } else {
+      entries.push({
+        state,
+        attributes: { latitude: lat, longitude: lng },
+        last_updated: new Date(tsMs).toISOString(),
+        last_changed: new Date(tsMs).toISOString(),
+      });
+    }
+  }
+  return entries;
 }
 
 /**
@@ -79,6 +160,7 @@ export function parseHarnessOptionsFromSearch(search: string): HarnessOptions {
 export function createMockHass(
   partialOptions: Partial<HarnessOptions> = {},
   nowMs: number = Date.now(),
+  wsCalls?: Array<{ type: string; [key: string]: unknown }>,
 ): HomeAssistant {
   const options: HarnessOptions = { ...DEFAULT_HARNESS_OPTIONS, ...partialOptions };
   const userId = "ha-user-linshen";
@@ -425,7 +507,24 @@ export function createMockHass(
       longitude: 116.397428,
       location_name: "家",
     },
-    callWS: async <T = unknown>(): Promise<T> => [] as unknown as T,
+    callWS: async <T = unknown>(msg: { type: string; [key: string]: unknown }): Promise<T> => {
+      wsCalls?.push({ ...msg });
+      if (msg.type === "history/history_during_period") {
+        const startParsed = typeof msg.start_time === "string" ? Date.parse(msg.start_time) : Number.NaN;
+        const endParsed = typeof msg.end_time === "string" ? Date.parse(msg.end_time) : Number.NaN;
+        const endMs = Number.isFinite(endParsed) ? endParsed : nowMs;
+        const startMs = Number.isFinite(startParsed) ? startParsed : endMs - 24 * 3_600_000;
+        const entityIds = Array.isArray(msg.entity_ids)
+          ? msg.entity_ids.filter((id): id is string => typeof id === "string")
+          : [];
+        const payload: Record<string, unknown[]> = {};
+        for (const id of entityIds) {
+          payload[id] = buildMockEntityHistory(id, states, startMs, endMs);
+        }
+        return payload as unknown as T;
+      }
+      return [] as unknown as T;
+    },
     callService: async () => ({}),
     formatEntityName: (stateObj: HassEntity): string =>
       stateObj.attributes.friendly_name ?? stateObj.entity_id,
@@ -468,6 +567,10 @@ export function createMockCardConfig(partialOptions: Partial<HarnessOptions> = {
     cluster_markers: options.clusterMarkers,
     default_tab: options.defaultTab,
     default_sheet_snap: options.defaultSheetSnap,
+    hours_to_show: options.hoursToShow,
+    enable_geocoder: options.enableGeocoder,
+    geocoder_daily_cap: options.geocoderDailyCap,
+    geocoder_grid_meters: options.geocoderGridMeters,
     aspect_ratio: options.layout === "grid" ? "16:9" : undefined,
   };
 }
