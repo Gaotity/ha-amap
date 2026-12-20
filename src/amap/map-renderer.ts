@@ -128,16 +128,25 @@ function createMarkerPixel(amap: AMapNamespace, x: number, y: number): AMapPixel
   return { x, y, getX: () => x, getY: () => y };
 }
 
-function buildPersonAvatarContent(
+export function buildPersonAvatarContent(
   entity: ParsedMapEntity,
   selected: boolean,
   isDark: boolean,
-  size = 34
+  size = 34,
+  stacked = false
 ): HTMLElement {
   const root = document.createElement("div");
   root.className = "ha-amap-marker ha-amap-marker-person";
   root.setAttribute("data-entity-id", entity.entityId);
   root.title = entity.displayName;
+  const border = selected
+    ? "2px solid #38bdf8"
+    : stacked
+      ? `1.5px solid ${isDark ? "#181a20" : "#ffffff"}`
+      : `1px solid ${isDark ? "rgba(255,255,255,0.22)" : "rgba(15,23,42,0.14)"}`;
+  const boxShadow = isDark
+    ? "0 2px 8px rgba(0,0,0,0.42)"
+    : "0 2px 8px rgba(15,23,42,0.18)";
   root.style.cssText = [
     `width:${size}px`,
     `height:${size}px`,
@@ -151,10 +160,10 @@ function buildPersonAvatarContent(
     "font-size:13px",
     "font-weight:600",
     "user-select:none",
-    `background:${isDark ? "#232536" : "#ffffff"}`,
+    `background:${isDark ? "#1f2430" : "#ffffff"}`,
     `color:${isDark ? "#f3f4f6" : "#111827"}`,
-    `border:${selected ? "2.5px solid #38bdf8" : `2px solid ${isDark ? "rgba(255,255,255,0.75)" : "rgba(17,24,39,0.28)"}`}`,
-    "box-shadow:0 3px 10px rgba(0,0,0,0.35)"
+    `border:${border}`,
+    `box-shadow:${boxShadow}`
   ].join(";");
 
   if (entity.entityPicture) {
@@ -171,7 +180,7 @@ function buildPersonAvatarContent(
   return root;
 }
 
-function buildDeviceMarkerContent(
+export function buildDeviceMarkerContent(
   entity: ParsedMapEntity,
   selected: boolean,
   isDark: boolean
@@ -180,6 +189,12 @@ function buildDeviceMarkerContent(
   root.className = "ha-amap-marker ha-amap-marker-device";
   root.setAttribute("data-entity-id", entity.entityId);
   root.title = entity.displayName;
+  const border = selected
+    ? "2px solid #38bdf8"
+    : `1px solid ${isDark ? "rgba(255,255,255,0.2)" : "rgba(15,23,42,0.14)"}`;
+  const boxShadow = isDark
+    ? "0 2px 8px rgba(0,0,0,0.42)"
+    : "0 2px 8px rgba(15,23,42,0.18)";
   root.style.cssText = [
     "width:32px",
     "height:32px",
@@ -190,8 +205,8 @@ function buildDeviceMarkerContent(
     "cursor:pointer",
     "box-sizing:border-box",
     `background:${isDark ? "#1e293b" : "#ffffff"}`,
-    `border:${selected ? "2.5px solid #38bdf8" : `2px solid ${isDark ? "rgba(255,255,255,0.7)" : "rgba(15,23,42,0.25)"}`}`,
-    "box-shadow:0 3px 10px rgba(0,0,0,0.35)"
+    `border:${border}`,
+    `box-shadow:${boxShadow}`
   ].join(";");
 
   const iconPath = resolveEntityIconPath(entity.icon ?? undefined, "radar");
@@ -199,7 +214,7 @@ function buildDeviceMarkerContent(
   return root;
 }
 
-function buildZoneMarkerContent(entity: ParsedMapEntity, selected: boolean): HTMLElement {
+export function buildZoneMarkerContent(entity: ParsedMapEntity, selected: boolean): HTMLElement {
   const root = document.createElement("div");
   root.className = "ha-amap-marker ha-amap-marker-zone";
   root.setAttribute("data-entity-id", entity.entityId);
@@ -214,8 +229,8 @@ function buildZoneMarkerContent(entity: ParsedMapEntity, selected: boolean): HTM
     "cursor:pointer",
     "box-sizing:border-box",
     `background:${entity.zoneColor}`,
-    `border:${selected ? "2.5px solid #ffffff" : "1.5px solid rgba(255,255,255,0.72)"}`,
-    "box-shadow:0 3px 10px rgba(0,0,0,0.32)"
+    `border:${selected ? "2px solid #ffffff" : "none"}`,
+    "box-shadow:0 2px 8px rgba(0,0,0,0.28)"
   ].join(";");
 
   const fallback = entity.entityId === "zone.home" ? "home" : "pin";
@@ -224,22 +239,34 @@ function buildZoneMarkerContent(entity: ParsedMapEntity, selected: boolean): HTM
   return root;
 }
 
-function buildZoneOccupantsStackContent(
+export function buildZoneOccupantsStackContent(
   occupants: ParsedMapEntity[],
   selectedEntityId: string | null,
   isDark: boolean,
   onSelectEntity?: (entityId: string) => void
 ): HTMLElement {
+  if (occupants.length === 1) {
+    const first = occupants[0]!;
+    const item = buildPersonAvatarContent(
+      first,
+      first.entityId === selectedEntityId,
+      isDark,
+      30,
+      false
+    );
+    item.classList.add("ha-amap-zone-occupants");
+    item.addEventListener("click", (event) => {
+      event.stopPropagation();
+      onSelectEntity?.(first.entityId);
+    });
+    return item;
+  }
+
   const container = document.createElement("div");
   container.className = "ha-amap-zone-occupants";
   container.style.cssText = [
     "display:inline-flex",
-    "align-items:center",
-    "padding:3px",
-    "border-radius:12px",
-    `background:${isDark ? "rgba(24,24,36,0.92)" : "rgba(255,255,255,0.94)"}`,
-    `border:1px solid ${isDark ? "rgba(255,255,255,0.18)" : "rgba(15,23,42,0.14)"}`,
-    "box-shadow:0 4px 12px rgba(0,0,0,0.35)"
+    "align-items:center"
   ].join(";");
 
   const visible = occupants.slice(0, 3);
@@ -248,7 +275,8 @@ function buildZoneOccupantsStackContent(
       person,
       person.entityId === selectedEntityId,
       isDark,
-      28
+      28,
+      true
     );
     if (index > 0) {
       item.style.marginLeft = "-6px";
@@ -264,15 +292,19 @@ function buildZoneOccupantsStackContent(
     const extra = document.createElement("div");
     extra.textContent = `+${occupants.length - 3}`;
     extra.style.cssText = [
-      "margin-left:4px",
-      "padding:0 5px",
-      "height:22px",
+      "margin-left:-4px",
+      "padding:0 6px",
+      "height:24px",
       "border-radius:8px",
       "display:flex",
       "align-items:center",
       "justify-content:center",
+      "box-sizing:border-box",
       "font-size:11px",
       "font-weight:700",
+      `background:${isDark ? "#1f2430" : "#ffffff"}`,
+      `border:1.5px solid ${isDark ? "#181a20" : "#ffffff"}`,
+      `box-shadow:${isDark ? "0 2px 8px rgba(0,0,0,0.42)" : "0 2px 8px rgba(15,23,42,0.18)"}`,
       `color:${isDark ? "#e5e7eb" : "#1f2937"}`
     ].join(";");
     container.appendChild(extra);
@@ -281,7 +313,7 @@ function buildZoneOccupantsStackContent(
   return container;
 }
 
-function buildClusterBubbleContent(count: number, isDark: boolean): HTMLElement {
+export function buildClusterBubbleContent(count: number, isDark: boolean): HTMLElement {
   const bubble = document.createElement("div");
   bubble.className = "ha-amap-cluster-bubble";
   bubble.textContent = String(count);
@@ -298,8 +330,8 @@ function buildClusterBubbleContent(count: number, isDark: boolean): HTMLElement 
     "cursor:pointer",
     `background:${isDark ? "#38bdf8" : "#0284c7"}`,
     "color:#ffffff",
-    "border:2px solid rgba(255,255,255,0.9)",
-    "box-shadow:0 4px 12px rgba(0,0,0,0.36)"
+    "border:1.5px solid rgba(255,255,255,0.85)",
+    "box-shadow:0 2px 8px rgba(0,0,0,0.32)"
   ].join(";");
   return bubble;
 }
