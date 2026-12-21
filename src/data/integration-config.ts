@@ -30,6 +30,7 @@ export interface HaAmapIntegrationConfig {
   hours_to_show?: number;
   navigation_provider?: NavigationProvider;
   enable_geocoder?: boolean;
+  enable_zone_edit?: boolean;
   geocoder_grid_meters?: number;
   geocoder_daily_cap?: number;
 }
@@ -128,6 +129,7 @@ export function mergeIntegrationWithCardConfig(
     ["hours_to_show", integration.hours_to_show],
     ["navigation_provider", integration.navigation_provider],
     ["enable_geocoder", integration.enable_geocoder],
+    ["enable_zone_edit", integration.enable_zone_edit],
     ["geocoder_grid_meters", integration.geocoder_grid_meters],
     ["geocoder_daily_cap", integration.geocoder_daily_cap],
   ];

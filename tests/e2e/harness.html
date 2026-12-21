@@ -261,10 +261,23 @@
         panelEl = null;
       }
 
+      function buildHassWithSync(options) {
+        return createMockHass(options, Date.now(), wsCalls, (nextStates) => {
+          currentHass = { ...currentHass, states: nextStates };
+          window.__HARNESS__.hass = currentHass;
+          if (cardEl) {
+            cardEl.hass = currentHass;
+          }
+          if (panelEl) {
+            panelEl.hass = currentHass;
+          }
+        });
+      }
+
       function mountCard(overrideOptions = {}) {
         currentOptions = { ...currentOptions, ...overrideOptions };
         applyTheme(currentOptions.theme);
-        currentHass = createMockHass(currentOptions, Date.now(), wsCalls);
+        currentHass = buildHassWithSync(currentOptions);
         currentConfig = createMockCardConfig(currentOptions);
 
         unmountCard();
@@ -352,7 +365,7 @@
       function mountPanel(overrideOptions = {}) {
         currentOptions = { ...currentOptions, ...overrideOptions };
         applyTheme(currentOptions.theme);
-        const baseHass = createMockHass(currentOptions, Date.now(), wsCalls);
+        const baseHass = buildHassWithSync(currentOptions);
         const origCallWS = baseHass.callWS;
         currentHass = {
           ...baseHass,
@@ -371,6 +384,7 @@
                 auto_fit: true,
                 cluster_markers: true,
                 hours_to_show: 24,
+                enable_zone_edit: true,
               };
             }
             return origCallWS ? origCallWS(msg) : [];
@@ -403,7 +417,7 @@
 
         const panel = document.createElement("ha-amap-panel");
         panel.narrow = window.innerWidth <= 600;
-        panel.panel = { title: "高德地图", config: { title: "高德地图", entry_id: "e1", version: "0.3.0" } };
+        panel.panel = { title: "高德地图", config: { title: "高德地图", entry_id: "e1", version: "0.4.0" } };
         panel.hass = currentHass;
         customPanelSim.appendChild(panel);
         viewHostEl.appendChild(customPanelSim);

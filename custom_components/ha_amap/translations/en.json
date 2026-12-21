@@ -65,6 +65,7 @@
           "hours_to_show": "History hours",
           "navigation_provider": "Navigation app",
           "enable_geocoder": "Enable reverse geocoding",
+          "enable_zone_edit": "Enable administrator zone editor",
           "geocoder_grid_meters": "Geocoder cache grid (meters)",
           "geocoder_daily_cap": "Daily geocoder limit per browser"
         }

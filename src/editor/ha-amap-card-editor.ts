@@ -33,7 +33,7 @@ import {
 
 type StrKey = "amap_key" | "security_js_code" | "dark_map_style" | "light_map_style" | "service_host";
 type NumKey = "hours_to_show" | "geocoder_grid_meters" | "geocoder_daily_cap";
-type BoolKey = "show_all" | "auto_fit" | "cluster_markers" | "enable_geocoder";
+type BoolKey = "show_all" | "auto_fit" | "cluster_markers" | "enable_geocoder" | "enable_zone_edit";
 
 const COORDS: ReadonlyArray<readonly [CoordType, string]> = [
   ["auto", "auto (自动)"],
@@ -61,6 +61,7 @@ const BOOL_FIELDS: ReadonlyArray<readonly [BoolKey, boolean]> = [
   ["auto_fit", true],
   ["cluster_markers", true],
   ["enable_geocoder", false],
+  ["enable_zone_edit", false],
 ];
 
 const SELECT_FIELDS = [

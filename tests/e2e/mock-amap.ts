@@ -62,6 +62,8 @@ export interface MockAmapTelemetry {
     lnglat: [number, number];
   }>;
   clusterRenderCount: number;
+  circleEditorOpenCount: number;
+  circleEditorCloseCount: number;
   zoomEnableFalseObserved: boolean;
   securitySnapshots: Array<{
     forceWebGL?: boolean;
@@ -128,6 +130,8 @@ function createEmptyTelemetry(): MockAmapTelemetry {
     polylineSegments: [],
     geocoderCalls: [],
     clusterRenderCount: 0,
+    circleEditorOpenCount: 0,
+    circleEditorCloseCount: 0,
     zoomEnableFalseObserved: false,
     securitySnapshots: [],
   };
@@ -712,18 +716,138 @@ class MockMarkerCluster extends MockEventEmitter implements AMapMarkerCluster {
 }
 
 class MockCircleEditor extends MockEventEmitter implements AMapCircleEditor {
-  private target?: AMapCircle;
+  private readonly map: MockMap;
+  private readonly telemetry: MockAmapTelemetry;
+  private target?: MockCircle;
+  private opened = false;
+  private centerHandle: HTMLButtonElement | null = null;
+  private radiusHandle: HTMLButtonElement | null = null;
+  private renderHook: (() => void) | null = null;
 
-  constructor(_map: AMapMap, target?: AMapCircle) {
+  constructor(map: AMapMap, target?: AMapCircle, telemetry?: MockAmapTelemetry) {
     super();
-    this.target = target;
+    this.map = map as MockMap;
+    this.target = target instanceof MockCircle ? target : undefined;
+    this.telemetry = telemetry ?? createEmptyTelemetry();
   }
 
-  open(): void {}
-  close(): void {}
-  setTarget(target?: AMapCircle): void {
-    this.target = target;
+  private syncHandlePositions(): void {
+    if (!this.opened || !this.target || !this.centerHandle || !this.radiusHandle) {
+      return;
+    }
+    const center = this.target.getCenter();
+    const pos = this.map.projectLngLat(center.getLng(), center.getLat());
+    const metersPerPixel = this.map.getMetersPerPixel(center.getLat());
+    const radiusPx = Math.max(8, this.target.getRadius() / Math.max(0.01, metersPerPixel));
+
+    this.centerHandle.style.left = `${Math.round(pos.x)}px`;
+    this.centerHandle.style.top = `${Math.round(pos.y)}px`;
+    this.radiusHandle.style.left = `${Math.round(pos.x + radiusPx)}px`;
+    this.radiusHandle.style.top = `${Math.round(pos.y)}px`;
   }
+
+  private bindCenterDrag(handle: HTMLButtonElement): void {
+    handle.addEventListener("pointerdown", (downEvent) => {
+      downEvent.stopPropagation();
+      downEvent.preventDefault();
+      const onMove = (moveEvent: PointerEvent) => {
+        if (!this.target) {
+          return;
+        }
+        const next = this.map.clientPointToLngLat(moveEvent.clientX, moveEvent.clientY);
+        this.target.setCenter([next.getLng(), next.getLat()]);
+        this.emit("move", { target: this.target, lnglat: next });
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        this.emit("end", { target: this.target });
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+    handle.addEventListener("click", (event) => event.stopPropagation());
+  }
+
+  private bindRadiusDrag(handle: HTMLButtonElement): void {
+    handle.addEventListener("pointerdown", (downEvent) => {
+      downEvent.stopPropagation();
+      downEvent.preventDefault();
+      const onMove = (moveEvent: PointerEvent) => {
+        if (!this.target) {
+          return;
+        }
+        const center = this.target.getCenter();
+        const centerScreen = this.map.projectLngLat(center.getLng(), center.getLat());
+        const rect = this.map.getContainerRect();
+        const dx = moveEvent.clientX - rect.left - centerScreen.x;
+        const dy = moveEvent.clientY - rect.top - centerScreen.y;
+        const pxDist = Math.max(4, Math.hypot(dx, dy));
+        const meters = Math.max(10, Math.round(pxDist * this.map.getMetersPerPixel(center.getLat())));
+        this.target.setRadius(meters);
+        this.emit("adjust", { target: this.target, radius: meters });
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        this.emit("end", { target: this.target });
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+    handle.addEventListener("click", (event) => event.stopPropagation());
+  }
+
+  open(): void {
+    if (this.opened) {
+      return;
+    }
+    this.opened = true;
+    this.telemetry.circleEditorOpenCount += 1;
+
+    const centerHandle = document.createElement("button");
+    centerHandle.type = "button";
+    centerHandle.setAttribute("data-circle-handle", "center");
+    centerHandle.style.cssText =
+      "position:absolute;width:18px;height:18px;border-radius:999px;border:2px solid #fff;background:#03a9f4;transform:translate(-50%,-50%);pointer-events:auto;cursor:move;z-index:200;padding:0;";
+    this.bindCenterDrag(centerHandle);
+
+    const radiusHandle = document.createElement("button");
+    radiusHandle.type = "button";
+    radiusHandle.setAttribute("data-circle-handle", "radius");
+    radiusHandle.style.cssText =
+      "position:absolute;width:14px;height:14px;border-radius:999px;border:2px solid #fff;background:#38bdf8;transform:translate(-50%,-50%);pointer-events:auto;cursor:ew-resize;z-index:200;padding:0;";
+    this.bindRadiusDrag(radiusHandle);
+
+    this.centerHandle = centerHandle;
+    this.radiusHandle = radiusHandle;
+    this.map.mountEditorHandles(centerHandle, radiusHandle);
+    this.renderHook = () => this.syncHandlePositions();
+    this.map.addRenderHook(this.renderHook);
+    this.syncHandlePositions();
+  }
+
+  close(): void {
+    if (!this.opened) {
+      return;
+    }
+    this.opened = false;
+    this.telemetry.circleEditorCloseCount += 1;
+    if (this.renderHook) {
+      this.map.removeRenderHook(this.renderHook);
+      this.renderHook = null;
+    }
+    this.centerHandle?.remove();
+    this.radiusHandle?.remove();
+    this.centerHandle = null;
+    this.radiusHandle = null;
+  }
+
+  setTarget(target?: AMapCircle): void {
+    this.target = target instanceof MockCircle ? target : undefined;
+    this.syncHandlePositions();
+  }
+
   getTarget(): AMapCircle | undefined {
     return this.target;
   }
@@ -788,6 +912,7 @@ class MockMap extends MockEventEmitter implements AMapMap {
   private readonly layers: MockTileLayer[] = [];
   private readonly clusters: MockMarkerCluster[] = [];
   private readonly clusterMarkers: MockMarker[] = [];
+  private readonly renderHooks = new Set<() => void>();
 
   constructor(
     container: string | HTMLElement,
@@ -956,8 +1081,9 @@ class MockMap extends MockEventEmitter implements AMapMap {
       }
     }
 
-    this.containerEl.addEventListener("click", () => {
-      this.emit("click", {});
+    this.containerEl.addEventListener("click", (event) => {
+      const lnglat = this.clientPointToLngLat(event.clientX, event.clientY);
+      this.emit("click", { lnglat, originEvent: event });
     });
 
     this.host.replaceChildren(this.containerEl);
@@ -1117,6 +1243,44 @@ class MockMap extends MockEventEmitter implements AMapMap {
     }));
   }
 
+  mountEditorHandles(...handles: HTMLElement[]): void {
+    this.clusterLayer.append(...handles);
+  }
+
+  addRenderHook(hook: () => void): void {
+    this.renderHooks.add(hook);
+  }
+
+  removeRenderHook(hook: () => void): void {
+    this.renderHooks.delete(hook);
+  }
+
+  getContainerRect(): DOMRect {
+    return this.containerEl.getBoundingClientRect();
+  }
+
+  getMetersPerPixel(lat: number): number {
+    return (156543.03392 * Math.cos((lat * Math.PI) / 180)) / Math.pow(2, this.zoom);
+  }
+
+  projectLngLat(lng: number, lat: number): { x: number; y: number } {
+    return this.projectToScreen(lng, lat);
+  }
+
+  clientPointToLngLat(clientX: number, clientY: number): MockLngLat {
+    const rect = this.containerEl.getBoundingClientRect();
+    const { width, height } = this.getDimensions();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const centerPx = lngLatToWorldPixel(this.center.lng, this.center.lat, this.zoom);
+    const [lng, lat] = worldPixelToLngLat(
+      centerPx.x + (sx - width / 2),
+      centerPx.y + (sy - height / 2),
+      this.zoom,
+    );
+    return new MockLngLat(lng, lat);
+  }
+
   private getDimensions(): { width: number; height: number } {
     const rect = this.host.getBoundingClientRect();
     const width = Math.max(1, Math.round(rect.width || this.host.clientWidth || 390));
@@ -1191,6 +1355,10 @@ class MockMap extends MockEventEmitter implements AMapMap {
 
     for (const clusterMarker of this.clusterMarkers) {
       this.positionMarkerElement(clusterMarker);
+    }
+
+    for (const hook of this.renderHooks) {
+      hook();
     }
 
     this.updateOverlayCounts();
@@ -1639,7 +1807,11 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
             }
           };
         } else if (name === "AMap.CircleEditor") {
-          amapNamespace.CircleEditor = MockCircleEditor;
+          amapNamespace.CircleEditor = class extends MockCircleEditor {
+            constructor(map: AMapMap, target?: AMapCircle) {
+              super(map, target, telemetry);
+            }
+          };
         } else if (name === "AMap.Geocoder") {
           amapNamespace.Geocoder = class extends MockGeocoder {
             constructor() {

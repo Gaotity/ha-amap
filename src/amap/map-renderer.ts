@@ -44,6 +44,7 @@ export interface AmapRendererCallbacks {
   onMapError?: (error: Error) => void;
   onContextLost?: () => void;
   onZoomChange?: (zoom: number) => void;
+  onZoneDraftGeometryChange?: (geometry: { gcjLng: number; gcjLat: number; radius: number }) => void;
 }
 
 export interface AmapRendererInitOptions {
@@ -65,8 +66,20 @@ export interface RenderEntitiesParams {
   snapshot: ParsedEntitiesSnapshot;
   activeTab: TabId;
   selectedEntityId: string | null;
+  editingZoneEntityId?: string | null;
   config: Pick<ResolvedHaAmapCardConfig, "show_zone_radius" | "cluster_markers" | "theme_mode">;
   isDark: boolean;
+}
+
+export interface ZoneDraftRenderParams {
+  sessionKey: string;
+  entityId: string | null;
+  gcjLng: number;
+  gcjLat: number;
+  radius: number;
+  zoneColor: string;
+  icon: string;
+  isHome: boolean;
 }
 
 export interface FitAllParams {
@@ -354,6 +367,12 @@ export class AmapMapRenderer {
   private cluster: AMapMarkerCluster | null = null;
   private circleEditor: AMapCircleEditor | null = null;
   private clusterFitPoints: Array<[number, number]> = [];
+  private draftSessionKey: string | null = null;
+  private draftCircle: AMapCircle | null = null;
+  private draftMarker: AMapMarker | null = null;
+  private draftMapClickHandler: ((event?: unknown) => void) | null = null;
+  private draftEditorCleanup: Array<() => void> = [];
+  private draftSyncGeneration = 0;
 
   private satelliteLayer: AMapTileLayer | null = null;
   private roadNetLayer: AMapTileLayer | null = null;
@@ -401,6 +420,7 @@ export class AmapMapRenderer {
 
   clearTrack(): void {
     this.trackLayer.clear(this.map);
+    this.clearZoneDraft();
   }
 
   async init(options: AmapRendererInitOptions): Promise<boolean> {
@@ -622,6 +642,215 @@ export class AmapMapRenderer {
     this.map?.zoomOut();
   }
 
+  getMapCenter(): [number, number] {
+    if (this.map) {
+      const center = this.map.getCenter();
+      const lng = center?.getLng?.();
+      const lat = center?.getLat?.();
+      if (Number.isFinite(lng) && Number.isFinite(lat)) {
+        return [lng, lat];
+      }
+    }
+    return [DEFAULT_CENTER[0], DEFAULT_CENTER[1]];
+  }
+
+  private buildDraftMarkerContent(icon: string, zoneColor: string, isHome: boolean): HTMLElement {
+    const root = document.createElement("div");
+    root.className = "ha-amap-marker ha-amap-marker-zone ha-amap-marker-zone-draft";
+    root.style.cssText = [
+      "width:32px",
+      "height:32px",
+      "border-radius:10px",
+      "display:flex",
+      "align-items:center",
+      "justify-content:center",
+      "box-sizing:border-box",
+      "pointer-events:none",
+      `background:${zoneColor}`,
+      "border:2px solid #ffffff",
+      "box-shadow:0 2px 10px rgba(0,0,0,0.36)"
+    ].join(";");
+    const fallback = isHome ? "home" : "pin";
+    const iconPath = resolveEntityIconPath(icon || undefined, fallback);
+    root.appendChild(createSvgElement(iconPath, 18, "#ffffff"));
+    return root;
+  }
+
+  clearZoneDraft(): void {
+    this.draftSyncGeneration += 1;
+    const cleanupList = this.draftEditorCleanup;
+    this.draftEditorCleanup = [];
+    for (const fn of cleanupList) {
+      try {
+        fn();
+      } catch {
+        // Ignore event cleanup errors while closing draft editor.
+      }
+    }
+    if (this.circleEditor) {
+      try {
+        this.circleEditor.close();
+      } catch {
+        // Ignore close errors if editor is already inactive.
+      }
+      this.circleEditor = null;
+    }
+    if (this.map && this.draftMapClickHandler) {
+      try {
+        this.map.off("click", this.draftMapClickHandler);
+      } catch {
+        // Ignore click listener removal errors.
+      }
+    }
+    this.draftMapClickHandler = null;
+    if (this.map) {
+      const toRemove = [this.draftCircle, this.draftMarker].filter(
+        (item): item is AMapCircle | AMapMarker => item !== null
+      );
+      if (toRemove.length > 0) {
+        try {
+          this.map.remove(toRemove);
+        } catch {
+          // Ignore draft overlay removal errors when map is inactive.
+        }
+      }
+    }
+    this.draftCircle = null;
+    this.draftMarker = null;
+    this.draftSessionKey = null;
+  }
+
+  async syncZoneDraft(
+    draft: ZoneDraftRenderParams | null,
+    pluginContext: PluginAllowlistContext
+  ): Promise<void> {
+    if (!draft || !this.map || !this.amap || !pluginContext.enableZoneEdit || !pluginContext.isAdmin) {
+      this.clearZoneDraft();
+      return;
+    }
+
+    const gen = ++this.draftSyncGeneration;
+    if (this.draftSessionKey === draft.sessionKey && this.draftCircle && this.draftMarker) {
+      const currentCenter = this.draftCircle.getCenter();
+      if (
+        Math.abs(currentCenter.getLng() - draft.gcjLng) > 1e-7
+        || Math.abs(currentCenter.getLat() - draft.gcjLat) > 1e-7
+      ) {
+        this.draftCircle.setCenter([draft.gcjLng, draft.gcjLat]);
+        this.draftMarker.setPosition([draft.gcjLng, draft.gcjLat]);
+      }
+      if (Math.abs(this.draftCircle.getRadius() - draft.radius) >= 0.5) {
+        this.draftCircle.setRadius(draft.radius);
+      }
+      this.draftCircle.setOptions({
+        strokeColor: draft.zoneColor,
+        fillColor: draft.zoneColor,
+      });
+      this.draftMarker.setContent(
+        this.buildDraftMarkerContent(draft.icon, draft.zoneColor, draft.isHome)
+      );
+      return;
+    }
+
+    const amap = this.amap;
+    const map = this.map;
+    if (typeof amap.CircleEditor !== "function") {
+      try {
+        await loadAllowedPlugins(amap, ["AMap.CircleEditor"], pluginContext);
+      } catch {
+        return;
+      }
+    }
+    if (gen !== this.draftSyncGeneration || !this.map || !this.amap || this.map !== map) {
+      return;
+    }
+
+    // Clear any previous draft session and preserve this async generation.
+    this.clearZoneDraft();
+    this.draftSyncGeneration = gen;
+    this.draftSessionKey = draft.sessionKey;
+
+    const circle = this.createCircleOverlay([draft.gcjLng, draft.gcjLat], draft.radius, {
+      strokeColor: draft.zoneColor,
+      fillColor: draft.zoneColor,
+      fillOpacity: 0.24,
+      strokeWeight: 2.5,
+      strokeOpacity: 0.95,
+      strokeStyle: "dashed",
+      zIndex: 160,
+      extData: "zone:draft",
+    });
+    const marker = new amap.Marker({
+      position: [draft.gcjLng, draft.gcjLat],
+      content: this.buildDraftMarkerContent(draft.icon, draft.zoneColor, draft.isHome),
+      anchor: "center",
+      zIndex: 165,
+      extData: "zone:draft-center",
+      clickable: false,
+    });
+    map.add([circle, marker]);
+    this.draftCircle = circle;
+    this.draftMarker = marker;
+
+    const emitGeometry = () => {
+      if (!this.draftCircle) {
+        return;
+      }
+      const center = this.draftCircle.getCenter();
+      const lng = center.getLng();
+      const lat = center.getLat();
+      const radius = this.draftCircle.getRadius();
+      if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(radius)) {
+        return;
+      }
+      this.draftMarker?.setPosition([lng, lat]);
+      this.callbacks.onZoneDraftGeometryChange?.({
+        gcjLng: lng,
+        gcjLat: lat,
+        radius: Math.max(1, Math.round(radius)),
+      });
+    };
+
+    const onMapClick = (event?: unknown) => {
+      const lnglat = (event as { lnglat?: unknown } | undefined)?.lnglat;
+      let lng = Number.NaN;
+      let lat = Number.NaN;
+      if (Array.isArray(lnglat) && lnglat.length >= 2) {
+        lng = Number(lnglat[0]);
+        lat = Number(lnglat[1]);
+      } else if (lnglat && typeof lnglat === "object") {
+        const obj = lnglat as { getLng?: () => number; getLat?: () => number; lng?: number; lat?: number };
+        lng = typeof obj.getLng === "function" ? obj.getLng() : Number(obj.lng);
+        lat = typeof obj.getLat === "function" ? obj.getLat() : Number(obj.lat);
+      }
+      if (!Number.isFinite(lng) || !Number.isFinite(lat) || !this.draftCircle) {
+        return;
+      }
+      this.draftCircle.setCenter([lng, lat]);
+      this.draftMarker?.setPosition([lng, lat]);
+      emitGeometry();
+    };
+    this.draftMapClickHandler = onMapClick;
+    map.on("click", onMapClick);
+
+    if (typeof amap.CircleEditor === "function") {
+      const editor = new amap.CircleEditor(map, circle);
+      const handleMoveOrAdjust = () => emitGeometry();
+      editor.on("move", handleMoveOrAdjust);
+      editor.on("adjust", handleMoveOrAdjust);
+      editor.on("end", handleMoveOrAdjust);
+      this.draftEditorCleanup = [
+        () => {
+          editor.off("move", handleMoveOrAdjust);
+          editor.off("adjust", handleMoveOrAdjust);
+          editor.off("end", handleMoveOrAdjust);
+        },
+      ];
+      this.circleEditor = editor;
+      editor.open();
+    }
+  }
+
   private clearOverlays(): void {
     try {
       this.cluster?.setMap(null);
@@ -701,7 +930,7 @@ export class AmapMapRenderer {
       return;
     }
 
-    const { snapshot, activeTab, selectedEntityId, config, isDark } = params;
+    const { snapshot, activeTab, selectedEntityId, editingZoneEntityId, config, isDark } = params;
     const amap = this.amap;
     const map = this.map;
 
@@ -716,6 +945,9 @@ export class AmapMapRenderer {
     // 1. Zone circles follow tab and selection rules.
     for (const zone of snapshot.zones) {
       if (!zone.hasLocation || zone.gcjLng === null || zone.gcjLat === null) {
+        continue;
+      }
+      if (editingZoneEntityId && zone.entityId === editingZoneEntityId) {
         continue;
       }
       const isSelectedZone = zone.entityId === selectedEntityId;
@@ -774,6 +1006,9 @@ export class AmapMapRenderer {
     // 3. Zone center badge markers (visible across tabs).
     for (const zone of snapshot.zones) {
       if (!zone.hasLocation || zone.gcjLng === null || zone.gcjLat === null) {
+        continue;
+      }
+      if (editingZoneEntityId && zone.entityId === editingZoneEntityId) {
         continue;
       }
       const isSelected = zone.entityId === selectedEntityId;
@@ -1025,6 +1260,7 @@ export class AmapMapRenderer {
     }
 
     this.trackLayer.clear(this.map);
+    this.clearZoneDraft();
 
     destroyAmapInstance({
       map: this.map,

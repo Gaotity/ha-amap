@@ -3,6 +3,8 @@ import {
   mdiAlertCircleOutline,
   mdiArrowLeft,
   mdiBriefcase,
+  mdiCar,
+  mdiCart,
   mdiCheckCircleOutline,
   mdiChevronDown,
   mdiChevronLeft,
@@ -12,6 +14,7 @@ import {
   mdiDeleteOutline,
   mdiDirections,
   mdiDotsHexagon,
+  mdiDumbbell,
   mdiGoogleCirclesCommunities,
   mdiHistory,
   mdiHome,
@@ -21,10 +24,13 @@ import {
   mdiMenu,
   mdiMinus,
   mdiPause,
+  mdiPencilOutline,
+  mdiPineTree,
   mdiPlay,
   mdiPlus,
   mdiRadar,
   mdiRefresh,
+  mdiSchool,
 } from "@mdi/js";
 import { svg, type TemplateResult } from "lit";
 
@@ -55,6 +61,7 @@ export const ICON_PATHS = {
   history: mdiHistory,
   check: mdiCheckCircleOutline,
   delete: mdiDeleteOutline,
+  edit: mdiPencilOutline,
 } as const;
 
 export type IconName = keyof typeof ICON_PATHS;
@@ -71,7 +78,24 @@ const HA_ICON_PATH_MAP: Record<string, string> = {
   "mdi:account": mdiAccount,
   "mdi:account-outline": mdiAccount,
   "mdi:radar": mdiRadar,
+  "mdi:car": mdiCar,
+  "mdi:cart": mdiCart,
+  "mdi:cart-outline": mdiCart,
+  "mdi:dumbbell": mdiDumbbell,
+  "mdi:pine-tree": mdiPineTree,
+  "mdi:school": mdiSchool,
+  "mdi:school-outline": mdiSchool,
 };
+
+export const ZONE_ICON_PRESETS = [
+  "mdi:map-marker",
+  "mdi:home",
+  "mdi:briefcase",
+  "mdi:school",
+  "mdi:cart",
+  "mdi:dumbbell",
+  "mdi:pine-tree",
+] as const;
 
 /**
  * Renders an inline SVG element from an MDI path string.

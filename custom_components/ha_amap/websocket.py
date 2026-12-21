@@ -18,6 +18,7 @@ from .const import (
     CONF_DEFAULT_TAB,
     CONF_DEFAULT_ZOOM,
     CONF_ENABLE_GEOCODER,
+    CONF_ENABLE_ZONE_EDIT,
     CONF_FIT_ZONES,
     CONF_GEOCODER_DAILY_CAP,
     CONF_GEOCODER_GRID_METERS,
@@ -38,6 +39,7 @@ from .const import (
     DEFAULT_DEFAULT_TAB,
     DEFAULT_DEFAULT_ZOOM,
     DEFAULT_ENABLE_GEOCODER,
+    DEFAULT_ENABLE_ZONE_EDIT,
     DEFAULT_FIT_ZONES,
     DEFAULT_GEOCODER_DAILY_CAP,
     DEFAULT_GEOCODER_GRID_METERS,
@@ -129,6 +131,9 @@ def build_frontend_config_payload(entry_data: Mapping[str, Any] | None) -> dict[
         ),
         CONF_ENABLE_GEOCODER: bool(
             entry_data.get(CONF_ENABLE_GEOCODER, DEFAULT_ENABLE_GEOCODER)
+        ),
+        CONF_ENABLE_ZONE_EDIT: bool(
+            entry_data.get(CONF_ENABLE_ZONE_EDIT, DEFAULT_ENABLE_ZONE_EDIT)
         ),
         CONF_GEOCODER_GRID_METERS: _clamp_int(
             entry_data.get(CONF_GEOCODER_GRID_METERS, DEFAULT_GEOCODER_GRID_METERS),

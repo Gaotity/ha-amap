@@ -2,9 +2,15 @@ import { LitElement, css, html, nothing, type TemplateResult } from "lit";
 import { formatCoordinateFallback } from "../amap/geocoder-service";
 import type { ParsedEntitiesSnapshot, ParsedMapEntity } from "../data/entities";
 import type { HistoryTrackPoint, ZoneActivityItem } from "../data/history";
+import { computeDraftWgs84, type ZoneEditorDraft } from "../data/zones";
 import { buildNavigationTargets } from "../geo/navigation";
 import type { SheetDetent } from "../gesture/sheet-gesture";
-import { renderCardIcon, renderSvgPath, resolveEntityIconPath } from "../icons";
+import {
+  ZONE_ICON_PRESETS,
+  renderCardIcon,
+  renderSvgPath,
+  resolveEntityIconPath,
+} from "../icons";
 import type { NavigationProvider, TabId } from "../types/config";
 import type { AmapBottomSheet } from "./amap-bottom-sheet";
 import "./amap-bottom-sheet";
@@ -72,6 +78,11 @@ export class AmapOverview extends LitElement {
     zoneActivity: { type: Array },
     geocodedAddresses: { type: Object },
     geocoderBudgetLocked: { type: Boolean },
+    enableZoneEdit: { type: Boolean },
+    zoneDraft: { type: Object },
+    zoneSaving: { type: Boolean },
+    zoneError: { type: String },
+    zoneConfirmDelete: { type: Boolean },
   };
 
   static styles = css`
@@ -414,6 +425,163 @@ export class AmapOverview extends LitElement {
       background: rgba(127, 127, 127, 0.16);
       color: inherit;
     }
+
+    .zone-toolbar {
+      padding: 2px 12px 8px;
+    }
+
+    .zone-action-btn {
+      width: 100%;
+      min-height: 36px;
+      padding: 6px 12px;
+      border: 1px dashed var(--r);
+      border-radius: 10px;
+      background: var(--m);
+      color: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+      box-sizing: border-box;
+    }
+
+    .zone-action-btn:hover {
+      background: rgba(3, 169, 244, 0.12);
+      border-color: var(--primary-color, #03a9f4);
+    }
+
+    .zone-action-btn.solid {
+      border: 0;
+      background: rgba(3, 169, 244, 0.16);
+      color: var(--primary-color, #03a9f4);
+    }
+
+    .zone-action-btn.primary {
+      border: 0;
+      background: var(--primary-color, #03a9f4);
+      color: #ffffff;
+    }
+
+    .zone-action-btn.danger {
+      border: 0;
+      background: rgba(239, 68, 68, 0.16);
+      color: #ef4444;
+    }
+
+    .zone-action-btn.danger-solid {
+      border: 0;
+      background: #ef4444;
+      color: #ffffff;
+    }
+
+    .zone-action-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .zone-field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+    }
+
+    .zone-field-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--s);
+      font-weight: 600;
+    }
+
+    .zone-input {
+      width: 100%;
+      min-height: 36px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--r);
+      background: var(--m);
+      color: inherit;
+      font: inherit;
+      font-size: 13px;
+      box-sizing: border-box;
+    }
+
+    .zone-radius-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 88px;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .zone-slider {
+      width: 100%;
+      margin: 0;
+      accent-color: var(--primary-color, #03a9f4);
+      touch-action: none;
+      cursor: pointer;
+    }
+
+    .zone-icon-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .zone-icon-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      border: 1px solid var(--r);
+      background: var(--m);
+      color: inherit;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .zone-icon-btn.active {
+      background: var(--primary-color, #03a9f4);
+      border-color: var(--primary-color, #03a9f4);
+      color: #ffffff;
+    }
+
+    .zone-check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--f);
+      cursor: pointer;
+    }
+
+    .zone-error {
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(239, 68, 68, 0.14);
+      color: #ef4444;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .zone-btn-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    .zone-btn-row > button {
+      flex: 1 1 0;
+    }
+
+    .zone-mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+    }
   `;
 
   layoutMode: OverviewLayoutMode = "mobile";
@@ -441,6 +609,11 @@ export class AmapOverview extends LitElement {
   zoneActivity: ZoneActivityItem[] = [];
   geocodedAddresses: Record<string, string> = {};
   geocoderBudgetLocked = false;
+  enableZoneEdit = false;
+  zoneDraft: ZoneEditorDraft | null = null;
+  zoneSaving = false;
+  zoneError: string | null = null;
+  zoneConfirmDelete = false;
 
   private _so?: ResizeObserver;
   private _sw = 0;
@@ -471,6 +644,7 @@ export class AmapOverview extends LitElement {
       changed.has("sidebarCollapsed") ||
       changed.has("snapshot") ||
       changed.has("selectedEntityId") ||
+      changed.has("zoneDraft") ||
       changed.has("activeTab") ||
       changed.has("historyPoints")
     ) {
@@ -513,7 +687,8 @@ export class AmapOverview extends LitElement {
     }
 
     emitCurrent(
-      sidebar.offsetWidth || (this.snapshot.hasStandaloneDevices ? 360 : 300),
+      sidebar.offsetWidth ||
+        (this.zoneDraft || this.selectedEntityId || this.snapshot.hasStandaloneDevices ? 360 : 300),
       sidebar.offsetHeight,
     );
   }
@@ -643,43 +818,61 @@ export class AmapOverview extends LitElement {
         this.isPanel || located.length === 0 ? this.snapshot.people : located;
     }
 
-    if (items.length === 0) {
-      return html`<div class="empty-state">暂无可显示实体</div>`;
-    }
+    const canCreateZone =
+      this.activeTab === "zones" && this.isAdmin && this.enableZoneEdit;
 
     return html`
-      <div class="entity-list" role="list">
-        ${items.map((entity) => {
-          const isDimmed = this.isPanel && !entity.hasLocation;
-          const isSelected = entity.entityId === this.selectedEntityId;
-          const classes = [
-            "entity-row",
-            isSelected ? "selected" : "",
-            isDimmed ? "dimmed" : "",
-          ]
-            .filter(Boolean)
-            .join(" ");
+      ${canCreateZone
+        ? html`
+            <div class="zone-toolbar">
+              <button
+                type="button"
+                class="zone-action-btn"
+                data-action="zone-create"
+                @click=${() => this._emit("zone-create-start")}
+              >
+                ${renderCardIcon("plus", 16)}
+                <span>新建地理围栏</span>
+              </button>
+            </div>
+          `
+        : nothing}
+      ${items.length === 0
+        ? html`<div class="empty-state">暂无可显示实体</div>`
+        : html`
+            <div class="entity-list" role="list">
+              ${items.map((entity) => {
+                const isDimmed = this.isPanel && !entity.hasLocation;
+                const isSelected = entity.entityId === this.selectedEntityId;
+                const classes = [
+                  "entity-row",
+                  isSelected ? "selected" : "",
+                  isDimmed ? "dimmed" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ");
 
-          const display = this._place(entity);
+                const display = this._place(entity);
 
-          return html`
-            <button
-              type="button"
-              role="listitem"
-              class=${classes}
-              data-entity-id=${entity.entityId}
-              data-located=${String(entity.hasLocation)}
-              @click=${() => this._emit("select-entity", { entityId: entity.entityId })}
-            >
-              ${this._av(entity)}
-              <div class="row-text">
-                <div class="row-title">${entity.displayName}</div>
-                <div class="row-subtitle">${display.subtitle || entity.state}</div>
-              </div>
-            </button>
-          `;
-        })}
-      </div>
+                return html`
+                  <button
+                    type="button"
+                    role="listitem"
+                    class=${classes}
+                    data-entity-id=${entity.entityId}
+                    data-located=${String(entity.hasLocation)}
+                    @click=${() => this._emit("select-entity", { entityId: entity.entityId })}
+                  >
+                    ${this._av(entity)}
+                    <div class="row-text">
+                      <div class="row-title">${entity.displayName}</div>
+                      <div class="row-subtitle">${display.subtitle || entity.state}</div>
+                    </div>
+                  </button>
+                `;
+              })}
+            </div>
+          `}
     `;
   }
 
@@ -784,9 +977,34 @@ export class AmapOverview extends LitElement {
                   <span class="meta-label">区域半径</span>
                   <span>${Math.round(entity.radius)} m</span>
                 </div>
+                ${this.isAdmin && this.enableZoneEdit && entity.entityId !== "zone.home" && entity.editable === false
+                  ? html`
+                      <div class="meta-row" data-zone-readonly="yaml">
+                        <span class="meta-label">配置来源</span>
+                        <span>YAML（只读）</span>
+                      </div>
+                    `
+                  : nothing}
               `
             : nothing}
         </div>
+
+        ${entity.domain === "zone" &&
+        this.isAdmin &&
+        this.enableZoneEdit &&
+        (entity.entityId === "zone.home" || entity.editable !== false)
+          ? html`
+              <button
+                type="button"
+                class="zone-action-btn solid"
+                data-action="zone-edit"
+                @click=${() => this._emit("zone-edit-start", { entityId: entity.entityId })}
+              >
+                ${renderCardIcon("edit", 16)}
+                <span>${entity.entityId === "zone.home" ? "编辑家区域" : "编辑地理围栏"}</span>
+              </button>
+            `
+          : nothing}
 
         ${targets
           ? html`
@@ -833,9 +1051,230 @@ export class AmapOverview extends LitElement {
                 .error=${this.historyError}
                 .points=${this.historyPoints}
                 .zoneActivity=${this.zoneActivity}
+                .isZone=${entity.domain === "zone"}
                 .darkMode=${this.darkMode}
               ></amap-timeline>
             `
+          : nothing}
+      </div>
+    `;
+  }
+
+  private _zdh(draft: ZoneEditorDraft): TemplateResult {
+    const iconPath = resolveEntityIconPath(draft.icon || undefined, draft.isHome ? "home" : "pin");
+    const title =
+      draft.mode === "create"
+        ? "新建地理围栏"
+        : draft.isHome
+          ? "编辑家区域"
+          : "编辑地理围栏";
+    return html`
+      <div class="detail-header" data-zone-editor-header=${draft.mode}>
+        <button
+          type="button"
+          class="icon-action-btn"
+          data-action="zone-cancel"
+          aria-label="取消编辑"
+          title="取消编辑"
+          ?disabled=${this.zoneSaving}
+          @click=${() => this._emit("zone-cancel")}
+        >
+          ${renderCardIcon("back", 18)}
+        </button>
+        <div class="zone-badge" style="background: ${draft.zoneColor}">
+          ${renderSvgPath(iconPath, 20)}
+        </div>
+        <div class="row-text">
+          <div class="row-title">${title}</div>
+          <div class="row-subtitle">拖拽圆心或边缘，也可点击地图选点</div>
+        </div>
+      </div>
+    `;
+  }
+
+  private _zdb(draft: ZoneEditorDraft): TemplateResult {
+    const wgs = computeDraftWgs84(draft.gcjLng, draft.gcjLat);
+    const minRadius = draft.isHome ? 1 : 10;
+    const sliderMin = draft.isHome ? 10 : 20;
+    const sliderValue = Math.max(sliderMin, Math.min(2000, Math.round(draft.radius)));
+    const canSave = !this.zoneSaving && draft.name.trim().length > 0;
+
+    return html`
+      <div class="detail-body" data-zone-editor=${draft.mode}>
+        <label class="zone-field">
+          <span class="zone-field-label"><span>名称</span></span>
+          <input
+            type="text"
+            class="zone-input"
+            data-zone-field="name"
+            placeholder="例如：公司、学校、父母家"
+            .value=${draft.name}
+            @input=${(e: Event) =>
+              this._emit("zone-draft-change", { name: (e.target as HTMLInputElement).value })}
+          />
+        </label>
+
+        <div class="zone-field">
+          <span class="zone-field-label">
+            <span>半径 (m)</span>
+            <span>${Math.round(draft.radius)} m</span>
+          </span>
+          <div class="zone-radius-row">
+            <input
+              type="range"
+              class="zone-slider"
+              data-zone-field="radius-slider"
+              min=${String(sliderMin)}
+              max="2000"
+              step="10"
+              .value=${String(sliderValue)}
+              @pointerdown=${(e: Event) => e.stopPropagation()}
+              @touchstart=${(e: Event) => e.stopPropagation()}
+              @input=${(e: Event) => {
+                const next = Number((e.target as HTMLInputElement).value);
+                if (Number.isFinite(next)) {
+                  this._emit("zone-draft-change", { radius: Math.max(minRadius, Math.round(next)) });
+                }
+              }}
+            />
+            <input
+              type="number"
+              class="zone-input"
+              data-zone-field="radius-number"
+              min=${String(minRadius)}
+              max="50000"
+              step="1"
+              .value=${String(Math.round(draft.radius))}
+              @input=${(e: Event) => {
+                const raw = Number((e.target as HTMLInputElement).value);
+                if (Number.isFinite(raw) && raw >= minRadius) {
+                  this._emit("zone-draft-change", {
+                    radius: Math.min(50_000, Math.round(raw)),
+                  });
+                }
+              }}
+            />
+          </div>
+        </div>
+
+        ${draft.isHome
+          ? nothing
+          : html`
+              <div class="zone-field">
+                <span class="zone-field-label"><span>图标</span></span>
+                <div class="zone-icon-grid">
+                  ${ZONE_ICON_PRESETS.map(
+                    (preset) => html`
+                      <button
+                        type="button"
+                        class=${draft.icon === preset ? "zone-icon-btn active" : "zone-icon-btn"}
+                        data-zone-icon=${preset}
+                        aria-label=${preset}
+                        title=${preset}
+                        @click=${() => this._emit("zone-draft-change", { icon: preset })}
+                      >
+                        ${renderSvgPath(resolveEntityIconPath(preset, "pin"), 18)}
+                      </button>
+                    `,
+                  )}
+                </div>
+                <input
+                  type="text"
+                  class="zone-input"
+                  data-zone-field="icon"
+                  placeholder="mdi:map-marker"
+                  .value=${draft.icon}
+                  @input=${(e: Event) =>
+                    this._emit("zone-draft-change", { icon: (e.target as HTMLInputElement).value })}
+                />
+              </div>
+
+              <label class="zone-check">
+                <input
+                  type="checkbox"
+                  data-zone-field="passive"
+                  .checked=${draft.passive}
+                  @change=${(e: Event) =>
+                    this._emit("zone-draft-change", {
+                      passive: (e.target as HTMLInputElement).checked,
+                    })}
+                />
+                <span>仅被动区域（不触发状态切换）</span>
+              </label>
+            `}
+
+        <div class="detail-meta-list">
+          <div class="meta-row">
+            <span class="meta-label">高德坐标 (GCJ-02)</span>
+            <span class="zone-mono">${draft.gcjLat.toFixed(6)}, ${draft.gcjLng.toFixed(6)}</span>
+          </div>
+          <div class="meta-row">
+            <span class="meta-label">写入 HA (WGS-84)</span>
+            <span class="zone-mono" data-zone-wgs84>${wgs.wgsLat.toFixed(6)}, ${wgs.wgsLng.toFixed(6)}</span>
+          </div>
+        </div>
+
+        ${this.zoneError
+          ? html`<div class="zone-error" data-zone-error>${this.zoneError}</div>`
+          : nothing}
+
+        <div class="zone-btn-row">
+          <button
+            type="button"
+            class="zone-action-btn primary"
+            data-action="zone-save"
+            ?disabled=${!canSave}
+            @click=${() => this._emit("zone-save")}
+          >
+            ${this.zoneSaving ? "保存中…" : "保存"}
+          </button>
+          <button
+            type="button"
+            class="zone-action-btn"
+            data-action="zone-cancel"
+            ?disabled=${this.zoneSaving}
+            @click=${() => this._emit("zone-cancel")}
+          >
+            取消
+          </button>
+        </div>
+
+        ${draft.mode === "edit" && !draft.isHome
+          ? this.zoneConfirmDelete
+            ? html`
+                <div class="zone-btn-row">
+                  <button
+                    type="button"
+                    class="zone-action-btn danger-solid"
+                    data-action="zone-delete-confirm"
+                    ?disabled=${this.zoneSaving}
+                    @click=${() => this._emit("zone-delete-confirm")}
+                  >
+                    确认删除
+                  </button>
+                  <button
+                    type="button"
+                    class="zone-action-btn"
+                    data-action="zone-delete-cancel"
+                    ?disabled=${this.zoneSaving}
+                    @click=${() => this._emit("zone-delete-cancel")}
+                  >
+                    保留
+                  </button>
+                </div>
+              `
+            : html`
+                <button
+                  type="button"
+                  class="zone-action-btn danger"
+                  data-action="zone-delete-prompt"
+                  ?disabled=${this.zoneSaving}
+                  @click=${() => this._emit("zone-delete-prompt")}
+                >
+                  ${renderCardIcon("delete", 16)}
+                  <span>删除此区域</span>
+                </button>
+              `
           : nothing}
       </div>
     `;
@@ -845,9 +1284,16 @@ export class AmapOverview extends LitElement {
     const selectedEntity = this.selectedEntityId
       ? this.snapshot.allById.get(this.selectedEntityId) ?? null
       : null;
+    const draft = this.zoneDraft;
 
     if (this.layoutMode === "desktop") {
-      const expandedWidth = this.snapshot.hasStandaloneDevices ? 360 : 300;
+      const isDetailOrEdit = Boolean(draft || selectedEntity);
+      const expandedWidth = isDetailOrEdit || this.snapshot.hasStandaloneDevices ? 360 : 300;
+      const collapsedLabel = draft
+        ? draft.name.trim() || (draft.mode === "create" ? "新建区域" : "编辑区域")
+        : selectedEntity
+          ? selectedEntity.displayName
+          : TAB_LABELS[this.activeTab];
       const sidebarClasses = [
         "desktop-sidebar",
         this.sidebarCollapsed ? "collapsed" : "",
@@ -872,7 +1318,7 @@ export class AmapOverview extends LitElement {
                     aria-label="展开侧边栏"
                     @click=${() => this._emit("sidebar-collapse-toggle")}
                   >
-                    <span>${selectedEntity ? selectedEntity.displayName : TAB_LABELS[this.activeTab]}</span>
+                    <span>${collapsedLabel}</span>
                     ${renderCardIcon("collapseRight", 18)}
                   </button>
                 </div>
@@ -880,9 +1326,11 @@ export class AmapOverview extends LitElement {
             : html`
                 <div class="desktop-header">
                   <div class="desktop-tabs-wrap">
-                    ${selectedEntity
-                      ? this._dh(selectedEntity)
-                      : this._rt()}
+                    ${draft
+                      ? this._zdh(draft)
+                      : selectedEntity
+                        ? this._dh(selectedEntity)
+                        : this._rt()}
                   </div>
                   <button
                     type="button"
@@ -896,9 +1344,11 @@ export class AmapOverview extends LitElement {
                   </button>
                 </div>
                 <div class="desktop-scroll">
-                  ${selectedEntity
-                    ? this._db(selectedEntity)
-                    : this._rl()}
+                  ${draft
+                    ? this._zdb(draft)
+                    : selectedEntity
+                      ? this._db(selectedEntity)
+                      : this._rl()}
                 </div>
               `}
         </aside>
@@ -915,13 +1365,17 @@ export class AmapOverview extends LitElement {
         .containerHeight=${this.containerHeight}
       >
         <div slot="peek">
-          ${selectedEntity
-            ? this._dh(selectedEntity)
-            : this._rt()}
+          ${draft
+            ? this._zdh(draft)
+            : selectedEntity
+              ? this._dh(selectedEntity)
+              : this._rt()}
         </div>
-        ${selectedEntity
-          ? this._db(selectedEntity)
-          : this._rl()}
+        ${draft
+          ? this._zdb(draft)
+          : selectedEntity
+            ? this._db(selectedEntity)
+            : this._rl()}
       </amap-bottom-sheet>
     `;
   }

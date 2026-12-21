@@ -318,6 +318,7 @@ class WebsocketPayloadTests(unittest.TestCase):
         self.assertEqual(payload[const.CONF_SECURITY_JS_CODE], "")
         self.assertEqual(payload["service_host"], "/_AMapService")
         self.assertEqual(payload[const.CONF_GEOCODER_DAILY_CAP], 200)
+        self.assertTrue(payload[const.CONF_ENABLE_ZONE_EDIT])
 
     def test_payload_exposes_scode_when_proxy_disabled(self) -> None:
         payload = websocket.build_frontend_config_payload(
@@ -325,11 +326,13 @@ class WebsocketPayloadTests(unittest.TestCase):
                 const.CONF_AMAP_KEY: "test-key",
                 const.CONF_SECURITY_JS_CODE: "test-scode",
                 const.CONF_USE_PROXY: False,
+                const.CONF_ENABLE_ZONE_EDIT: False,
             }
         )
         self.assertTrue(payload["configured"])
         self.assertEqual(payload[const.CONF_SECURITY_JS_CODE], "test-scode")
         self.assertEqual(payload["service_host"], "")
+        self.assertFalse(payload[const.CONF_ENABLE_ZONE_EDIT])
 
     def test_payload_unconfigured(self) -> None:
         self.assertEqual(websocket.build_frontend_config_payload(None), {"configured": False})
