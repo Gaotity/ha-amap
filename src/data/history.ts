@@ -1,7 +1,7 @@
 import { fitClothoidTrack } from "../geo/clothoid";
 import { haversineDistanceMeters, toGcj02, toWgs84 } from "../geo/coord-transform";
 import { extractMotionAttrs, smoothTrackRts } from "../geo/kinematics";
-import { isBlackoutGap, ptDist } from "../geo/spline";
+import { isBlackoutGap, planeScale, ptDist } from "../geo/spline";
 import type { HomeAssistant } from "../types/config";
 import type { ParsedMapEntity } from "./entities";
 
@@ -426,16 +426,38 @@ export function splitTrackIntoLegs(points: HistoryTrackPoint[]): HistoryTripLeg[
       continue;
     }
     cur.push(anchor);
-    if (i > 0 && i < n - 1) {
+    if (i > 0 && i < n - 1 && cur.length >= 2) {
       const next = points[i + 1]!;
       const dt = next.timestampMs - anchor.timestampMs;
-      if (dt >= GAP_SPLIT_MS && cur.length >= 2) {
+      let split = false;
+      if (dt >= GAP_SPLIT_MS) {
         const speedMph = ptDist(anchor, next) / (dt / MS_PER_HOUR);
         const zoneSwitch = anchor.zoneId !== null && next.zoneId !== anchor.zoneId;
-        if (zoneSwitch || speedMph < 1_500) {
-          flush();
-          cur = [anchor];
+        split = zoneSwitch || speedMph < 1_500;
+      }
+      if (!split) {
+        const prev = points[i - 1]!;
+        const mLng = planeScale(anchor.gcjLat);
+        const vx1 = (anchor.gcjLng - prev.gcjLng) * mLng;
+        const vy1 = (anchor.gcjLat - prev.gcjLat) * 111_320;
+        const vx2 = (next.gcjLng - anchor.gcjLng) * mLng;
+        const vy2 = (next.gcjLat - anchor.gcjLat) * 111_320;
+        const dPrev = Math.hypot(vx1, vy1);
+        const dNext = Math.hypot(vx2, vy2);
+        const dtPrev = anchor.timestampMs - prev.timestampMs;
+        const dtNext = next.timestampMs - anchor.timestampMs;
+        if (
+          dPrev >= 400
+          && dNext >= 400
+          && (dtPrev >= 240_000 || dtNext >= 240_000)
+          && (vx1 * vx2 + vy1 * vy2) / (dPrev * dNext) < -0.45
+        ) {
+          split = true;
         }
+      }
+      if (split) {
+        flush();
+        cur = [anchor];
       }
     }
     i += 1;

@@ -161,21 +161,21 @@ afterEach(() => {
 });
 
 describe("computePlaybackCruiseZoom", () => {
-  it("maps bounding-box diagonal tiers and pulls zoomed-in views out", () => {
-    // ~15.5 km diagonal (>= 12 km -> 11.2)
-    expect(computePlaybackCruiseZoom([[116.3, 39.9], [116.45, 39.98]], 15)).toBe(11.2);
-    // ~6.5 km diagonal (>= 5 km -> 11.8)
-    expect(computePlaybackCruiseZoom([[116.35, 39.9], [116.41, 39.935]], 15)).toBe(11.8);
-    // ~3.0 km diagonal (>= 2 km -> 12.4)
-    expect(computePlaybackCruiseZoom([[116.38, 39.9], [116.41, 39.915]], 15)).toBe(12.4);
-    // ~0.9 km diagonal (< 2 km -> 13.2)
-    expect(computePlaybackCruiseZoom([[116.4, 39.9], [116.408, 39.905]], 15)).toBe(13.2);
+  it("maps bounding-box diagonal tiers to street-level zoom and pulls zoomed-in views out", () => {
+    // ~15.5 km diagonal (>= 12 km -> 13.8)
+    expect(computePlaybackCruiseZoom([[116.3, 39.9], [116.45, 39.98]], 15)).toBe(13.8);
+    // ~6.5 km diagonal (>= 5 km -> 14.3)
+    expect(computePlaybackCruiseZoom([[116.35, 39.9], [116.41, 39.935]], 15)).toBe(14.3);
+    // ~3.0 km diagonal (>= 2 km -> 14.7)
+    expect(computePlaybackCruiseZoom([[116.38, 39.9], [116.41, 39.915]], 15)).toBe(14.7);
+    // ~0.9 km diagonal (< 2 km -> 15.0)
+    expect(computePlaybackCruiseZoom([[116.4, 39.9], [116.408, 39.905]], 15)).toBe(15);
   });
 
   it("keeps moderate zoomed-out views and gently frames world-level views", () => {
-    // Target is 13.2, floor is 12.0.
-    expect(computePlaybackCruiseZoom([[116.4, 39.9], [116.405, 39.903]], 12.6)).toBe(12.6);
-    expect(computePlaybackCruiseZoom([[116.4, 39.9], [116.405, 39.903]], 6)).toBe(12);
+    // Target is 15.0, floor is 14.2.
+    expect(computePlaybackCruiseZoom([[116.4, 39.9], [116.405, 39.903]], 14.6)).toBe(14.6);
+    expect(computePlaybackCruiseZoom([[116.4, 39.9], [116.405, 39.903]], 6)).toBe(14.2);
     expect(computePlaybackCruiseZoom([], 14)).toBe(14);
   });
 });
@@ -193,7 +193,7 @@ describe("AmapMapRenderer playback follow", () => {
       [116.4, 39.9],
       params,
     );
-    expect(cruiseZoom).toBe(13.2);
+    expect(cruiseZoom).toBe(15);
     expect(stub.zoomAndCenterCalls).toHaveLength(1);
     expect(stub.zoomAndCenterCalls[0]?.duration).toBe(420);
 
@@ -241,16 +241,65 @@ describe("AmapMapRenderer playback follow", () => {
     expect(stub.zoomAndCenterCalls[0]!.center[0]).toBeLessThan(116.4);
   });
 
-  it("fires onUserMapInteraction on gestures and removes all listeners on destroy", async () => {
+  it("preserves user zoom when preserveZoom is true and uses close-range follow parameters", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(30_000);
+    const stub = installStubMap({ zoom: 16.8, center: [116.4, 39.9], width: 1000, height: 800 });
+    const { renderer } = await createInitializedRenderer();
+    const params = { layoutMode: "compact" as const };
+
+    const cruiseZoom = renderer.startPlaybackFollow(
+      [[116.4, 39.9], [116.45, 39.95]],
+      [116.4, 39.9],
+      params,
+      true,
+    );
+    expect(cruiseZoom).toBe(16.8);
+    expect(stub.zoomAndCenterCalls[0]?.zoom).toBe(16.8);
+
+    // At zoom 16.8 (>= 15.2): margin 0.32 (dead-box half-width 180 px), cooldown 260 ms, blend 0.8/0.2, duration 300 ms.
+    vi.advanceTimersByTime(300);
+    expect(renderer.followPlaybackSample([116.42, 39.9], [116.44, 39.91], 14, params)).toBe(true);
+    expect(stub.zoomAndCenterCalls[1]?.zoom).toBe(16.8);
+    expect(stub.zoomAndCenterCalls[1]?.duration).toBe(300);
+    expect(stub.zoomAndCenterCalls[1]?.center[0]).toBeCloseTo(116.42 * 0.8 + 116.44 * 0.2, 6);
+    expect(stub.zoomAndCenterCalls[1]?.center[1]).toBeCloseTo(39.9 * 0.8 + 39.91 * 0.2, 6);
+
+    // Cooldown suppresses pan at +200 ms, allows pan at +300 ms.
+    vi.advanceTimersByTime(200);
+    expect(renderer.followPlaybackSample([116.5, 39.9], null, 14, params)).toBe(false);
+    vi.advanceTimersByTime(100);
+    expect(renderer.followPlaybackSample([116.5, 39.9], null, 14, params)).toBe(true);
+    expect(stub.zoomAndCenterCalls[2]?.zoom).toBe(16.8);
+  });
+
+  it("splits onUserPan and onUserZoom while firing onUserMapInteraction and removing listeners on destroy", async () => {
     const stub = installStubMap({});
     const onUserMapInteraction = vi.fn();
-    const { host, renderer } = await createInitializedRenderer({ onUserMapInteraction });
+    const onUserPan = vi.fn();
+    const onUserZoom = vi.fn();
+    const { host, renderer } = await createInitializedRenderer({
+      onUserMapInteraction,
+      onUserPan,
+      onUserZoom,
+    });
 
     host.dispatchEvent(new Event("wheel"));
+    expect(onUserZoom).toHaveBeenCalledTimes(1);
+    expect(onUserPan).toHaveBeenCalledTimes(0);
+
     host.dispatchEvent(new Event("pointerdown"));
     host.dispatchEvent(new Event("touchstart"));
+    const pinch = new Event("touchstart");
+    Object.defineProperty(pinch, "touches", { value: [{}, {}] });
+    host.dispatchEvent(pinch);
+    expect(onUserZoom).toHaveBeenCalledTimes(2);
+    expect(onUserPan).toHaveBeenCalledTimes(0);
+
     stub.emit("dragstart");
-    expect(onUserMapInteraction).toHaveBeenCalledTimes(4);
+    expect(onUserPan).toHaveBeenCalledTimes(1);
+    expect(onUserZoom).toHaveBeenCalledTimes(2);
+    expect(onUserMapInteraction).toHaveBeenCalledTimes(5);
     expect(stub.getListenerCount("dragstart")).toBe(1);
 
     renderer.destroy();
@@ -258,7 +307,9 @@ describe("AmapMapRenderer playback follow", () => {
     host.dispatchEvent(new Event("pointerdown"));
     host.dispatchEvent(new Event("touchstart"));
     stub.emit("dragstart");
-    expect(onUserMapInteraction).toHaveBeenCalledTimes(4);
+    expect(onUserMapInteraction).toHaveBeenCalledTimes(5);
+    expect(onUserPan).toHaveBeenCalledTimes(1);
+    expect(onUserZoom).toHaveBeenCalledTimes(2);
     expect(stub.getListenerCount("dragstart")).toBe(0);
   });
 });

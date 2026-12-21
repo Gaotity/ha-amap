@@ -169,6 +169,7 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     await expect(simStrip).toBeVisible();
     await expect(simStrip).toContainText("高德导航拟合");
     await expect(simStrip).toContainText("模拟段非真实轨迹");
+    await expect(simStrip).toContainText("上报点");
     const sparseTelemetry = await getTelemetry(page);
     expect(sparseTelemetry.polylineCount).toBeGreaterThanOrEqual(16);
     expect(sparseTelemetry.drivingCalls.length).toBeGreaterThan(0);
@@ -181,7 +182,14 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
           seg.strokeDasharray.length > 0,
       ),
     ).toBe(true);
-    expect(await page.locator('ha-amap-card [data-track-anchor="true"]').count()).toBeGreaterThanOrEqual(2);
+    const anchorDots = page.locator('ha-amap-card [data-track-anchor="true"]');
+    expect(await anchorDots.count()).toBeGreaterThanOrEqual(2);
+    const sliderBeforeAnchor = await timeline.locator('input[data-control="timeline-slider"]').inputValue();
+    await anchorDots.nth(12).click();
+    await expect
+      .poll(() => timeline.locator('input[data-control="timeline-slider"]').inputValue())
+      .not.toBe(sliderBeforeAnchor);
+    await expect(page.locator('ha-amap-card .amap-marker[data-entity-id="track:playback"]')).toBeVisible();
     const sparseDriveCount = sparseTelemetry.drivingCalls.length;
 
     // Put dense vehicle history (<=90 s and ~512 m per step) in the mock for Driving checks.
@@ -272,7 +280,7 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     expect(guards.pageErrors).toEqual([]);
   });
 
-  test("playback follow pulls back zoom, pauses on wheel interaction, and resumes on follow click", async ({
+  test("playback follow sets street-level zoom, preserves user zoom, pauses on dragstart, and resumes on follow click", async ({
     page,
   }) => {
     const guards = await setupPageGuards(page);
@@ -284,13 +292,14 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     await expect(timeline.locator('[data-timeline-status="ready"]')).toBeVisible();
 
     const followBtn = timeline.locator('button[data-action="timeline-follow"]');
+    const playBtn = timeline.locator('button[data-action="timeline-play"]');
     await expect(followBtn).toHaveClass(/\bon\b/);
 
     const readMap = () =>
       page.evaluate(() => {
         const win = window as unknown as {
           __HARNESS__: {
-            card: { _rn: { getMap: () => { getZoom: () => number; getCenter: () => { getLng: () => number; getLat: () => number }; setCenter: (c: [number, number]) => void } } };
+            card: { _rn: { getMap: () => { getZoom: () => number; getCenter: () => { getLng: () => number; getLat: () => number } } } };
           };
         };
         const map = win.__HARNESS__.card._rn.getMap();
@@ -300,33 +309,55 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
 
     expect((await readMap()).zoom).toBe(15);
 
-    await timeline.locator('button[data-action="timeline-play"]').click();
+    await playBtn.click();
     await page.waitForTimeout(80);
-    expect((await readMap()).zoom).toBeLessThanOrEqual(13.2);
+    const startZoom = (await readMap()).zoom;
+    expect(startZoom).toBeGreaterThanOrEqual(13.8);
+    expect(startZoom).toBeLessThanOrEqual(15.0);
 
-    // Wheel interaction pauses auto-follow immediately and preserves manual center.
-    await page.locator("ha-amap-card .amap-light-host").dispatchEvent("wheel", { deltaY: 120, bubbles: true });
-    await expect(followBtn).not.toHaveClass(/\bon\b/);
-
+    // Wheel zoom keeps auto-follow active and marks user zoom preference.
+    await page.locator("ha-amap-card .amap-light-host").dispatchEvent("wheel", { deltaY: -120, bubbles: true });
+    await expect(followBtn).toHaveClass(/\bon\b/);
     await page.evaluate(() => {
       const win = window as unknown as {
         __HARNESS__: {
-          card: { _rn: { getMap: () => { setCenter: (c: [number, number]) => void } } };
+          card: { _rn: { getMap: () => { setZoom: (z: number) => void } } };
         };
       };
-      win.__HARNESS__.card._rn.getMap().setCenter([116.52, 39.84]);
+      win.__HARNESS__.card._rn.getMap().setZoom(16.6);
     });
+
+    // Pause and play again preserves user zoom 16.6.
+    await playBtn.click();
+    await playBtn.click();
+    await page.waitForTimeout(80);
+    expect((await readMap()).zoom).toBeCloseTo(16.6, 2);
+
+    // Drag pauses auto-follow immediately and preserves manual center.
+    await page.evaluate(() => {
+      const win = window as unknown as {
+        __HARNESS__: {
+          card: { _rn: { getMap: () => { emit: (name: string) => void; setCenter: (c: [number, number]) => void } } };
+        };
+      };
+      const map = win.__HARNESS__.card._rn.getMap();
+      map.emit("dragstart");
+      map.setCenter([116.52, 39.84]);
+    });
+    await expect(followBtn).not.toHaveClass(/\bon\b/);
+
     const manualCenter = await readMap();
     await page.waitForTimeout(450);
     const afterWait = await readMap();
     expect(afterWait.lng).toBeCloseTo(manualCenter.lng, 5);
     expect(afterWait.lat).toBeCloseTo(manualCenter.lat, 5);
 
-    // Click the follow button to restore auto-follow and center on the playback point.
+    // Click the follow button to restore auto-follow at the preserved zoom 16.6.
     await followBtn.click();
     await expect(followBtn).toHaveClass(/\bon\b/);
     const resumed = await readMap();
     expect(Math.abs(resumed.lng - manualCenter.lng) + Math.abs(resumed.lat - manualCenter.lat)).toBeGreaterThan(0.01);
+    expect(resumed.zoom).toBeCloseTo(16.6, 2);
 
     expect(guards.blockedAmapUrls).toEqual([]);
     expect(guards.pageErrors).toEqual([]);

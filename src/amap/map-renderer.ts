@@ -34,7 +34,7 @@ import {
 import { attachWebGLContextLossHandlers, destroyAmapInstance } from "./lifecycle";
 import { loadAllowedPlugins, type PluginAllowlistContext } from "./plugin-allowlist";
 import { ensureAMapLoaded } from "./sdk-loader";
-import { AmapTrackLayer, type PlaybackMarkerOptions } from "./track-layer";
+import { AmapTrackLayer, type PlaybackMarkerOptions, type TrackAnchorInput } from "./track-layer";
 
 const DEFAULT_CENTER: [number, number] = [116.397428, 39.90923];
 
@@ -45,7 +45,10 @@ export interface AmapRendererCallbacks {
   onMapError?: (error: Error) => void;
   onContextLost?: () => void;
   onZoomChange?: (zoom: number) => void;
+  onUserPan?: () => void;
+  onUserZoom?: () => void;
   onUserMapInteraction?: () => void;
+  onTrackAnchorClick?: (point: HistoryTrackPoint) => void;
   onZoneDraftGeometryChange?: (geometry: { gcjLng: number; gcjLat: number; radius: number }) => void;
 }
 
@@ -320,9 +323,9 @@ export function computePlaybackCruiseZoom(
     if (lat > maxLat) maxLat = lat;
   }
   const diag = haversineDistanceMeters(minLng, minLat, maxLng, maxLat);
-  const target = diag >= 12_000 ? 11.2 : diag >= 5_000 ? 11.8 : diag >= 2_000 ? 12.4 : 13.2;
+  const target = diag >= 12_000 ? 13.8 : diag >= 5_000 ? 14.3 : diag >= 2_000 ? 14.7 : 15.0;
   const zoom = Number.isFinite(currentZoom) ? currentZoom : target;
-  return zoom > target ? target : Math.max(zoom, target - 1.2);
+  return zoom > target ? target : Math.max(zoom, target - 0.8);
 }
 
 /**
@@ -390,8 +393,8 @@ export class AmapMapRenderer {
     return this._mp !== null;
   }
 
-  setTrack(segments: TrackSegment[], anchors?: HistoryTrackPoint[], isDark?: boolean): void {
-    this._tl.setTrack(this._am, this._mp, segments, anchors, isDark);
+  setTrack(segments: TrackSegment[], anchors?: TrackAnchorInput[], isDark?: boolean): void {
+    this._tl.setTrack(this._am, this._mp, segments, anchors, isDark, this._ck.onTrackAnchorClick);
   }
 
   updateTrackStyles(segments: TrackSegment[]): void {
@@ -503,19 +506,32 @@ export class AmapMapRenderer {
         this._ck.onCircuitStateChange?.(this._cb.getSnapshot());
       };
 
-      const handleUserInteraction = () => {
+      const handlePan = () => {
+        this._ck.onUserPan?.();
+        this._ck.onUserMapInteraction?.();
+      };
+      const handleWheel = () => {
+        this._ck.onUserZoom?.();
+        this._ck.onUserMapInteraction?.();
+      };
+      const handlePointerDown = () => {
+        this._ck.onUserMapInteraction?.();
+      };
+      const handleTouchStart = (ev: Event) => {
+        if ((ev as TouchEvent).touches?.length >= 2) {
+          this._ck.onUserZoom?.();
+        }
         this._ck.onUserMapInteraction?.();
       };
 
       map.on("complete", handleComplete);
       map.on("zoomend", handleZoomEnd);
       map.on("error", handleError);
-      map.on("dragstart", handleUserInteraction);
+      map.on("dragstart", handlePan);
 
-      const hostEvents = ["wheel", "pointerdown", "touchstart"] as const;
-      for (const name of hostEvents) {
-        options.lightHost.addEventListener(name, handleUserInteraction, { passive: true });
-      }
+      options.lightHost.addEventListener("wheel", handleWheel, { passive: true });
+      options.lightHost.addEventListener("pointerdown", handlePointerDown, { passive: true });
+      options.lightHost.addEventListener("touchstart", handleTouchStart, { passive: true });
 
       const unbindContextLoss = attachWebGLContextLossHandlers({
         lightHost: options.lightHost,
@@ -529,10 +545,10 @@ export class AmapMapRenderer {
           map.off("complete", handleComplete);
           map.off("zoomend", handleZoomEnd);
           map.off("error", handleError);
-          map.off("dragstart", handleUserInteraction);
-          for (const name of hostEvents) {
-            options.lightHost.removeEventListener(name, handleUserInteraction);
-          }
+          map.off("dragstart", handlePan);
+          options.lightHost.removeEventListener("wheel", handleWheel);
+          options.lightHost.removeEventListener("pointerdown", handlePointerDown);
+          options.lightHost.removeEventListener("touchstart", handleTouchStart);
         },
         unbindContextLoss
       ];
@@ -1240,12 +1256,16 @@ export class AmapMapRenderer {
   startPlaybackFollow(
     points: Array<[number, number]>,
     initialSample: [number, number],
-    params: FocusEntityParams
+    params: FocusEntityParams,
+    preserveZoom = false
   ): number {
     if (!this._mp) {
-      return computePlaybackCruiseZoom(points, params.zoom ?? 12);
+      return preserveZoom ? (params.zoom ?? 12) : computePlaybackCruiseZoom(points, params.zoom ?? 12);
     }
-    const cruiseZoom = computePlaybackCruiseZoom(points, this._mp.getZoom());
+    const currentZoom = this._mp.getZoom();
+    const cruiseZoom = preserveZoom && Number.isFinite(currentZoom)
+      ? currentZoom
+      : computePlaybackCruiseZoom(points, currentZoom);
     const compensated = computeCompensatedCenter(
       this._mp,
       initialSample,
@@ -1269,9 +1289,10 @@ export class AmapMapRenderer {
     }
     const map = this._mp;
     const zoom = map.getZoom();
+    const activeZoom = Number.isFinite(zoom) ? zoom : cruiseZoom;
     // Project relative to the current center so world and container pixels match.
-    const ptPx = map.lngLatToPixel(point, zoom);
-    const cPx = map.lngLatToPixel(map.getCenter(), zoom);
+    const ptPx = map.lngLatToPixel(point, activeZoom);
+    const cPx = map.lngLatToPixel(map.getCenter(), activeZoom);
     const pxX = (p: AMapPixel) => (typeof p.getX === "function" ? p.getX() : p.x);
     const pxY = (p: AMapPixel) => (typeof p.getY === "function" ? p.getY() : p.y);
     const sz = map.getSize();
@@ -1285,23 +1306,24 @@ export class AmapMapRenderer {
     const r = Math.max(0, offsets.right ?? 0);
     const t = Math.max(0, offsets.top ?? 0);
     const b = Math.max(0, offsets.bottom ?? 0);
-    const mx = Math.max(1, w - l - r) * 0.24;
-    const my = Math.max(1, h - t - b) * 0.24;
+    const close = activeZoom >= 15.2;
+    const margin = close ? 0.32 : 0.24;
+    const mx = Math.max(1, w - l - r) * margin;
+    const my = Math.max(1, h - t - b) * margin;
     if (sx >= l + mx && sx <= w - r - mx && sy >= t + my && sy <= h - b - my) {
       return false;
     }
 
     const now = Date.now();
-    if (now - this._lp < 360) {
+    if (now - this._lp < (close ? 260 : 360)) {
       return false;
     }
     const la = lookAhead ?? point;
-    const target: [number, number] = [
-      point[0] * 0.65 + la[0] * 0.35,
-      point[1] * 0.65 + la[1] * 0.35
-    ];
-    const compensated = computeCompensatedCenter(map, target, cruiseZoom, offsets, this._am?.Pixel);
-    map.setZoomAndCenter(cruiseZoom, compensated, false, 380);
+    const wPt = close ? 0.8 : 0.65;
+    const wLa = 1 - wPt;
+    const target: [number, number] = [point[0] * wPt + la[0] * wLa, point[1] * wPt + la[1] * wLa];
+    const compensated = computeCompensatedCenter(map, target, activeZoom, offsets, this._am?.Pixel);
+    map.setZoomAndCenter(activeZoom, compensated, false, close ? 300 : 380);
     this._lp = now;
     return true;
   }

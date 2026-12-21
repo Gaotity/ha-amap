@@ -2,8 +2,16 @@ import type { HistoryTrackPoint, PlaybackSample, TrackSegment } from "../data/hi
 import { ptDist } from "../geo/spline";
 import type { AMapMap, AMapMarker, AMapNamespace, AMapPolyline } from "../types/amap";
 
-const MAX_ANCHOR_DOTS = 28;
-const ANCHOR_MIN_SPACING_M = 220;
+const MAX_ANCHOR_DOTS = 64;
+const PRIMARY_ANCHOR_SPACING_M = 40;
+const SECONDARY_ANCHOR_SPACING_M = 75;
+
+export interface TrackAnchorDot {
+  point: HistoryTrackPoint;
+  primary: boolean;
+}
+
+export type TrackAnchorInput = HistoryTrackPoint | TrackAnchorDot;
 
 export interface PlaybackMarkerOptions {
   label?: string;
@@ -21,41 +29,86 @@ function buildDot(options?: PlaybackMarkerOptions): HTMLElement {
   return el;
 }
 
-function buildAnchorDot(isDark: boolean): HTMLElement {
+function formatAnchorTooltip(pt: HistoryTrackPoint): string {
+  const d = new Date(pt.timestampMs);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hms = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const parts = [`实测上报 ${sameDay ? hms : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hms}`}`];
+  if (typeof pt.gpsAccuracy === "number" && Number.isFinite(pt.gpsAccuracy)) {
+    parts.push(`精度 ±${Math.round(pt.gpsAccuracy)}m`);
+  }
+  if (typeof pt.speedMps === "number" && Number.isFinite(pt.speedMps) && pt.speedMps >= 0.5) {
+    parts.push(`${Math.round(pt.speedMps * 3.6)} km/h`);
+  }
+  return parts.join(" · ");
+}
+
+function buildAnchorDot(pt: HistoryTrackPoint, primary: boolean, isDark: boolean): HTMLElement {
   const el = document.createElement("div");
   el.className = "ha-amap-track-anchor";
   el.setAttribute("data-track-anchor", "true");
-  const style = isDark
-    ? "background:#0f172a;border:2px solid #7dd3fc;box-shadow:0 1px 4px rgba(0,0,0,.6)"
-    : "background:#ffffff;border:2px solid #0284c7";
-  el.style.cssText = `width:7px;height:7px;border-radius:50%;${style};box-sizing:border-box;pointer-events:none`;
+  el.setAttribute("data-anchor-primary", String(primary));
+  el.title = formatAnchorTooltip(pt);
+  el.style.cssText = primary
+    ? `width:10px;height:10px;border-radius:50%;background:#fff;border:2.5px solid ${isDark ? "#0ea5e9" : "#0284c7"};box-shadow:${isDark ? "0 0 0 1.5px rgba(15,23,42,.88),0 1px 4px rgba(0,0,0,.55)" : "0 0 0 1.5px rgba(255,255,255,.92),0 1px 4px rgba(15,23,42,.28)"};box-sizing:border-box;cursor:pointer`
+    : `width:8px;height:8px;border-radius:50%;background:#fff;border:2px solid ${isDark ? "#38bdf8" : "#0284c7"};opacity:0.78;box-shadow:0 0 0 1px rgba(15,23,42,.72);box-sizing:border-box;cursor:pointer`;
   return el;
 }
 
-function selectAnchorDots(anchors: HistoryTrackPoint[]): HistoryTrackPoint[] {
-  if (anchors.length <= 1) {
-    return anchors.slice();
+function dedupeRun(run: TrackAnchorDot[], minSpacingM: number): TrackAnchorDot[] {
+  if (run.length <= 2) {
+    return run.slice();
   }
-  const first = anchors[0]!;
-  const last = anchors[anchors.length - 1]!;
-  const deduped: HistoryTrackPoint[] = [first];
-  for (let i = 1; i < anchors.length - 1; i += 1) {
-    const pt = anchors[i]!;
-    if (ptDist(pt, deduped[deduped.length - 1]!) >= ANCHOR_MIN_SPACING_M && ptDist(pt, last) >= ANCHOR_MIN_SPACING_M) {
-      deduped.push(pt);
+  const first = run[0]!;
+  const last = run[run.length - 1]!;
+  const out: TrackAnchorDot[] = [first];
+  for (let i = 1; i < run.length - 1; i += 1) {
+    const item = run[i]!;
+    if (
+      ptDist(item.point, out[out.length - 1]!.point) >= minSpacingM
+      && ptDist(item.point, last.point) >= minSpacingM
+    ) {
+      out.push(item);
     }
   }
-  deduped.push(last);
+  out.push(last);
+  return out;
+}
+
+function evenSubsample(items: TrackAnchorDot[], cap: number): TrackAnchorDot[] {
+  if (cap <= 0) return [];
+  if (items.length <= cap) return items;
+  if (cap === 1) return [items[0]!];
+  return Array.from({ length: cap }, (_, k) => items[Math.round((k * (items.length - 1)) / (cap - 1))]!);
+}
+
+function selectAnchorDots(anchors: TrackAnchorInput[]): TrackAnchorDot[] {
+  if (anchors.length === 0) {
+    return [];
+  }
+  const normalized: TrackAnchorDot[] = anchors.map((a) => ("point" in a ? a : { point: a, primary: true }));
+  const deduped: TrackAnchorDot[] = [];
+  let i = 0;
+  while (i < normalized.length) {
+    const primary = normalized[i]!.primary;
+    let j = i + 1;
+    while (j < normalized.length && normalized[j]!.primary === primary) {
+      j += 1;
+    }
+    deduped.push(...dedupeRun(normalized.slice(i, j), primary ? PRIMARY_ANCHOR_SPACING_M : SECONDARY_ANCHOR_SPACING_M));
+    i = j;
+  }
   if (deduped.length <= MAX_ANCHOR_DOTS) {
     return deduped;
   }
-  const capped: HistoryTrackPoint[] = [deduped[0]!];
-  const innerCount = MAX_ANCHOR_DOTS - 2;
-  for (let k = 1; k <= innerCount; k += 1) {
-    capped.push(deduped[Math.round((k * (deduped.length - 1)) / (MAX_ANCHOR_DOTS - 1))]!);
-  }
-  capped.push(deduped[deduped.length - 1]!);
-  return capped;
+  const keepPrimary = new Set(evenSubsample(deduped.filter((d) => d.primary), MAX_ANCHOR_DOTS));
+  const keepSecondary = new Set(evenSubsample(deduped.filter((d) => !d.primary), Math.max(0, MAX_ANCHOR_DOTS - keepPrimary.size)));
+  return deduped.filter((d) => keepPrimary.has(d) || keepSecondary.has(d));
 }
 
 function segOpts(s: TrackSegment) {
@@ -96,8 +149,9 @@ export class AmapTrackLayer {
     amap: AMapNamespace | null,
     map: AMapMap | null,
     segments: TrackSegment[],
-    anchors?: HistoryTrackPoint[],
+    anchors?: TrackAnchorInput[],
     isDark = true,
+    onAnchorClick?: (point: HistoryTrackPoint) => void,
   ): void {
     if (this._mp && this._mp !== map) this.clear(this._mp);
     rmOverlay(map ?? this._mp, this._pl);
@@ -115,17 +169,38 @@ export class AmapTrackLayer {
     }
     if (this._pl.length) map.add(this._pl);
     if (typeof amap.Marker === "function" && anchors && anchors.length > 0) {
-      for (const anchor of selectAnchorDots(anchors)) {
-        this._ac.push(
-          new amap.Marker({
-            position: [anchor.gcjLng, anchor.gcjLat],
-            content: buildAnchorDot(isDark),
-            anchor: "center",
-            zIndex: 78,
-            extData: "track:anchor",
-            clickable: false,
-          }),
-        );
+      for (const { point, primary } of selectAnchorDots(anchors)) {
+        const content = buildAnchorDot(point, primary, isDark);
+        let fireAt = -Infinity;
+        const fire = onAnchorClick
+          ? () => {
+              const now = Date.now();
+              if (now - fireAt < 50) {
+                return;
+              }
+              fireAt = now;
+              onAnchorClick(point);
+            }
+          : null;
+        if (fire) {
+          content.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            fire();
+          });
+        }
+        const marker = new amap.Marker({
+          position: [point.gcjLng, point.gcjLat],
+          content,
+          anchor: "center",
+          zIndex: primary ? 92 : 86,
+          extData: "track:anchor",
+          clickable: Boolean(fire),
+          title: content.title,
+        });
+        if (fire) {
+          marker.on?.("click", fire);
+        }
+        this._ac.push(marker);
       }
       if (this._ac.length) map.add(this._ac);
     }

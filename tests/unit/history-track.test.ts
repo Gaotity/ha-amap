@@ -20,6 +20,7 @@ import {
   interpolateTrackAtTime,
   normalizeHistoryEntries,
   progressForTimestamp,
+  splitTrackIntoLegs,
   type HistoryTrackPoint,
   type HistoryTripLeg,
 } from "../../src/data/history";
@@ -479,6 +480,35 @@ describe("history data and trajectory helpers", () => {
     expect(midSegLng).toBeGreaterThan(homeLng + 0.035);
     expect(midSegLng).toBeLessThan(officeLng - 0.035);
   });
+
+  it("splits a single-point non-zone turnaround stop into separate legs", () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const fromM = (ts: number, x: number, y: number): HistoryTrackPoint => ({
+      timestampMs: ts,
+      rawLng: 116.3 + x / mLng,
+      rawLat: 39.9 + y / mLat,
+      gcjLng: 116.3 + x / mLng,
+      gcjLat: 39.9 + y / mLat,
+      wgsLng: 116.3 + x / mLng,
+      wgsLat: 39.9 + y / mLat,
+      state: "not_home",
+      zoneId: null,
+      zoneLabel: null,
+    });
+    const pts = [
+      fromM(t0, 0, 0),
+      fromM(t0 + 60_000, 1000, 0),
+      // 5 min wait at turnaround before the track returns west (>120 deg reversal, >=400 m arms).
+      fromM(t0 + 360_000, 200, 50),
+      fromM(t0 + 420_000, -400, 50),
+    ];
+    const legs = splitTrackIntoLegs(pts);
+    expect(legs).toHaveLength(2);
+    expect(legs[0]!.distanceMeters).toBeGreaterThan(990);
+    expect(legs[1]!.distanceMeters).toBeGreaterThan(800);
+  });
 });
 
 describe("AmapTrackLayer", () => {
@@ -666,6 +696,68 @@ describe("AmapTrackLayer", () => {
     gapLayer.updateSegmentStyles(gapSegs);
     expect(updated.some((o) => o.strokeStyle === "dashed")).toBe(true);
   });
+
+  it("renders primary and secondary anchor dots with tooltips and click callbacks", () => {
+    const markerInstances: Array<{
+      opts: Record<string, unknown>;
+      handlers: Map<string, () => void>;
+    }> = [];
+    class MockPolyline {}
+    class MockMarker {
+      opts: Record<string, unknown>;
+      handlers = new Map<string, () => void>();
+      constructor(opts: Record<string, unknown>) {
+        this.opts = opts;
+        markerInstances.push(this);
+      }
+      on(name: string, fn: () => void) {
+        this.handlers.set(name, fn);
+      }
+    }
+    const mockMap = { add: vi.fn(), remove: vi.fn() } as unknown as AMapMap;
+    const mockAmap = { Polyline: MockPolyline, Marker: MockMarker } as unknown as AMapNamespace;
+    const pts = makePoints(3, Date.now() - 180_000, 60_000).map((p, i) => ({
+      ...p,
+      gpsAccuracy: i === 2 ? 12 : 25,
+      speedMps: i === 2 ? 10 : 0.1,
+    }));
+    const onAnchorClick = vi.fn();
+    const layer = new AmapTrackLayer();
+    layer.setTrack(
+      mockAmap,
+      mockMap,
+      buildGradientSegments(pts),
+      [
+        { point: pts[0]!, primary: false },
+        { point: pts[1]!, primary: true },
+        { point: pts[2]!, primary: true },
+      ],
+      true,
+      onAnchorClick,
+    );
+
+    expect(markerInstances).toHaveLength(3);
+    const secondaryEl = markerInstances[0]!.opts.content as HTMLElement;
+    const primaryEl = markerInstances[2]!.opts.content as HTMLElement;
+    expect(secondaryEl.getAttribute("data-anchor-primary")).toBe("false");
+    expect(markerInstances[0]!.opts.zIndex).toBe(86);
+    expect(primaryEl.getAttribute("data-anchor-primary")).toBe("true");
+    expect(markerInstances[2]!.opts.zIndex).toBe(92);
+    expect(markerInstances[2]!.opts.clickable).toBe(true);
+    expect(primaryEl.title).toContain("实测上报");
+    expect(primaryEl.title).toContain("精度 ±12m");
+    expect(primaryEl.title).toContain("36 km/h");
+
+    primaryEl.dispatchEvent(new Event("click", { bubbles: true }));
+    // Duplicate marker callback within 50 ms calls onAnchorClick once.
+    markerInstances[2]!.handlers.get("click")?.();
+    expect(onAnchorClick).toHaveBeenCalledTimes(1);
+    expect(onAnchorClick).toHaveBeenCalledWith(pts[2]);
+
+    markerInstances[1]!.handlers.get("click")?.();
+    expect(onAnchorClick).toHaveBeenCalledTimes(2);
+    expect(onAnchorClick).toHaveBeenLastCalledWith(pts[1]);
+  });
 });
 
 describe("<amap-timeline>", () => {
@@ -763,12 +855,26 @@ describe("<amap-timeline>", () => {
     await el.updateComplete;
     expect(el.getAttribute("data-theme")).toBe("light");
 
-    // Speed cycles 1× -> 2× -> 4× -> 1×
+    // Speed cycles 1× -> 2× -> 4× -> 0.25× -> 0.5× -> 1×
     const speedBtn = el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement;
     expect(speedBtn.textContent?.trim()).toBe("1×");
     speedBtn.click();
     await el.updateComplete;
     expect(speedBtn.textContent?.trim()).toBe("2×");
+    speedBtn.click();
+    await el.updateComplete;
+    expect(speedBtn.textContent?.trim()).toBe("4×");
+    speedBtn.click();
+    await el.updateComplete;
+    expect(speedBtn.textContent?.trim()).toBe("0.25×");
+    speedBtn.click();
+    await el.updateComplete;
+    expect(speedBtn.textContent?.trim()).toBe("0.5×");
+    speedBtn.click();
+    await el.updateComplete;
+    expect(speedBtn.textContent?.trim()).toBe("1×");
+    speedBtn.click();
+    await el.updateComplete;
     speedBtn.click();
     await el.updateComplete;
     expect(speedBtn.textContent?.trim()).toBe("4×");
@@ -840,6 +946,78 @@ describe("<amap-timeline>", () => {
     expect(cancelSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
+  it("advances at half rate on 0.5× and seeks on seekRequest updates", async () => {
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+      rafCallbacks.delete(id);
+    });
+    const stepRaf = (ts: number) => {
+      const entries = Array.from(rafCallbacks.entries());
+      rafCallbacks.clear();
+      for (const [, cb] of entries) {
+        cb(ts);
+      }
+    };
+
+    const el = document.createElement("amap-timeline") as AmapTimeline;
+    const points = makePoints(11, 1_700_000_000_000, 60_000);
+    el.entityId = "person.alice";
+    el.hoursToShow = 24;
+    el.points = points;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const slider = el.shadowRoot!.querySelector('[data-control="timeline-slider"]') as HTMLInputElement;
+    const speedBtn = el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement;
+    const playBtn = el.shadowRoot!.querySelector('[data-action="timeline-play"]') as HTMLButtonElement;
+
+    // Advance 100 ms at 1×.
+    playBtn.click();
+    await el.updateComplete;
+    stepRaf(1000);
+    stepRaf(1100);
+    await el.updateComplete;
+    const delta1x = Number(slider.value);
+    expect(delta1x).toBeGreaterThan(0);
+
+    // Cycle to 0.5× (1 -> 2 -> 4 -> 0.25 -> 0.5) and reset to 0.
+    playBtn.click();
+    await el.updateComplete;
+    (el.shadowRoot!.querySelector('[data-action="timeline-reset"]') as HTMLButtonElement).click();
+    for (let i = 0; i < 4; i += 1) {
+      speedBtn.click();
+    }
+    await el.updateComplete;
+    expect(speedBtn.textContent?.trim()).toBe("0.5×");
+
+    playBtn.click();
+    await el.updateComplete;
+    stepRaf(2000);
+    stepRaf(2100);
+    await el.updateComplete;
+    const deltaHalf = Number(slider.value);
+    expect(deltaHalf).toBeGreaterThan(0);
+    expect(deltaHalf).toBeLessThan(delta1x);
+    expect(Math.abs(deltaHalf * 2 - delta1x)).toBeLessThanOrEqual(2);
+
+    // seekRequest moves slider to the matching anchor timestamp and emits timeline-sample.
+    const samples: TimelineSampleDetail[] = [];
+    el.addEventListener("timeline-sample", (e) => {
+      samples.push((e as CustomEvent<TimelineSampleDetail>).detail);
+    });
+    el.seekRequest = { seq: 1, timestampMs: points[5]!.timestampMs };
+    await el.updateComplete;
+    expect(Number(slider.value)).toBeGreaterThan(400);
+    expect(Number(slider.value)).toBeLessThan(600);
+    expect(samples.at(-1)?.sample?.timestampMs).toBe(points[5]!.timestampMs);
+  });
+
   it("renders zone mode as occupancy log without playback controls or 168px cap and explains stationary tracks", async () => {
     const el = document.createElement("amap-timeline") as AmapTimeline;
     el.entityId = "zone.home";
@@ -879,5 +1057,55 @@ describe("<amap-timeline>", () => {
     expect(el.shadowRoot!.querySelector('[data-timeline-status="stationary"]')?.textContent).toContain(
       "位置未移动",
     );
+  });
+
+  it("renders stacked left-aligned confidence rows without a right-pushed .cfr element", async () => {
+    const el = document.createElement("amap-timeline") as AmapTimeline;
+    el.entityId = "person.alice";
+    el.hoursToShow = 24;
+    el.points = makePoints(4);
+    el.roadSnapAvailable = true;
+    el.roadSnapActive = true;
+    el.reportedPointCount = 12;
+    el.trackConfidence = {
+      overallPct: 78,
+      verifiedPct: 60,
+      simulatedPct: 40,
+      historyAssisted: true,
+    };
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const cf = el.shadowRoot!.querySelector('[data-timeline-confidence="simulated"]') as HTMLElement | null;
+    expect(cf).not.toBeNull();
+    expect(getComputedStyle(cf!).flexDirection).toBe("column");
+    expect(cf!.querySelector(".cfr")).toBeNull();
+
+    const cfh = cf!.querySelector(".cfh");
+    expect(cfh?.textContent).toContain("高德导航拟合");
+    expect(cfh?.textContent).toContain("历史走廊校准");
+    expect(cfh?.textContent).toContain("置信度 78%");
+
+    const cfl = cf!.querySelector(".cfl");
+    expect(cfl?.textContent).toContain("实测 60%");
+    expect(cfl?.textContent).toContain("导航模拟 40%");
+    expect(cfl?.textContent).toContain("上报点 12");
+
+    const cfn = cf!.querySelector(".cfn");
+    expect(cfn?.textContent).toContain("模拟段非真实轨迹");
+
+    el.trackConfidence = {
+      overallPct: 0,
+      verifiedPct: 0,
+      simulatedPct: 0,
+      historyAssisted: false,
+      fallbackReason: "今日浏览器贴路次数已达上限",
+    };
+    await el.updateComplete;
+    const fb = el.shadowRoot!.querySelector('[data-timeline-confidence="fallback"]') as HTMLElement | null;
+    expect(fb).not.toBeNull();
+    expect(fb!.querySelector(".cfr")).toBeNull();
+    expect(fb!.querySelector(".cfh .cftt")?.textContent).toContain("今日浏览器贴路次数已达上限");
+    expect(fb!.querySelector(".cfh .cfn")?.textContent).toContain("当前回退为平滑曲线");
   });
 });
