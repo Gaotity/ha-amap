@@ -80,7 +80,7 @@ test.describe("Shadow DOM guard and integration panel", () => {
     });
 
     await expect(page.locator("ha-amap-panel")).toBeVisible();
-    await expect(page.locator("ha-amap-panel .header-title")).toHaveText("高德地图");
+    await expect(page.locator("ha-amap-panel .header-title")).toHaveText("地图 · 高德");
     await expect(page.locator('ha-amap-panel button[data-action="toggle-menu"]')).toBeVisible();
     await expect(page.locator("ha-amap-panel ha-amap-card")).toBeVisible();
     await expect(page.locator("ha-amap-panel ha-amap-card .amap-container")).toBeVisible();

@@ -263,8 +263,23 @@ export class AmapTrackLayer {
   private _sc: HTMLCanvasElement | null = null;
   private _rb: TrackRibbonState | null = null;
   private _as: PlaybackSample | null = null;
+  private _dk = true;
   private _dr = false;
   private _rq = false;
+
+  private _syncDotVis(): void {
+    if (!this._el) return;
+    const s = this._el.style;
+    if (this._cl) {
+      s.background = "transparent";
+      s.borderColor = "transparent";
+      s.boxShadow = "none";
+    } else {
+      s.background = "#03a9f4";
+      s.borderColor = this._dk ? "#f8fafc" : "#fff";
+      s.boxShadow = "0 0 0 4px rgba(3,169,244,.28),0 2px 8px rgba(0,0,0,.38)";
+    }
+  }
 
   private _rmCl(map: AMapMap | null): void {
     const { _cl: cl, _cv: cv } = this;
@@ -338,6 +353,20 @@ export class AmapTrackLayer {
       const p = map.lngLatToPixel([lng, lat], z);
       return [w * 0.5 + pxX(p) - cX, h * 0.5 + pxY(p) - cY];
     };
+    const projExact = (lng: number, lat: number): [number, number] => {
+      const lng6 = Math.round(lng * 1e6) / 1e6;
+      const lat6 = Math.round(lat * 1e6) / 1e6;
+      const [x0, y0] = proj(lng6, lat6);
+      if (lng === lng6 && lat === lat6) return [x0, y0];
+      const [xLng, yLng] = proj(lng6 + 1e-4, lat6);
+      const [xLat, yLat] = proj(lng6, lat6 + 1e-4);
+      const dl = lng - lng6;
+      const da = lat - lat6;
+      return [
+        x0 + ((xLng - x0) * dl + (xLat - x0) * da) * 1e4,
+        y0 + ((yLng - y0) * dl + (yLat - y0) * da) * 1e4,
+      ];
+    };
 
     // Draw each layer at full opacity on the scratch canvas to prevent joint beads.
     const comp = (a: number, fn: (c: CanvasRenderingContext2D) => void) => {
@@ -389,7 +418,36 @@ export class AmapTrackLayer {
 
     const primary = legs[primaryIdx]!;
     const pts = primary.points;
-    if (pts.length < 2) return;
+    const puck = this._as ? projExact(this._as.gcjLng, this._as.gcjLat) : null;
+    const drawPuck = () => {
+      if (!puck) return;
+      const [sx, sy] = puck;
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = "rgba(3,169,244,.28)";
+      ctx.beginPath();
+      ctx.arc(sx, sy, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = dk ? "#f8fafc" : "#fff";
+      ctx.shadowColor = "rgba(0,0,0,.38)";
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowColor = "transparent";
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.fillStyle = "#03a9f4";
+      ctx.beginPath();
+      ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+    if (pts.length < 2) {
+      drawPuck();
+      return;
+    }
 
     const normT = computeNormT(pts);
     const scPts = pts.map((p) => proj(p.gcjLng, p.gcjLat));
@@ -409,8 +467,11 @@ export class AmapTrackLayer {
       if (activeTs === null || b.timestampMs <= activeTs) travR.push([x0, y0, x1, y1, t0, t1, sim]);
       else if (a.timestampMs >= activeTs) upR.push([x0, y0, x1, y1, t0, t1, sim]);
       else {
-        const f = (activeTs - a.timestampMs) / Math.max(1, b.timestampMs - a.timestampMs);
-        const xm = x0 + (x1 - x0) * f, ym = y0 + (y1 - y0) * f, tm = t0 + (t1 - t0) * f;
+        const dx = x1 - x0, dy = y1 - y0, lenSq = dx * dx + dy * dy;
+        const f = puck && lenSq > 1e-6
+          ? Math.max(0, Math.min(1, ((puck[0] - x0) * dx + (puck[1] - y0) * dy) / lenSq))
+          : (activeTs - a.timestampMs) / Math.max(1, b.timestampMs - a.timestampMs);
+        const xm = x0 + dx * f, ym = y0 + dy * f, tm = t0 + (t1 - t0) * f;
         travR.push([x0, y0, xm, ym, t0, tm, sim]);
         upR.push([xm, ym, x1, y1, tm, t1, sim]);
       }
@@ -431,6 +492,7 @@ export class AmapTrackLayer {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawChevrons(ctx, trav);
     }
+    drawPuck();
   }
 
   setTrack(
@@ -452,6 +514,7 @@ export class AmapTrackLayer {
     this._lg = [];
     this._ac = [];
     this._ap = [];
+    this._dk = isDark;
     const useCanvas = Boolean(
       amap
       && map
@@ -459,7 +522,10 @@ export class AmapTrackLayer {
       && ribbon
       && (ribbon.legs.length > 0 || (ribbon.points?.length ?? 0) >= 2),
     );
-    if (!amap || !map || !segments.length || (!useCanvas && typeof amap.Polyline !== "function")) return;
+    if (!amap || !map || !segments.length || (!useCanvas && typeof amap.Polyline !== "function")) {
+      this._syncDotVis();
+      return;
+    }
     this._mp = map;
     if (useCanvas && ribbon) {
       this._rb = ribbon;
@@ -505,6 +571,7 @@ export class AmapTrackLayer {
       }
       if (this._pl.length) map.add(this._pl);
     }
+    this._syncDotVis();
     if (typeof amap.Marker === "function" && anchors && anchors.length > 0) {
       for (const { point, primary } of selectAnchorDots(anchors)) {
         const content = buildAnchorDot(point, primary, isDark);
@@ -597,7 +664,10 @@ export class AmapTrackLayer {
   setPlaybackSample(amap: AMapNamespace | null, map: AMapMap | null, sample: PlaybackSample | null, options?: PlaybackMarkerOptions): void {
     if (this._mp && map && this._mp !== map) this.clear(this._mp);
     const prevTs = this._as?.timestampMs ?? null;
+    const prevLng = this._as?.gcjLng ?? null;
+    const prevLat = this._as?.gcjLat ?? null;
     this._as = sample;
+    if (options?.isDark !== undefined) this._dk = options.isDark;
     if (!sample) {
       rmOverlay(map ?? this._mp, this._mk);
       this._mk = this._el = null;
@@ -606,15 +676,17 @@ export class AmapTrackLayer {
     }
     if (!amap || !map) return;
     this._mp = map;
-    if (this._cl && prevTs !== sample.timestampMs) this._sched();
+    if (this._cl && (prevTs !== sample.timestampMs || prevLng !== sample.gcjLng || prevLat !== sample.gcjLat)) this._sched();
     if (this._mk) {
       this._mk.setPosition([sample.gcjLng, sample.gcjLat]);
       if (this._el && options?.label) this._el.title = options.label;
+      this._syncDotVis();
       return;
     }
-    const content = buildDot(options);
+    const content = buildDot({ ...options, isDark: this._dk });
     map.add((this._mk = new amap.Marker({ position: [sample.gcjLng, sample.gcjLat], content, anchor: "center", zIndex: 180, extData: "track:playback", clickable: false, title: options?.label })));
     this._el = content;
+    this._syncDotVis();
   }
 
   clear(map: AMapMap | null): void {

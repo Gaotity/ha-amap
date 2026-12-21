@@ -3,7 +3,7 @@ import type { CoordType } from "../types/config";
 const PI = Math.PI;
 const X_PI = (PI * 3000.0) / 180.0;
 const KRASOVSKY_A = 6378245.0;
-const KRASOVSKY_EE = 0.00669342162296594323;
+const KRASOVSKY_EE = 0.006693421622965943;
 const EARTH_RADIUS_METERS = 6371000;
 
 export type LngLatTuple = [lng: number, lat: number];

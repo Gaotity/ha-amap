@@ -1,3 +1,4 @@
+import { clamp } from "es-toolkit";
 import type { AMapLngLat, AMapLngLatLike, AMapMap, AMapPixel } from "../types/amap";
 
 export const FOCUS_MAX_ZOOM = 17;
@@ -43,7 +44,7 @@ export function clampFocusZoom(zoom?: number): number {
   if (zoom === undefined || !Number.isFinite(zoom)) {
     return DEFAULT_FOCUS_ZOOM;
   }
-  return Math.min(FOCUS_MAX_ZOOM, Math.max(3, zoom));
+  return clamp(zoom, 3, FOCUS_MAX_ZOOM);
 }
 
 /**

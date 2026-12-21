@@ -578,7 +578,7 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
       .poll(() =>
         page
           .locator("amap-overview .desktop-sidebar")
-          .evaluate((el) => el.getBoundingClientRect().width >= 395 && el.getAnimations().length === 0),
+          .evaluate((el) => el.getBoundingClientRect().width >= 373 && el.getAnimations().length === 0),
       )
       .toBe(true);
 

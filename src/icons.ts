@@ -10,6 +10,7 @@ import {
   mdiChevronLeft,
   mdiChevronRight,
   mdiChevronUp,
+  mdiClose,
   mdiCogOutline,
   mdiDeleteOutline,
   mdiDirections,
@@ -20,6 +21,7 @@ import {
   mdiHome,
   mdiImageFilterCenterFocus,
   mdiLayersOutline,
+  mdiMagnify,
   mdiMapMarker,
   mdiMenu,
   mdiMinus,
@@ -62,6 +64,8 @@ export const ICON_PATHS = {
   check: mdiCheckCircleOutline,
   delete: mdiDeleteOutline,
   edit: mdiPencilOutline,
+  search: mdiMagnify,
+  close: mdiClose,
 } as const;
 
 export type IconName = keyof typeof ICON_PATHS;

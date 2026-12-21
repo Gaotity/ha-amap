@@ -1,0 +1,36 @@
+name: Feature Request
+description: Propose a focused change or enhancement for ha-amap.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: Describe the gap or friction that you want to solve.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior that you propose.
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Affected scope
+      multiple: true
+      options:
+        - panel
+        - card
+        - backend
+    validations:
+      required: true
+  - type: textarea
+    id: quota_impact
+    attributes:
+      label: AMap API quota impact
+      description: State whether this change adds AMap Web or JS API requests, cache keys, or daily limits.
+    validations:
+      required: true

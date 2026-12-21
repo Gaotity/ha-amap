@@ -1,3 +1,4 @@
+import { clamp, isPlainObject } from "es-toolkit";
 import type {
   AmapEntityConfig,
   CoordType,
@@ -41,10 +42,6 @@ const THEME_MODES: readonly ThemeMode[] = ["auto", "dark", "light"];
 const VIEW_MODES: readonly ViewMode[] = ["2D", "3D"];
 const NAVIGATION_PROVIDERS: readonly NavigationProvider[] = ["amap", "apple", "both"];
 const LABEL_MODES: readonly EntityLabelMode[] = ["avatar", "icon", "name"];
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function readOptionalString(
   obj: Record<string, unknown>,
@@ -207,12 +204,12 @@ export function normalizeConfig(raw: unknown): ResolvedHaAmapCardConfig {
   const geocoderDailyCap =
     geocoderDailyCapRaw === undefined
       ? DEFAULT_DAILY_GEOCODER_CAP
-      : Math.max(0, Math.min(MAX_DAILY_GEOCODER_CAP, Math.floor(geocoderDailyCapRaw)));
+      : clamp(Math.floor(geocoderDailyCapRaw), 0, MAX_DAILY_GEOCODER_CAP);
   const roadSnapDailyCapRaw = readOptionalNumber(raw, "road_snap_daily_cap");
   const roadSnapDailyCap =
     roadSnapDailyCapRaw === undefined
       ? DEFAULT_DAILY_ROAD_SNAP_CAP
-      : Math.max(0, Math.min(MAX_DAILY_ROAD_SNAP_CAP, Math.floor(roadSnapDailyCapRaw)));
+      : clamp(Math.floor(roadSnapDailyCapRaw), 0, MAX_DAILY_ROAD_SNAP_CAP);
 
   const resolved: ResolvedHaAmapCardConfig = {
     type,

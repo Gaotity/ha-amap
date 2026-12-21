@@ -90,7 +90,6 @@ ha-amap-card .amap-light-host .amap-marker-label {
  */
 export class AmapShadowStyleSync {
   private host: HTMLElement | null = null;
-  private mirrorStyle: HTMLStyleElement | null = null;
   private headObserver: MutationObserver | null = null;
   private styleObserver: MutationObserver | null = null;
   private observedSource: HTMLElement | null = null;
@@ -150,20 +149,17 @@ export class AmapShadowStyleSync {
     this.styleObserver = null;
     this.observedSource = null;
     this.host = null;
-    this.mirrorStyle = null;
   }
 
   private ensureMirrorStyle(): HTMLStyleElement {
     const host = this.host!;
     const existing = host.querySelector(`:scope > style[${MIRROR_STYLE_ATTR}]`);
     if (existing instanceof HTMLStyleElement) {
-      this.mirrorStyle = existing;
       return existing;
     }
     const style = document.createElement("style");
     style.setAttribute(MIRROR_STYLE_ATTR, "true");
     host.appendChild(style);
-    this.mirrorStyle = style;
     return style;
   }
 

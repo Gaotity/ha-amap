@@ -12,6 +12,7 @@ import {
   type TrackConfidenceSummary,
   type ZoneActivityItem,
 } from "../data/history";
+import { haversineDistanceMeters } from "../geo/coord-transform";
 import { renderCardIcon } from "../icons";
 
 const HOURS = [6, 12, 24, 48] as const;
@@ -27,6 +28,7 @@ export interface HistoryHoursChangeDetail {
 export interface TimelineSampleDetail {
   sample: PlaybackSample | null;
   lookAhead?: [number, number] | null;
+  frameDtMs?: number;
 }
 
 export interface TimelinePlayStateDetail {
@@ -82,7 +84,7 @@ export class AmapTimeline extends LitElement {
     _so: { state: true },
   };
 
-  static styles = css`:host{display:block;font-family:inherit;--f:var(--primary-text-color,#e1e1e1);--s:var(--secondary-text-color,#9ca3af);--b:var(--divider-color,rgba(255,255,255,.1));--g:var(--secondary-background-color,rgba(255,255,255,.04));--n:rgba(127,127,127,.14);--a:var(--primary-color,#03a9f4);--tr:rgba(0,0,0,.26);--af:#38bdf8;--pm:var(--card-background-color,#232631)}:host([data-theme=light]){--f:var(--primary-text-color,#212121);--s:var(--secondary-text-color,#6b7280);--b:var(--divider-color,rgba(0,0,0,.1));--g:var(--secondary-background-color,#f3f4f6);--tr:rgba(0,0,0,.06);--af:#0284c7;--pm:#fff}.card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:var(--g);color:var(--f)}.h,.c{display:flex;align-items:center;gap:6px}.h{justify-content:space-between}.t{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;white-space:nowrap;flex-shrink:0}.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:3px;border-radius:9px;background:var(--tr)}.hb{height:22px;min-width:34px;padding:0 7px;border:0;border-radius:6px;background:transparent;color:var(--s);font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background-color .14s ease,color .14s ease}.hb.on{background:var(--a);color:#fff;box-shadow:0 1px 3px #0004}.ab{border:0;border-radius:8px;background:var(--n);color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;width:28px;height:28px;flex:0 0 auto;font-size:11px;font-weight:700}.ab.w{width:auto;padding:0 7px 0 8px;gap:3px;white-space:nowrap}.ab.on{background:#03a9f42e;color:var(--a)}.ab:disabled{opacity:.4;cursor:default}.spw{position:relative;display:inline-flex;flex:0 0 auto}.spc{opacity:.72;transition:transform .14s ease}.spc.up{transform:rotate(180deg)}.spm{position:absolute;top:calc(100% + 6px);inset-inline-end:-34px;z-index:30;display:inline-flex;align-items:center;gap:3px;padding:4px;border-radius:10px;border:1px solid var(--b);background:var(--pm);box-shadow:0 8px 22px rgba(0,0,0,.36)}.spo{height:26px;min-width:38px;padding:0 7px;border:0;border-radius:7px;background:transparent;color:var(--s);font:inherit;font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;transition:background-color .12s ease,color .12s ease}.spo:hover{background:var(--n);color:var(--f)}.spo.on{background:var(--a);color:#fff;box-shadow:0 1px 3px #0004}.sl{flex:1 1 auto;min-width:0;margin:0;accent-color:var(--a);touch-action:none;cursor:pointer}.sb{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;min-height:24px}.st{flex:1 1 120px;min-width:0;font-size:11.5px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.st.er{color:#ef4444}.tgs{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto;flex:0 0 auto}.tg{height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--b);background:transparent;color:var(--s);font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,border-color .14s ease,color .14s ease}.tg:hover{background:var(--n)}.tg.on{border-color:#38bdf873;background:#03a9f426;color:var(--af)}.td{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.38;flex:0 0 6px}.tg.on .td{opacity:1;box-shadow:0 0 6px currentColor}.al{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--b);padding-top:6px}.act-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:start;cursor:pointer}.act-row:hover{background:var(--n)}.act-row.on{background:#03a9f429}.ap{display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 auto}.dt{width:8px;height:8px;border-radius:50%;flex:0 0 8px;margin-top:4px}.an{font-weight:600;white-space:normal;word-break:break-word;line-height:1.3}.am{font-size:11px;color:var(--s);white-space:nowrap;flex:0 0 auto;line-height:1.3;padding-top:1px}.cf{display:flex;flex-direction:column;gap:5px;padding:7px 10px;border-radius:9px;border:1px solid var(--b);background:var(--tr);font-size:11px;line-height:1.35;color:var(--s)}.cfh{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 8px}.cfhl{display:inline-flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}.cftt{color:var(--f);font-weight:600}.cfp{color:var(--af);font-weight:600;white-space:nowrap;flex-shrink:0}.cfn{font-size:10.5px;color:var(--s);opacity:.82}.cfl{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}.cft{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.sw{display:inline-block;flex:0 0 auto}.sw.g{width:16px;height:4px;border-radius:999px;background:linear-gradient(90deg,#38bdf8,#2563eb,#818cf8)}:host([data-theme=light]) .sw.g{background:linear-gradient(90deg,#0ea5e9,#0284c7,#4f46e5)}.sw.s{width:14px;height:3.5px;border-radius:999px;background:var(--af);box-shadow:0 0 0 1px rgba(11,17,32,.85)}:host([data-theme=light]) .sw.s{box-shadow:0 0 0 1px rgba(255,255,255,.95)}.sw.r{width:15px;height:3px;border-radius:999px;background:rgba(56,189,248,.64);box-shadow:0 0 0 3px rgba(56,189,248,.22)}:host([data-theme=light]) .sw.r{background:rgba(2,132,199,.64);box-shadow:0 0 0 3px rgba(2,132,199,.18)}.sw.m{width:14px;height:3px;border-radius:999px;background:#475569;opacity:.85}:host([data-theme=light]) .sw.m{background:#94a3b8}.sw.p{width:8px;height:8px;border-radius:50%;background:#fff;border:2px solid var(--af);box-sizing:border-box}.ct{padding:1px 5px;border-radius:999px;border:1px solid #38bdf866;background:#03a9f41f;color:var(--af);font-size:10px;font-weight:600;white-space:nowrap}`;
+  static styles = css`:host{display:flex;flex-direction:column;min-height:0;font-family:inherit;color-scheme:dark;--f:var(--primary-text-color,#e1e1e1);--s:var(--secondary-text-color,#9ca3af);--b:var(--divider-color,rgba(255,255,255,.1));--g:var(--secondary-background-color,rgba(255,255,255,.04));--n:rgba(127,127,127,.14);--a:var(--primary-color,#03a9f4);--tr:rgba(0,0,0,.26);--af:#38bdf8;--pm:var(--card-background-color,#232631)}:host([data-theme=light]){color-scheme:light;--f:var(--primary-text-color,#212121);--s:var(--secondary-text-color,#6b7280);--b:var(--divider-color,rgba(0,0,0,.1));--g:var(--secondary-background-color,#f3f4f6);--tr:rgba(0,0,0,.06);--af:#0284c7;--pm:#fff}.card{flex:1 1 auto;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:var(--g);color:var(--f)}.h,.c{display:flex;align-items:center;gap:6px}.h,.c,.sb,.cf{flex:0 0 auto}.h{justify-content:space-between}.t{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;white-space:nowrap;flex-shrink:0}.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:3px;border-radius:9px;background:var(--tr)}.hb{height:22px;min-width:34px;padding:0 7px;border:0;border-radius:6px;background:transparent;color:var(--s);font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background-color .14s ease,color .14s ease}.hb.on{background:var(--a);color:#fff;box-shadow:0 1px 3px #0004}.ab{border:0;border-radius:8px;background:var(--n);color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;width:28px;height:28px;flex:0 0 auto;font-size:11px;font-weight:700}.ab.w{width:auto;padding:0 7px 0 8px;gap:3px;white-space:nowrap}.ab.on{background:#03a9f42e;color:var(--a)}.ab:disabled{opacity:.4;cursor:default}.spw{position:relative;display:inline-flex;flex:0 0 auto}.spc{opacity:.72;transition:transform .14s ease}.spc.up{transform:rotate(180deg)}.spm{position:absolute;top:calc(100% + 6px);inset-inline-end:-34px;z-index:30;display:inline-flex;align-items:center;gap:3px;padding:4px;border-radius:10px;border:1px solid var(--b);background:var(--pm);box-shadow:0 8px 22px rgba(0,0,0,.36)}.spo{height:26px;min-width:38px;padding:0 7px;border:0;border-radius:7px;background:transparent;color:var(--s);font:inherit;font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;transition:background-color .12s ease,color .12s ease}.spo:hover{background:var(--n);color:var(--f)}.spo.on{background:var(--a);color:#fff;box-shadow:0 1px 3px #0004}.sl{flex:1 1 auto;min-width:0;margin:0;accent-color:var(--a);touch-action:none;cursor:pointer}.sb{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;min-height:24px}.st{flex:1 1 120px;min-width:0;font-size:11.5px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.st.er{color:#ef4444}.tgs{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto;flex:0 0 auto}.tg{height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--b);background:transparent;color:var(--s);font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,border-color .14s ease,color .14s ease}.tg:hover{background:var(--n)}.tg.on{border-color:#38bdf873;background:#03a9f426;color:var(--af)}.td{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.38;flex:0 0 6px}.tg.on .td{opacity:1;box-shadow:0 0 6px currentColor}.al{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior-y:contain;padding-inline-end:2px;display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--b);padding-top:6px;scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.26) transparent}.al::-webkit-scrollbar{width:4px;height:4px}.al::-webkit-scrollbar-track{background:transparent}.al::-webkit-scrollbar-thumb{background:rgba(148,163,184,.24);border-radius:999px}.al:hover::-webkit-scrollbar-thumb{background:rgba(148,163,184,.42)}.act-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:start;cursor:pointer}.act-row:hover{background:var(--n)}.act-row.on{background:#03a9f429}.ap{display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 auto}.dt{width:8px;height:8px;border-radius:50%;flex:0 0 8px;margin-top:4px}.an{font-weight:600;white-space:normal;word-break:break-word;line-height:1.3}.am{font-size:11px;color:var(--s);white-space:nowrap;flex:0 0 auto;line-height:1.3;padding-top:1px}.cf{display:flex;flex-direction:column;gap:5px;padding:7px 10px;border-radius:9px;border:1px solid var(--b);background:var(--tr);font-size:11px;line-height:1.35;color:var(--s)}.cfh{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 8px}.cfhl{display:inline-flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}.cftt{color:var(--f);font-weight:600}.cfp{color:var(--af);font-weight:600;white-space:nowrap;flex-shrink:0}.cfn{font-size:10.5px;color:var(--s);opacity:.82}.cfl{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}.cft{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.sw{display:inline-block;flex:0 0 auto}.sw.g{width:16px;height:4px;border-radius:999px;background:linear-gradient(90deg,#38bdf8,#2563eb,#818cf8)}:host([data-theme=light]) .sw.g{background:linear-gradient(90deg,#0ea5e9,#0284c7,#4f46e5)}.sw.s{width:14px;height:3.5px;border-radius:999px;background:var(--af);box-shadow:0 0 0 1px rgba(11,17,32,.85)}:host([data-theme=light]) .sw.s{box-shadow:0 0 0 1px rgba(255,255,255,.95)}.sw.r{width:15px;height:3px;border-radius:999px;background:rgba(56,189,248,.64);box-shadow:0 0 0 3px rgba(56,189,248,.22)}:host([data-theme=light]) .sw.r{background:rgba(2,132,199,.64);box-shadow:0 0 0 3px rgba(2,132,199,.18)}.sw.m{width:14px;height:3px;border-radius:999px;background:#475569;opacity:.85}:host([data-theme=light]) .sw.m{background:#94a3b8}.sw.p{width:8px;height:8px;border-radius:50%;background:#fff;border:2px solid var(--af);box-sizing:border-box}.ct{padding:1px 5px;border-radius:999px;border:1px solid #38bdf866;background:#03a9f41f;color:var(--af);font-size:10px;font-weight:600;white-space:nowrap}`;
 
   entityId: string | null = null;
   hoursToShow = 24;
@@ -190,7 +192,7 @@ export class AmapTimeline extends LitElement {
     const clamped = Math.max(s, Math.min(e, timestampMs));
     this._pr = this.points.length >= 2 ? progressForTimestamp(this.points, clamped, this._getSch()) : 0;
     const sample = interpolateTrackAtTime(this.points, clamped);
-    return sample ? { sample, lookAhead: this._la(this._pr) } : null;
+    return sample ? { sample, lookAhead: this._la(this._pr, sample) } : null;
   }
 
   /** Stops playback and moves the slider to the specified timestamp. */
@@ -232,15 +234,26 @@ export class AmapTimeline extends LitElement {
     this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
   }
 
-  private _la(progress: number): [number, number] | null {
+  private _la(progress: number, baseSample?: PlaybackSample | null): [number, number] | null {
     const d = this._getSch().totalDistanceMeters;
-    const step = d > 1 ? Math.min(0.05, Math.max(0.008, 450 / d)) : 0.03;
+    const step = d > 1 ? Math.min(0.025, Math.max(0.003, 90 / d)) : 0.015;
     const s = this._at(Math.min(1, progress + step));
-    return s ? [s.gcjLng, s.gcjLat] : null;
+    if (!s) return null;
+    const base = baseSample === undefined ? this._at(progress) : baseSample;
+    if (!base) return [s.gcjLng, s.gcjLat];
+    const dist = haversineDistanceMeters(base.gcjLng, base.gcjLat, s.gcjLng, s.gcjLat);
+    if (dist > 120) {
+      const f = 120 / dist;
+      return [base.gcjLng + (s.gcjLng - base.gcjLng) * f, base.gcjLat + (s.gcjLat - base.gcjLat) * f];
+    }
+    return [s.gcjLng, s.gcjLat];
   }
 
-  private _emitS(sample: PlaybackSample | null, lookAhead: [number, number] | null = null): void {
-    this._em("timeline-sample", { sample, lookAhead } satisfies TimelineSampleDetail);
+  private _emitS(sample: PlaybackSample | null, lookAhead: [number, number] | null = null, frameDtMs?: number): void {
+    const detail: TimelineSampleDetail = frameDtMs === undefined
+      ? { sample, lookAhead }
+      : { sample, lookAhead, frameDtMs };
+    this._em("timeline-sample", detail);
   }
 
   private _onFrame = (t: number): void => {
@@ -258,7 +271,8 @@ export class AmapTimeline extends LitElement {
     this._lt = t;
     const next = Math.min(1, this._pr + (dt * (SPEEDS[this._si] ?? 1)) / basePlaybackMs(this._getSch().totalDistanceMeters));
     this._pr = next;
-    this._emitS(this._at(next), this._la(next));
+    const sample = this._at(next);
+    this._emitS(sample, this._la(next, sample), dt);
     if (next >= 1) {
       this._stop();
       return;
@@ -281,7 +295,7 @@ export class AmapTimeline extends LitElement {
     this._lt = null;
     const sample = this._at(this._pr);
     this._em("timeline-play-state", { playing: true, sample } satisfies TimelinePlayStateDetail);
-    this._emitS(sample, this._la(this._pr));
+    this._emitS(sample, this._la(this._pr, sample));
     if (typeof requestAnimationFrame === "function") {
       this._rf = requestAnimationFrame(this._onFrame);
     }
@@ -304,7 +318,8 @@ export class AmapTimeline extends LitElement {
     const raw = Number(el.value);
     const next = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw / STEPS)) : 0;
     this._pr = next;
-    this._emitS(this._at(next), this._la(next));
+    const sample = this._at(next);
+    this._emitS(sample, this._la(next, sample));
   }
 
   private _act(item: ZoneActivityItem): void {

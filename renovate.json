@@ -1,0 +1,27 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "Asia/Shanghai",
+  "schedule": ["* 6-9 * * 1"],
+  "assignees": ["Gaotity"],
+  "semanticCommits": "enabled",
+  "platformCommit": "enabled",
+  "nix": {
+    "enabled": true
+  },
+  "automerge": false,
+  "packageRules": [
+    {
+      "description": "Group GitHub Actions updates without automerge",
+      "matchManagers": ["github-actions"],
+      "groupName": "github-actions",
+      "automerge": false
+    },
+    {
+      "description": "Group Nix flake input updates without automerge",
+      "matchManagers": ["nix"],
+      "groupName": "nix-flake-inputs",
+      "automerge": false
+    }
+  ]
+}

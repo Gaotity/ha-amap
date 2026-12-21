@@ -1,3 +1,4 @@
+import { StoreController } from "@nanostores/lit";
 import { LitElement, css, html, nothing } from "lit";
 import {
   mapInitCircuitBreaker,
@@ -6,6 +7,7 @@ import {
 } from "./amap/circuit-breaker";
 import { GeocoderService } from "./amap/geocoder-service";
 import { AmapMapRenderer, type FocusEntityParams } from "./amap/map-renderer";
+import { PoiSearchService, type PoiItem } from "./amap/place-search-service";
 import type { TrackAnchorDot, TrackRibbonState } from "./amap/track-layer";
 import type { PluginAllowlistContext } from "./amap/plugin-allowlist";
 import { RoadSnapService } from "./amap/road-snap-service";
@@ -15,6 +17,9 @@ import "./components/amap-overview";
 import type { LayersChangeDetail, ViewModeChangeDetail } from "./components/amap-controls";
 import type { SheetHeightChangeDetail, SheetSnapChangeDetail } from "./components/amap-bottom-sheet";
 import type {
+  PoiSearchQueryDetail,
+  PoiSearchScope,
+  PlaceSelectDetail,
   SelectEntityDetail,
   SidebarLayoutChangeDetail,
   TabChangeDetail,
@@ -76,8 +81,11 @@ import type {
 
 const COMPACT_HEIGHT_THRESHOLD_PX = 420;
 const MOBILE_WIDTH_THRESHOLD_PX = 600;
-const DEFAULT_SIDEBAR_WIDTH_PX = 300;
+const TABLET_WIDTH_THRESHOLD_PX = 1024;
+const DEFAULT_SIDEBAR_WIDTH_PX = 306;
 const LOGO_GUARD_STYLE_ATTR = "data-ha-amap-logo-guard";
+
+export type DeviceTier = "mobile" | "tablet" | "desktop" | "compact";
 
 const EMPTY_SNAPSHOT: ParsedEntitiesSnapshot = {
   people: [],
@@ -127,6 +135,7 @@ export class HaAmapCard extends LitElement {
     _snap: { state: true },
     _dk: { state: true },
     _lm: { state: true },
+    _dt: { state: true },
     _ch: { state: true },
     _tab: { state: true },
     _sel: { state: true },
@@ -135,7 +144,6 @@ export class HaAmapCard extends LitElement {
     _cl: { state: true },
     _ly: { state: true },
     _vm: { state: true },
-    _cs: { state: true },
     _me: { state: true },
     _hrs: { state: true },
     _hl: { state: true },
@@ -156,9 +164,15 @@ export class HaAmapCard extends LitElement {
     _zs: { state: true },
     _ze: { state: true },
     _zcd: { state: true },
+    _psRes: { state: true },
+    _psLd: { state: true },
+    _psErr: { state: true },
+    _psScope: { state: true },
+    _psQ: { state: true },
+    _pp: { state: true },
   };
 
-  static styles = css`:host{display:block;position:relative;width:100%;height:100%;min-height:120px;contain:layout style;overflow:hidden;background:var(--primary-background-color,#11131a);color:var(--primary-text-color,#e5e7eb);font-family:inherit;--panel-bleed-bottom:0px;--amap-left-clear:0px;--amap-bottom-clear:0px;--cb:var(--ha-card-background,var(--card-background-color,#1c1c1c));--fg:var(--primary-text-color,#f3f4f6);--sb:var(--secondary-text-color,#9ca3af);--bd:var(--divider-color,rgba(255,255,255,.12));--bk:radial-gradient(circle at 25% 20%,rgba(3,169,244,.14),rgba(17,19,26,.92) 70%)}:host([data-theme=light]){--cb:var(--ha-card-background,var(--card-background-color,#fff));--fg:var(--primary-text-color,#1f2937);--sb:var(--secondary-text-color,#4b5563);--bd:var(--divider-color,rgba(0,0,0,.1));--bk:radial-gradient(circle at 25% 20%,rgba(3,169,244,.12),rgba(244,246,250,.94) 70%)}:host([data-panel=true]){--panel-bleed-bottom:var(--view-container-inset-bottom,0px)}.map-slot-wrap,.overlay-root,.status-backdrop{position:absolute;inset:0}.map-slot-wrap{z-index:1}::slotted([slot=map]){width:100%;height:100%;display:block}.overlay-root{z-index:2;pointer-events:none}.status-backdrop{z-index:6;display:flex;align-items:center;justify-content:center;padding:20px;pointer-events:auto;background:var(--bk);box-sizing:border-box}.status-card{width:min(380px,100%);padding:20px;border-radius:16px;background:var(--cb);color:var(--fg);border:1px solid var(--bd);box-shadow:0 12px 32px #00000047;display:flex;flex-direction:column;gap:12px;box-sizing:border-box}.status-head{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700}.status-icon{width:36px;height:36px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;flex:0 0 36px;background:#03a9f429;color:var(--primary-color,#03a9f4)}.status-icon.error{background:#ef44442e;color:#ef4444}.status-desc{margin:0;font-size:13px;line-height:1.5;color:var(--sb)}.status-list{margin:0;padding-inline-start:18px;font-size:12px;line-height:1.6;color:var(--sb)}.status-meta{font-size:12px;padding:8px 10px;border-radius:10px;background:#7f7f7f1f}.retry-btn{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border:0;border-radius:10px;background:var(--primary-color,#03a9f4);color:#fff;font-size:13px;font-weight:600;cursor:pointer}`;
+  static styles = css`:host{display:block;position:relative;width:100%;height:100%;min-height:120px;contain:layout style;overflow:hidden;color-scheme:dark;background:var(--primary-background-color,#11131a);color:var(--primary-text-color,#e5e7eb);font-family:inherit;--panel-bleed-bottom:0px;--amap-left-clear:0px;--amap-bottom-clear:0px;--cb:var(--ha-card-background,var(--card-background-color,#1c1c1c));--fg:var(--primary-text-color,#f3f4f6);--sb:var(--secondary-text-color,#9ca3af);--bd:var(--divider-color,rgba(255,255,255,.12));--bk:radial-gradient(circle at 25% 20%,rgba(3,169,244,.14),rgba(17,19,26,.92) 70%)}:host([data-theme=light]){color-scheme:light;--cb:var(--ha-card-background,var(--card-background-color,#fff));--fg:var(--primary-text-color,#1f2937);--sb:var(--secondary-text-color,#4b5563);--bd:var(--divider-color,rgba(0,0,0,.1));--bk:radial-gradient(circle at 25% 20%,rgba(3,169,244,.12),rgba(244,246,250,.94) 70%)}:host([data-panel=true]){--panel-bleed-bottom:var(--view-container-inset-bottom,0px)}.map-slot-wrap,.overlay-root,.status-backdrop{position:absolute;inset:0}.map-slot-wrap{z-index:1}::slotted([slot=map]){width:100%;height:100%;display:block}.overlay-root{z-index:2;pointer-events:none}.status-backdrop{z-index:6;display:flex;align-items:center;justify-content:center;padding:20px;pointer-events:auto;background:var(--bk);box-sizing:border-box}.status-card{width:min(380px,100%);padding:20px;border-radius:16px;background:var(--cb);color:var(--fg);border:1px solid var(--bd);box-shadow:0 12px 32px #00000047;display:flex;flex-direction:column;gap:12px;box-sizing:border-box}.status-head{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700}.status-icon{width:36px;height:36px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;flex:0 0 36px;background:#03a9f429;color:var(--primary-color,#03a9f4)}.status-icon.error{background:#ef44442e;color:#ef4444}.status-desc{margin:0;font-size:13px;line-height:1.5;color:var(--sb)}.status-list{margin:0;padding-inline-start:18px;font-size:12px;line-height:1.6;color:var(--sb)}.status-meta{font-size:12px;padding:8px 10px;border-radius:10px;background:#7f7f7f1f}.retry-btn{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border:0;border-radius:10px;background:var(--primary-color,#03a9f4);color:#fff;font-size:13px;font-weight:600;cursor:pointer}`;
 
   static getConfigElement(): HTMLElement {
     registerHaAmapCardEditor();
@@ -183,6 +197,7 @@ export class HaAmapCard extends LitElement {
   private _snap: ParsedEntitiesSnapshot = EMPTY_SNAPSHOT;
   private _dk = true;
   private _lm: CameraLayoutMode = "mobile";
+  private _dt: DeviceTier = "mobile";
   private _pn = true;
   private _cw = 0;
   private _ch = 0;
@@ -197,7 +212,10 @@ export class HaAmapCard extends LitElement {
   private _cl = true;
   private _ly: LayerVisibility = { satellite: false, road_net: false, traffic: false };
   private _vm: ViewMode = "2D";
-  private _cs: CircuitBreakerSnapshot = mapInitCircuitBreaker.getSnapshot();
+  private readonly _csCtrl = new StoreController(this, mapInitCircuitBreaker.store);
+  private get _cs(): CircuitBreakerSnapshot {
+    return this._csCtrl.value;
+  }
   private _me: string | null = null;
   private _hrs = DEFAULT_HOURS_TO_SHOW;
   private _hl = false;
@@ -232,12 +250,20 @@ export class HaAmapCard extends LitElement {
   private _ze: string | null = null;
   private _zcd = false;
   private _pSel: string | null = null;
+  private _psRes: PoiItem[] = [];
+  private _psLd = false;
+  private _psErr: string | null = null;
+  private _psScope: PoiSearchScope | null = null;
+  private _psQ = "";
+  private _pp: PoiItem | null = null;
+  private _lpn = "";
 
   private _hass?: HomeAssistant;
   private _lh: HTMLElement | null = null;
   private _ro?: ResizeObserver;
   private _rn: AmapMapRenderer;
   private readonly _geo = new GeocoderService();
+  private readonly _ps = new PoiSearchService();
   private readonly _rs = new RoadSnapService();
   private readonly _cm = new CorridorMemoryCache();
   private readonly _ss = new AmapShadowStyleSync();
@@ -257,8 +283,7 @@ export class HaAmapCard extends LitElement {
     this._rn = new AmapMapRenderer(
       {
         onSelectEntity: (entityId) => this._selEnt(entityId),
-        onCircuitStateChange: (snapshot) => {
-          this._cs = snapshot;
+        onCircuitStateChange: () => {
           this._sync();
         },
         onMapReady: () => {
@@ -278,6 +303,9 @@ export class HaAmapCard extends LitElement {
           }
           if (this._zd) {
             void this._sZd();
+          }
+          if (this._pp) {
+            this._rn.setPickedPlace(this._pp, this._dk);
           }
         },
         onMapError: (error) => {
@@ -437,7 +465,6 @@ export class HaAmapCard extends LitElement {
     super.connectedCallback();
     this._mkLight();
     this._ss.attach(this);
-    this._cs = mapInitCircuitBreaker.getSnapshot();
     window.addEventListener("online", this._onOn);
     document.addEventListener("visibilitychange", this._onVis);
     this._startRo();
@@ -458,6 +485,8 @@ export class HaAmapCard extends LitElement {
     this._clrHist();
     this._gSeq += 1;
     this._geo.clearPending();
+    this._psSeq += 1;
+    this._ps.clearPending();
     this._rs.clearPending();
     this._ss.detach();
     this._iif = null;
@@ -538,7 +567,6 @@ export class HaAmapCard extends LitElement {
   }
 
   private _onOn = (): void => {
-    this._cs = mapInitCircuitBreaker.getSnapshot();
     if (this._cs.state !== "OPEN" && !this._rn.isInitialized() && this._canInit()) {
       void this._initMap("online");
     }
@@ -546,7 +574,6 @@ export class HaAmapCard extends LitElement {
 
   private _onVis = (): void => {
     if (document.visibilityState !== "visible") return;
-    this._cs = mapInitCircuitBreaker.getSnapshot();
     if (this._cs.state !== "OPEN" && (this._clr || !this._rn.isInitialized()) && this._canInit()) {
       this._clr = false;
       void this._initMap("visibility");
@@ -609,6 +636,15 @@ export class HaAmapCard extends LitElement {
       this._lm = "mobile";
     }
 
+    this._dt =
+      this._lm === "compact"
+        ? "compact"
+        : this._lm === "mobile"
+          ? "mobile"
+          : width <= TABLET_WIDTH_THRESHOLD_PX
+            ? "tablet"
+            : "desktop";
+
     if (height > 0) {
       this._shh = Math.round(height * 0.5);
       if (this._svh === 0) {
@@ -632,7 +668,7 @@ export class HaAmapCard extends LitElement {
       bottomClear = 8;
       const overlapsBottom =
         !this._sbc && this._sbh > 0 && this._ch > 0 && this._sbh + 24 >= this._ch - 52;
-      leftClear = overlapsBottom ? this._sbw + 16 : 8;
+      leftClear = overlapsBottom ? this._sbw + 20 : 8;
     } else {
       bottomClear = 4;
       leftClear = 4;
@@ -644,6 +680,7 @@ export class HaAmapCard extends LitElement {
 
   private _sync(): void {
     this.setAttribute("data-layout-mode", this._lm);
+    this.setAttribute("data-device-tier", this._dt);
     this.setAttribute("data-circuit-state", this._cs.state);
     this.setAttribute("data-tab", this._tab);
     this.setAttribute(
@@ -705,7 +742,6 @@ export class HaAmapCard extends LitElement {
       return this._iif;
     }
 
-    this._cs = mapInitCircuitBreaker.getSnapshot();
     if (this._cs.state === "OPEN") {
       this._sync();
       return Promise.resolve();
@@ -734,7 +770,6 @@ export class HaAmapCard extends LitElement {
           trigger,
         });
 
-        this._cs = mapInitCircuitBreaker.getSnapshot();
         this._sync();
 
         if (initialized && this.isConnected) {
@@ -748,6 +783,9 @@ export class HaAmapCard extends LitElement {
           this._renMap();
           if (this._zd) {
             void this._sZd();
+          }
+          if (this._pp) {
+            this._rn.setPickedPlace(this._pp, this._dk);
           }
           this._aFit(true);
         } else if (
@@ -814,6 +852,9 @@ export class HaAmapCard extends LitElement {
     this._rn.setTheme(this._dk, this._cfg.dark_map_style, this._cfg.light_map_style);
     if (this._zd) {
       void this._sZd();
+    }
+    if (this._pp) {
+      this._rn.setPickedPlace(this._pp, this._dk);
     }
   }
 
@@ -1140,6 +1181,14 @@ export class HaAmapCard extends LitElement {
     const s = event.detail.sample;
     this._pTs = s ? s.timestampMs : null;
     this._pPt = s ? [s.gcjLng, s.gcjLat] : null;
+    if (this._pbPl && this._pbFl && !this._pbPz && s) {
+      this._rn.followPlaybackSample(
+        [s.gcjLng, s.gcjLat],
+        event.detail.lookAhead ?? null,
+        this._pbZm,
+        { ...this._fO(), smooth: true, frameDtMs: event.detail.frameDtMs },
+      );
+    }
     this._rn.setPlaybackPoint(s, {
       label: s?.zoneLabel ?? s?.state ?? undefined,
       isDark: this._dk,
@@ -1148,14 +1197,6 @@ export class HaAmapCard extends LitElement {
     if (this._aLegs().length > 0 && bk !== this._pbBk) {
       this._pbBk = bk;
       this._updTrack(true);
-    }
-    if (this._pbPl && this._pbFl && !this._pbPz && s) {
-      this._rn.followPlaybackSample(
-        [s.gcjLng, s.gcjLat],
-        event.detail.lookAhead ?? null,
-        this._pbZm,
-        { ...this._fO(), smooth: true },
-      );
     }
   }
 
@@ -1215,7 +1256,7 @@ export class HaAmapCard extends LitElement {
         this._fKey = item.key;
         this._pTs = null;
         this._updTrack(false);
-        this._rn.fitTrackLeg(best.index, this._fO(360));
+        this._rn.fitTrackLeg(best.index, this._fO(this._dt === "tablet" ? 346 : 374));
         return;
       }
     }
@@ -1334,15 +1375,106 @@ export class HaAmapCard extends LitElement {
     );
   }
 
-  private _zNew(): void {
-    if (!this._canZE()) return;
-    const home = this._snap.zones.find((zone) => zone.entityId === "zone.home" && zone.hasLocation);
-    const [gcjLng, gcjLat] = this._rn.isInitialized()
-      ? this._rn.getMapCenter()
-      : home?.gcjLng !== null && home?.gcjLng !== undefined && home.gcjLat !== null
-        ? [home.gcjLng, home.gcjLat]
-        : [116.397428, 39.90923];
+  private _psSeq = 0;
 
+  private _clrPs = (): void => {
+    this._psSeq += 1;
+    this._ps.clearPending();
+    this._psRes = [];
+    this._psLd = false;
+    this._psErr = null;
+    this._psScope = null;
+    this._psQ = "";
+  };
+
+  private _clrPp = (): void => {
+    this._pp = null;
+    this._rn.setPickedPlace(null, this._dk);
+  };
+
+  private async _onPsQ(event: CustomEvent<PoiSearchQueryDetail>): Promise<void> {
+    const { query, scope } = event.detail;
+    const trimmed = query.trim();
+    if (!trimmed) {
+      this._clrPs();
+      return;
+    }
+    const seq = ++this._psSeq;
+    this._psScope = scope;
+    this._psQ = trimmed;
+    this._psLd = true;
+    this._psErr = null;
+    const res = await this._ps.search({
+      query: trimmed,
+      amap: this._rn.getAmapNamespace(),
+      centerHint: this._rn.isInitialized() ? this._rn.getMapCenter() : undefined,
+      amapKey: this._cfg.amap_key,
+      serviceHost: this._cfg.service_host,
+    });
+    if (seq !== this._psSeq || !this.isConnected) {
+      return;
+    }
+    this._psLd = false;
+    this._psRes = res.items;
+    this._psErr =
+      res.status === "budget_locked" || res.status === "error"
+        ? (res.error ?? "地点搜索失败")
+        : null;
+  }
+
+  private _onPsSel(event: CustomEvent<PlaceSelectDetail>): void {
+    const { item, scope } = event.detail;
+    this._clrPs();
+    if (scope === "global") {
+      this._pp = item;
+      this._afp = true;
+      this._rn.setPickedPlace(item, this._dk);
+      this._rn.focusPoint(item.gcjLng, item.gcjLat, 16, this._fO());
+      return;
+    }
+    if (this._zd) {
+      const fillName =
+        this._zd.mode === "create" && (!this._zd.name.trim() || this._zd.name === this._lpn);
+      if (fillName) {
+        this._lpn = item.name;
+      }
+      this._zd = {
+        ...this._zd,
+        gcjLng: item.gcjLng,
+        gcjLat: item.gcjLat,
+        ...(fillName ? { name: item.name } : {}),
+      };
+      this._ze = null;
+      const curZoom = this._rn.getMap()?.getZoom() ?? 16;
+      this._rn.focusPoint(item.gcjLng, item.gcjLat, Math.max(curZoom, 16), this._fO(this._dt === "tablet" ? 322 : 338));
+      void this._sZd();
+    }
+  }
+
+  private _onZcAt(event: CustomEvent<{ item: PoiItem }>): void {
+    const { item } = event.detail;
+    if (!this._canZE()) {
+      return;
+    }
+    this._tab = "zones";
+    this._zNew({ gcjLng: item.gcjLng, gcjLat: item.gcjLat, name: item.name });
+  }
+
+  private _zNew(seed?: { gcjLng: number; gcjLat: number; name?: string }): void {
+    if (!this._canZE()) return;
+    this._clrPp();
+    this._clrPs();
+    const home = this._snap.zones.find((zone) => zone.entityId === "zone.home" && zone.hasLocation);
+    const [gcjLng, gcjLat] = seed
+      ? [seed.gcjLng, seed.gcjLat]
+      : this._rn.isInitialized()
+        ? this._rn.getMapCenter()
+        : home?.gcjLng !== null && home?.gcjLng !== undefined && home.gcjLat !== null
+          ? [home.gcjLng, home.gcjLat]
+          : [116.397428, 39.90923];
+    const seedName = seed?.name?.trim() ?? "";
+
+    this._lpn = seedName;
     this._sel = null;
     this._pSel = null;
     this._clrHist();
@@ -1354,7 +1486,7 @@ export class HaAmapCard extends LitElement {
       mode: "create",
       entityId: null,
       isHome: false,
-      name: "",
+      name: seedName,
       icon: "mdi:map-marker",
       gcjLng,
       gcjLat,
@@ -1364,6 +1496,9 @@ export class HaAmapCard extends LitElement {
     };
     this._mobHalf();
     this._renMap();
+    if (seed) {
+      this._rn.focusPoint(gcjLng, gcjLat, 16, this._fO(this._dt === "tablet" ? 322 : 338));
+    }
     void this._sZd();
   }
 
@@ -1384,6 +1519,9 @@ export class HaAmapCard extends LitElement {
       return;
     }
 
+    this._clrPp();
+    this._clrPs();
+    this._lpn = "";
     this._clrHist();
     this._ze = null;
     this._zcd = false;
@@ -1403,7 +1541,7 @@ export class HaAmapCard extends LitElement {
       zoneColor: entity.zoneColor,
     };
     this._renMap();
-    this._rn.focusEntity(entity, { ...this._fO(360), zoom: 15 });
+    this._rn.focusEntity(entity, { ...this._fO(this._dt === "tablet" ? 322 : 338), zoom: 15 });
     void this._sZd();
   }
 
@@ -1485,6 +1623,7 @@ export class HaAmapCard extends LitElement {
     this._tab = event.detail.tab;
     this._sel = null;
     this._pSel = null;
+    this._clrPs();
     this._cZd(false);
     this._clrHist();
     this._renMap();
@@ -1565,7 +1704,6 @@ export class HaAmapCard extends LitElement {
     }
     mapInitCircuitBreaker.manualReset();
     this._me = null;
-    this._cs = mapInitCircuitBreaker.getSnapshot();
     this._nif = true;
     this._sync();
     void this._initMap("manual");
@@ -1596,7 +1734,7 @@ export class HaAmapCard extends LitElement {
     const showOverview = showControls && this._lm !== "compact";
 
     return html`<div class="map-slot-wrap"><slot name="map"></slot></div><div class="overlay-root">${showControls
-          ? html`<amap-controls .darkMode=${this._dk} .clusterEnabled=${this._cl} .layers=${this._ly} .viewMode=${this._vm} @zoom-in=${() => {
+          ? html`<amap-controls .darkMode=${this._dk} .deviceTier=${this._dt} .clusterEnabled=${this._cl} .layers=${this._ly} .viewMode=${this._vm} @zoom-in=${() => {
                   this._usrZm = true;
                   this._rn.zoomIn();
                 }} @zoom-out=${() => {
@@ -1604,8 +1742,8 @@ export class HaAmapCard extends LitElement {
                   this._rn.zoomOut();
                 }} @toggle-cluster=${this._onCl} @fit-all=${this._onFA} @layers-change=${this._onLy} @view-mode-change=${this._onVm} ></amap-controls>`
           : nothing} ${showOverview
-          ? html`<amap-overview .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"} .darkMode=${this._dk} .isPanel=${this._pn} .isAdmin=${Boolean(this._hass?.user?.is_admin)} .snapshot=${this._snap} .activeTab=${this._tab} .selectedEntityId=${this._sel} .sheetDetent=${this._sd} .containerHeight=${this._ch} .navigationProvider=${this._cfg.navigation_provider} .sidebarCollapsed=${this._sbc} .hoursToShow=${this._hrs} .historyLoading=${this._hl} .historyError=${this._he} .historyPoints=${this._hp} .zoneActivity=${this._za} .roadSnapAvailable=${this._cfg.enable_road_snap} .roadSnapActive=${this._rsOn} .roadSnapLoading=${this._rsLd} .trackConfidence=${this._tCf} .focusedActivityKey=${this._fKey} .followActive=${this._pbFl} .followPaused=${this._pbPz} .seekRequest=${this._skReq} .reportedPointCount=${this._ancCnt} .legCount=${this._aLegs().length} .geocodedAddresses=${this._ga} .geocoderBudgetLocked=${this._gl} .enableZoneEdit=${this._cfg.enable_zone_edit} .zoneDraft=${this._zd} .zoneSaving=${this._zs} .zoneError=${this._ze} .zoneConfirmDelete=${this._zcd} @tab-change=${this._onTab} @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
-                  this._selEnt(e.detail.entityId)} @back-to-list=${this._onBack} @sheet-height-change=${this._onShH} @sheet-snap-change=${this._onShS} @sidebar-layout-change=${this._onSbL} @sidebar-collapse-toggle=${this._onSbT} @history-hours-change=${this._onHrs} @timeline-sample=${this._onSample} @timeline-play-state=${this._onPs} @timeline-follow-toggle=${this._onFt} @timeline-focus-point=${this._onFocusPt} @timeline-road-snap-toggle=${this._onRsToggle} @timeline-reset-focus=${this._onRstFocus} @zone-create-start=${this._zNew} @zone-edit-start=${(e: CustomEvent<{ entityId: string }>) =>
+          ? html`<amap-overview .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"} .deviceTier=${this._dt} .darkMode=${this._dk} .isPanel=${this._pn} .isAdmin=${Boolean(this._hass?.user?.is_admin)} .snapshot=${this._snap} .activeTab=${this._tab} .selectedEntityId=${this._sel} .sheetDetent=${this._sd} .containerHeight=${this._ch} .navigationProvider=${this._cfg.navigation_provider} .sidebarCollapsed=${this._sbc} .hoursToShow=${this._hrs} .historyLoading=${this._hl} .historyError=${this._he} .historyPoints=${this._hp} .zoneActivity=${this._za} .roadSnapAvailable=${this._cfg.enable_road_snap} .roadSnapActive=${this._rsOn} .roadSnapLoading=${this._rsLd} .trackConfidence=${this._tCf} .focusedActivityKey=${this._fKey} .followActive=${this._pbFl} .followPaused=${this._pbPz} .seekRequest=${this._skReq} .reportedPointCount=${this._ancCnt} .legCount=${this._aLegs().length} .geocodedAddresses=${this._ga} .geocoderBudgetLocked=${this._gl} .enableZoneEdit=${this._cfg.enable_zone_edit} .zoneDraft=${this._zd} .zoneSaving=${this._zs} .zoneError=${this._ze} .zoneConfirmDelete=${this._zcd} .placeSearchResults=${this._psRes} .placeSearchLoading=${this._psLd} .placeSearchError=${this._psErr} .placeSearchScope=${this._psScope} .placeSearchQuery=${this._psQ} .pickedPlace=${this._pp} @tab-change=${this._onTab} @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
+                  this._selEnt(e.detail.entityId)} @back-to-list=${this._onBack} @sheet-height-change=${this._onShH} @sheet-snap-change=${this._onShS} @sidebar-layout-change=${this._onSbL} @sidebar-collapse-toggle=${this._onSbT} @history-hours-change=${this._onHrs} @timeline-sample=${this._onSample} @timeline-play-state=${this._onPs} @timeline-follow-toggle=${this._onFt} @timeline-focus-point=${this._onFocusPt} @timeline-road-snap-toggle=${this._onRsToggle} @timeline-reset-focus=${this._onRstFocus} @place-search-query=${this._onPsQ} @place-search-clear=${this._clrPs} @place-select=${this._onPsSel} @picked-place-clear=${this._clrPp} @zone-create-at-place=${this._onZcAt} @zone-create-start=${() => this._zNew()} @zone-edit-start=${(e: CustomEvent<{ entityId: string }>) =>
                   this._zEd(e.detail.entityId)} @zone-draft-change=${this._zCh} @zone-cancel=${this._zCn} @zone-save=${this._zSv} @zone-delete-prompt=${() => {
                   this._zcd = true;
                 }} @zone-delete-cancel=${() => {

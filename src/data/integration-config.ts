@@ -1,3 +1,4 @@
+import { atom } from "nanostores";
 import type {
   HaAmapCardConfig,
   HomeAssistant,
@@ -39,6 +40,8 @@ export interface HaAmapIntegrationConfig {
 
 const CACHE_TTL_MS = 5000;
 
+export const $integrationConfig = atom<HaAmapIntegrationConfig | null>(null);
+
 let cachedWs: HomeAssistant["callWS"] | undefined;
 let cachedAt = 0;
 let cachedPromise: Promise<HaAmapIntegrationConfig | null> | null = null;
@@ -78,12 +81,16 @@ export async function fetchIntegrationConfig(
   const req = callWS
     .call(hass, { type: "ha_amap/config" })
     .then((result) => {
-      if (!result || typeof result !== "object") {
-        return null;
-      }
-      return result as HaAmapIntegrationConfig;
+      const resolved = !result || typeof result !== "object"
+        ? null
+        : (result as HaAmapIntegrationConfig);
+      $integrationConfig.set(resolved);
+      return resolved;
     })
-    .catch(() => null);
+    .catch(() => {
+      $integrationConfig.set(null);
+      return null;
+    });
 
   cachedPromise = req;
   return req;
@@ -154,4 +161,5 @@ export function resetIntegrationConfigCache(): void {
   cachedWs = undefined;
   cachedAt = 0;
   cachedPromise = null;
+  $integrationConfig.set(null);
 }

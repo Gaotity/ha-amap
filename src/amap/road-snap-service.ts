@@ -1,3 +1,4 @@
+import { clamp, round } from "es-toolkit";
 import { version as CARD_VERSION } from "../../package.json";
 import { DEFAULT_DAILY_ROAD_SNAP_CAP, MAX_DAILY_ROAD_SNAP_CAP } from "../config/schema";
 import { computeCorridorSupport, type CorridorSample } from "../data/corridor-memory";
@@ -9,6 +10,7 @@ import { mkTrackPt, planeScale, ptDist, segDist } from "../geo/spline";
 import type { AMapGraspRoadPoint, AMapNamespace } from "../types/amap";
 import type { CoordType } from "../types/config";
 import { GeocoderDailyBudget, type GeocoderBudgetStatus, type GeocoderErrorInfo, type StorageLike } from "./geocoder-budget";
+import { fetchAmapRaw } from "./http-client";
 import { loadAllowedPlugins } from "./plugin-allowlist";
 import { PersistentLruCache, SerialQuotaQueue, defaultStorage, toQuotaErrorPayload } from "./quota-cache";
 import { normalizeServiceHost } from "./sdk-loader";
@@ -82,14 +84,12 @@ interface SnapLegResult {
 }
 
 const ll = (p: HistoryTrackPoint): Coord => [p.gcjLng, p.gcjLat];
-const round6 = (v: number) => Math.round(v * 1e6) / 1e6;
-const coord6 = ([x, y]: Coord): Coord => [round6(x), round6(y)];
-const ll6 = (p: HistoryTrackPoint): Coord => [round6(p.gcjLng), round6(p.gcjLat)];
+const coord6 = ([x, y]: Coord): Coord => [round(x, 6), round(y, 6)];
+const ll6 = (p: HistoryTrackPoint): Coord => [round(p.gcjLng, 6), round(p.gcjLat, 6)];
 const pDist = (a: Coord, b: Coord) => haversineDistanceMeters(a[0], a[1], b[0], b[1]);
 const pathDist = (c: Coord[]) => c.reduce((s, p, i) => (i ? s + pDist(c[i - 1]!, p) : 0), 0);
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const isFin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-const roundPts = (c: Coord[]): Coord[] => c.map(([x, y]) => [Math.round(x * 1e5) / 1e5, Math.round(y * 1e5) / 1e5]);
+const roundPts = (c: Coord[]): Coord[] => c.map(([x, y]) => [round(x, 5), round(y, 5)]);
 const fmtCoord = (lng: number, lat: number) => `${lng.toFixed(4)},${lat.toFixed(4)}`;
 const cacheKey = (m: string, a: HistoryTrackPoint[]) => `${m}:${a.map((p) => fmtCoord(p.gcjLng, p.gcjLat)).join(";")}`;
 
@@ -115,33 +115,28 @@ async function fetchProxyDirection(
   if (typeof globalThis.fetch !== "function") {
     return { ok: false, err: "[object Event]" };
   }
-  const qs = new URLSearchParams({
-    platform: "JS",
-    s: "rsv3",
-    logversion: "2.0",
-    sdkversion: "2.0",
-    key: ctx.key,
-    ...query,
-  });
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), ctx.timeoutMs);
   try {
-    const resp = await globalThis.fetch(`${ctx.host}/${subpath}?${qs.toString()}`, {
-      method: "GET",
+    const resp = await fetchAmapRaw<Record<string, unknown>>(`${ctx.host}/${subpath}`, {
+      query: {
+        platform: "JS",
+        s: "rsv3",
+        logversion: "2.0",
+        sdkversion: "2.0",
+        key: ctx.key,
+        ...query,
+      },
       credentials: "same-origin",
-      signal: ctrl.signal,
+      timeout: ctx.timeoutMs,
     });
     if (!resp.ok) {
       return { ok: false, err: `HTTP_${resp.status}` };
     }
-    const data = (await resp.json()) as Record<string, unknown>;
+    const data = (resp._data !== undefined ? resp._data : await resp.json()) as Record<string, unknown>;
     return String(data?.status) === "1"
       ? { ok: true, data }
       : { ok: false, err: toQuotaErrorPayload("error", data) };
   } catch (err) {
     return { ok: false, err: toQuotaErrorPayload("error", err) };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -412,7 +407,7 @@ function projectPts(anchors: HistoryTrackPoint[], coords: Coord[], scoreSpan: Sc
     const d = cum[i]!;
     while (seg + 1 < n - 1 && aPos[seg + 1]! < d) seg += 1;
     const l = anchors[seg]!, r = anchors[seg + 1]!, span = aPos[seg + 1]! - aPos[seg]!;
-    const f = span > 0 ? Math.max(0, Math.min(1, (d - aPos[seg]!) / span)) : 0;
+    const f = span > 0 ? clamp((d - aPos[seg]!) / span, 0, 1) : 0;
     const pt = mkTrackPt(Math.round(l.timestampMs + (r.timestampMs - l.timestampMs) * f), lng, lat, f >= 1 ? r : l);
     return stampConfidence(pt, scoreSpan(l, r));
   });
@@ -996,14 +991,14 @@ export class RoadSnapService {
     ).trim();
     const proxyCtx = host && key ? { host, key, timeoutMs: Math.max(1000, this._tm - 500) } : null;
     const epoch = this._q.epoch;
-    const req: ReqFn = async (key, plugin, exec) => {
-      const hit = this._c.get(key, this._n());
+    const req: ReqFn = async (reqKey, plugin, exec) => {
+      const hit = this._c.get(reqKey, this._n());
       if (hit) {
         return hit;
       }
       const c = await this._req(amap, plugin, epoch, exec);
       if (c.length >= 2) {
-        this._c.set(key, roundPts(c), this._n());
+        this._c.set(reqKey, roundPts(c), this._n());
       }
       return c;
     };

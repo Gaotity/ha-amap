@@ -43,6 +43,11 @@ export class AmapBottomSheet extends LitElement {
       pointer-events: none;
       display: block;
       box-sizing: border-box;
+      color-scheme: dark;
+    }
+
+    :host([data-theme=light]) {
+      color-scheme: light;
     }
 
     .sheet {
@@ -116,9 +121,29 @@ export class AmapBottomSheet extends LitElement {
       touch-action: pan-y;
       overscroll-behavior-y: contain;
       -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148, 163, 184, 0.26) transparent;
       max-height: calc(
         max(0px, var(--sheet-visible-height, 260px) - var(--amap-peek-height, 76px))
       );
+    }
+
+    .scroll-body::-webkit-scrollbar {
+      width: 4px;
+      height: 4px;
+    }
+
+    .scroll-body::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .scroll-body::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.24);
+      border-radius: 999px;
+    }
+
+    .scroll-body:hover::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.42);
     }
 
     .sheet.settling .scroll-body {

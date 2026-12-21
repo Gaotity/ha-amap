@@ -203,6 +203,35 @@ export interface AMapGraspRoad {
   ): void;
 }
 
+export interface AMapPlaceSearchPoi {
+  id?: string;
+  name?: string;
+  address?: string | string[];
+  pname?: string | string[];
+  cityname?: string | string[];
+  adname?: string | string[];
+  location?: string | AMapLngLat | { lng?: number; lat?: number; getLng?(): number; getLat?(): number };
+}
+
+export interface AMapPlaceSearchResult {
+  info?: string;
+  infocode?: string | number;
+  poiList?: {
+    pois?: AMapPlaceSearchPoi[];
+  };
+}
+
+export interface AMapPlaceSearchOptions {
+  pageSize?: number;
+  pageIndex?: number;
+  extensions?: "base" | "all";
+  city?: string;
+}
+
+export interface AMapPlaceSearch {
+  search(keyword: string, callback: (status: string, result: unknown) => void): void;
+}
+
 export interface AMapMapOptions {
   viewMode?: "2D" | "3D";
   zoom?: number;
@@ -305,6 +334,7 @@ export interface AMapNamespace {
     hideMarkers?: boolean;
   }) => AMapWalking;
   GraspRoad?: new () => AMapGraspRoad;
+  PlaceSearch?: new (options?: AMapPlaceSearchOptions) => AMapPlaceSearch;
   TileLayer: AMapTileLayerConstructors;
   plugin: (plugins: string | string[], callback: () => void) => void;
 }

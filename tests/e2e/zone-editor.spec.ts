@@ -80,17 +80,24 @@ test.describe("HA AMap Phase 3 visual zone editor and timeline polish", () => {
     expect(guards.pageErrors).toEqual([]);
   });
 
-  test("shows occupancy log without playback controls on zone detail and widens desktop sidebar only in detail/edit", async ({
+  test("shows occupancy log without playback controls on zone detail and adapts desktop sidebar size", async ({
     page,
   }) => {
     const guards = await setupPageGuards(page);
     await openHarness(page, "layout=panel&theme=dark&withDevices=0");
     await waitForMapReady(page);
 
+    const card = page.locator("ha-amap-card");
+    await expect(card).toHaveAttribute("data-device-tier", "desktop");
+
+    const cardBox = await card.boundingBox();
+    const maxRailHeight = Math.round((cardBox?.height ?? 0) - 24);
+    expect(maxRailHeight).toBe(760);
     const sidebar = page.locator("amap-overview aside.desktop-sidebar");
     const listBox = await sidebar.boundingBox();
-    // 300px content width + 1px border on each side.
-    expect(Math.round(listBox?.width ?? 0)).toBe(302);
+    // 304px content width + 1px border on each side.
+    expect(Math.round(listBox?.width ?? 0)).toBe(306);
+    expect(Math.round(listBox?.height ?? 0)).toBeLessThan(420);
 
     await page.locator('amap-overview button[data-tab="zones"]').click();
     await page.locator('amap-overview button.entity-row[data-entity-id="zone.home"]').click();
@@ -105,13 +112,131 @@ test.describe("HA AMap Phase 3 visual zone editor and timeline polish", () => {
 
     await page.waitForTimeout(260);
     const detailBox = await sidebar.boundingBox();
-    // 396px content width + 1px border on each side.
-    expect(Math.round(detailBox?.width ?? 0)).toBe(398);
+    // 372px content width + 1px border on each side.
+    expect(Math.round(detailBox?.width ?? 0)).toBe(374);
+    expect(Math.round(detailBox?.height ?? 0)).toBeLessThanOrEqual(maxRailHeight);
 
     await page.locator('amap-overview button[data-action="back"]').click();
     await page.waitForTimeout(260);
     const backBox = await sidebar.boundingBox();
-    expect(Math.round(backBox?.width ?? 0)).toBe(302);
+    expect(Math.round(backBox?.width ?? 0)).toBe(306);
+    expect(Math.round(backBox?.height ?? 0)).toBeLessThan(420);
+
+    // Inject many occupancy rows in desktop detail view and verify header/meta/nav stay pinned while .al scrolls.
+    await page.locator('amap-overview button.entity-row[data-entity-id="zone.home"]').click();
+    await page.evaluate(async () => {
+      const cardEl = document.querySelector("ha-amap-card");
+      const overview = cardEl?.shadowRoot?.querySelector("amap-overview");
+      const tl = overview?.shadowRoot?.querySelector("amap-timeline") as (HTMLElement & {
+        zoneActivity: Array<Record<string, unknown>>;
+        updateComplete: Promise<boolean>;
+      }) | null;
+      if (!tl) throw new Error("Missing amap-timeline");
+      const base = Date.now() - 25 * 600_000;
+      tl.zoneActivity = Array.from({ length: 28 }, (_, i) => ({
+        key: `synth:${i}`,
+        zoneId: "zone.home",
+        label: i % 2 === 0 ? `2 人（林夕、陈默） #${i}` : `此地无人 #${i}`,
+        zoneColor: "#03a9f4",
+        startMs: base + i * 600_000,
+        endMs: base + (i + 1) * 600_000,
+        durationMs: 600_000,
+        isCurrent: i === 0,
+        gcjLng: 116.31,
+        gcjLat: 39.98,
+      }));
+      await tl.updateComplete;
+    });
+    await page.waitForTimeout(260);
+    const alLoc = page.locator("amap-timeline .al");
+    expect(await alLoc.evaluate((el) => getComputedStyle(el).maxHeight)).toBe("none");
+    const overflow = await alLoc.evaluate((el) => ({ sh: el.scrollHeight, ch: el.clientHeight }));
+    expect(overflow.sh).toBeGreaterThan(overflow.ch + 80);
+
+    const metaY0 = (await page.locator("amap-overview .detail-meta-list").boundingBox())?.y ?? -1;
+    const navY0 = (await page.locator("amap-overview .nav-actions").boundingBox())?.y ?? -1;
+    const tlHeadY0 = (await page.locator("amap-timeline .h").boundingBox())?.y ?? -1;
+    const scrolledTop = await alLoc.evaluate((el) => {
+      el.scrollTop = 240;
+      return el.scrollTop;
+    });
+    expect(scrolledTop).toBeGreaterThan(0);
+    expect((await page.locator("amap-overview .detail-meta-list").boundingBox())?.y).toBe(metaY0);
+    expect((await page.locator("amap-overview .nav-actions").boundingBox())?.y).toBe(navY0);
+    expect((await page.locator("amap-timeline .h").boundingBox())?.y).toBe(tlHeadY0);
+    // content-box max-height (calc(100% - 24px)) plus 1px border on top and bottom.
+    expect(Math.round((await sidebar.boundingBox())?.height ?? 0)).toBeLessThanOrEqual(maxRailHeight + 2);
+
+    expect(guards.blockedAmapUrls).toEqual([]);
+    expect(guards.pageErrors).toEqual([]);
+  });
+
+  test("searches global places, aligns toolbar, toggles custom MDI input, pins footer, and relocates editor center", async ({
+    page,
+  }) => {
+    const guards = await setupPageGuards(page);
+    await openHarness(page, "mode=panel&theme=dark&isAdmin=1&enableZoneEdit=1");
+    await waitForMapReady(page);
+
+    const sidebar = page.locator("amap-overview aside.desktop-sidebar");
+    const globalInput = page.locator('amap-overview input[data-place-search="global"]');
+
+    // Check unified single-row toolbar alignment on zones tab.
+    await page.locator('amap-overview button[data-tab="zones"]').click();
+    const createBtn = page.locator('amap-overview button[data-action="zone-create"]');
+    await expect(createBtn).toBeVisible();
+    const sBox = await globalInput.boundingBox();
+    const cBox = await createBtn.boundingBox();
+    expect(sBox).not.toBeNull();
+    expect(cBox).not.toBeNull();
+    expect(Math.abs((sBox?.y ?? 0) - (cBox?.y ?? 0))).toBeLessThanOrEqual(4);
+
+    await globalInput.fill("咖啡");
+    const coffeeOption = page.locator('amap-overview [data-place-results="global"] button[data-place-result-id="mock-poi-coffee-1"]');
+    await expect(coffeeOption).toBeVisible();
+    await coffeeOption.click();
+
+    await expect(page.locator('ha-amap-card [data-picked-place-marker="true"]')).toBeVisible();
+    await expect(page.locator("amap-overview [data-picked-place-card]")).toBeVisible();
+    await expect(page.locator("amap-overview [data-picked-place-card]")).toContainText("星河精品咖啡");
+
+    await page.locator('amap-overview button[data-action="zone-create-at-place"]').click();
+    await expect(page.locator('amap-overview [data-zone-editor="create"]')).toBeVisible();
+    await expect(page.locator('amap-overview input[data-zone-field="name"]')).toHaveValue("星河精品咖啡");
+    await expect(page.locator('ha-amap-card [data-picked-place-marker="true"]')).toHaveCount(0);
+
+    // Custom MDI input starts hidden for preset icon and toggles cleanly.
+    const iconInput = page.locator('amap-overview input[data-zone-field="icon"]');
+    const iconToggle = page.locator('amap-overview button[data-action="toggle-custom-icon"]');
+    await expect(iconInput).toHaveCount(0);
+    await iconToggle.click();
+    await expect(iconInput).toBeVisible();
+    await iconToggle.click();
+    await expect(iconInput).toHaveCount(0);
+
+    await page.waitForTimeout(260);
+    const cardBox = await page.locator("ha-amap-card").boundingBox();
+    const maxRailHeight = Math.round((cardBox?.height ?? 0) - 24);
+    expect(maxRailHeight).toBe(760);
+    const editBox = await sidebar.boundingBox();
+    // 336px content width + 1px border on each side.
+    expect(Math.round(editBox?.width ?? 0)).toBe(338);
+    expect(Math.round(editBox?.height ?? 0)).toBeLessThanOrEqual(maxRailHeight);
+    const footerOutsideScroll = await sidebar.evaluate((el) => {
+      const footer = el.querySelector(".zone-footer");
+      const scroll = el.querySelector(".desktop-scroll");
+      return Boolean(footer && scroll && footer.parentElement === el && !scroll.contains(footer));
+    });
+    expect(footerOutsideScroll).toBe(true);
+
+    const wgsBefore = await page.locator("amap-overview [data-zone-wgs84]").textContent();
+    await page.locator('amap-overview input[data-place-search="zone"]').fill("科技园");
+    const parkOption = page.locator('amap-overview [data-place-results="zone"] button[data-place-result-id="mock-poi-park-1"]');
+    await expect(parkOption).toBeVisible();
+    await parkOption.click();
+
+    await expect(page.locator('amap-overview input[data-zone-field="name"]')).toHaveValue("中关村软件园");
+    await expect(page.locator("amap-overview [data-zone-wgs84]")).not.toHaveText(wgsBefore ?? "");
 
     expect(guards.blockedAmapUrls).toEqual([]);
     expect(guards.pageErrors).toEqual([]);
@@ -266,6 +391,63 @@ test.describe("HA AMap Phase 3 visual zone editor and timeline polish", () => {
     expect(coreUpdate?.location_name).toBe("我的家");
     expect(coreUpdate?.radius).toBe(180);
     expect(Number.isInteger(coreUpdate?.radius)).toBe(true);
+
+    expect(guards.blockedAmapUrls).toEqual([]);
+    expect(guards.pageErrors).toEqual([]);
+  });
+});
+
+test.describe("Responsive 3-tier sizing and mobile keyboard-safe search", () => {
+  test("tablet 768x1024 uses tablet tier card dimensions and 40px touch controls", async ({
+    page,
+  }) => {
+    const guards = await setupPageGuards(page);
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await openHarness(page, "layout=panel&theme=dark");
+    await waitForMapReady(page);
+
+    const card = page.locator("ha-amap-card");
+    await expect(card).toHaveAttribute("data-device-tier", "tablet");
+    const listBox = await page.locator("amap-overview aside.desktop-sidebar").boundingBox();
+    // 288px content width + 1px border on each side.
+    expect(Math.round(listBox?.width ?? 0)).toBe(290);
+    expect(Math.round(listBox?.height ?? 0)).toBeLessThan(420);
+
+    const ctrlBox = await page.locator('amap-controls button[data-control="zoom-in"]').boundingBox();
+    expect(Math.round(ctrlBox?.width ?? 0)).toBe(40);
+    expect(Math.round(ctrlBox?.height ?? 0)).toBe(40);
+
+    expect(guards.blockedAmapUrls).toEqual([]);
+    expect(guards.pageErrors).toEqual([]);
+  });
+
+  test("mobile 390x844 uses 40px controls, 16px search font, and snaps detent on focus and select", async ({
+    page,
+  }) => {
+    const guards = await setupPageGuards(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openHarness(page, "layout=panel&theme=dark&snap=half");
+    await waitForMapReady(page);
+
+    const card = page.locator("ha-amap-card");
+    await expect(card).toHaveAttribute("data-device-tier", "mobile");
+
+    const ctrlBox = await page.locator('amap-controls button[data-control="zoom-in"]').boundingBox();
+    expect(Math.round(ctrlBox?.width ?? 0)).toBe(40);
+    expect(Math.round(ctrlBox?.height ?? 0)).toBe(40);
+
+    const globalInput = page.locator('amap-overview input[data-place-search="global"]');
+    const fontSize = await globalInput.evaluate((el) => getComputedStyle(el).fontSize);
+    expect(fontSize).toBe("16px");
+
+    await globalInput.focus();
+    await expect(card).toHaveAttribute("data-detent", "full");
+
+    await globalInput.fill("咖啡");
+    const coffeeOption = page.locator('amap-overview [data-place-results="global"] button[data-place-result-id="mock-poi-coffee-1"]');
+    await expect(coffeeOption).toBeVisible();
+    await coffeeOption.click();
+    await expect(card).toHaveAttribute("data-detent", "half");
 
     expect(guards.blockedAmapUrls).toEqual([]);
     expect(guards.pageErrors).toEqual([]);

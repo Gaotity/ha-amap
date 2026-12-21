@@ -122,8 +122,15 @@ function compactLitEsmPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   plugins: [compactLitEsmPlugin()],
+  ...(command === "build"
+    ? {
+        define: {
+          "process.env.NODE_ENV": JSON.stringify("production"),
+        },
+      }
+    : {}),
   build: {
     target: "es2022",
     outDir: "dist",
@@ -143,4 +150,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));
