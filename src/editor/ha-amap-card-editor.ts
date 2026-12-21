@@ -2,11 +2,13 @@ import { LitElement, css, html, nothing } from "lit";
 import {
   DEFAULT_CARD_TYPE,
   DEFAULT_DAILY_GEOCODER_CAP,
+  DEFAULT_DAILY_ROAD_SNAP_CAP,
   DEFAULT_DARK_MAP_STYLE,
   DEFAULT_GEOCODER_GRID_METERS,
   DEFAULT_HOURS_TO_SHOW,
   DEFAULT_LIGHT_MAP_STYLE,
   MAX_DAILY_GEOCODER_CAP,
+  MAX_DAILY_ROAD_SNAP_CAP,
   getHaAmapCardConfigForm,
 } from "../config/schema";
 import {
@@ -32,8 +34,8 @@ import {
 } from "./amap-diagnostics";
 
 type StrKey = "amap_key" | "security_js_code" | "dark_map_style" | "light_map_style" | "service_host";
-type NumKey = "hours_to_show" | "geocoder_grid_meters" | "geocoder_daily_cap";
-type BoolKey = "show_all" | "auto_fit" | "cluster_markers" | "enable_geocoder" | "enable_zone_edit";
+type NumKey = "hours_to_show" | "geocoder_grid_meters" | "geocoder_daily_cap" | "road_snap_daily_cap";
+type BoolKey = "show_all" | "auto_fit" | "cluster_markers" | "enable_geocoder" | "enable_road_snap" | "enable_zone_edit";
 
 const COORDS: ReadonlyArray<readonly [CoordType, string]> = [
   ["auto", "auto (自动)"],
@@ -54,6 +56,7 @@ const NUM_FIELDS: ReadonlyArray<readonly [NumKey, number, number, number, number
   ["hours_to_show", DEFAULT_HOURS_TO_SHOW, 0, 168, 1],
   ["geocoder_grid_meters", DEFAULT_GEOCODER_GRID_METERS, 10, 1000, 10],
   ["geocoder_daily_cap", DEFAULT_DAILY_GEOCODER_CAP, 0, MAX_DAILY_GEOCODER_CAP, 10],
+  ["road_snap_daily_cap", DEFAULT_DAILY_ROAD_SNAP_CAP, 0, MAX_DAILY_ROAD_SNAP_CAP, 10],
 ];
 
 const BOOL_FIELDS: ReadonlyArray<readonly [BoolKey, boolean]> = [
@@ -61,6 +64,7 @@ const BOOL_FIELDS: ReadonlyArray<readonly [BoolKey, boolean]> = [
   ["auto_fit", true],
   ["cluster_markers", true],
   ["enable_geocoder", false],
+  ["enable_road_snap", false],
   ["enable_zone_edit", false],
 ];
 

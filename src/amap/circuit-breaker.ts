@@ -62,134 +62,110 @@ function isOverLimitError(infocode: string | null, info: string | null, message:
  * Stops automatic map initialization after error sequences, over-limit errors, or high request rates.
  */
 export class MapInitCircuitBreaker {
-  private readonly now: () => number;
-  private readonly maxPerMinute: number;
-  private readonly maxConsecutiveFailures: number;
-  private readonly windowMs: number;
+  private readonly _n: () => number;
+  private readonly _mp: number;
+  private readonly _mf: number;
+  private readonly _w: number;
 
-  private state: CircuitBreakerState = "CLOSED";
-  private reason: CircuitBreakerReason = null;
-  private message: string | null = null;
-  private infocode: string | null = null;
-  private consecutiveFailures = 0;
-  private attemptTimestamps: number[] = [];
-  private lastTrigger: InitTrigger | null = null;
+  private _s: CircuitBreakerState = "CLOSED";
+  private _r: CircuitBreakerReason = null;
+  private _m: string | null = null;
+  private _i: string | null = null;
+  private _cf = 0;
+  private _at: number[] = [];
+  private _lt: InitTrigger | null = null;
 
   constructor(options: MapInitCircuitBreakerOptions = {}) {
-    this.now = options.now ?? (() => Date.now());
-    this.maxPerMinute = options.maxPerMinute ?? MAX_MAP_INIT_PER_MINUTE;
-    this.maxConsecutiveFailures = options.maxConsecutiveFailures ?? MAX_CONSECUTIVE_INIT_FAILURES;
-    this.windowMs = options.windowMs ?? INIT_RATE_WINDOW_MS;
+    this._n = options.now ?? (() => Date.now());
+    this._mp = options.maxPerMinute ?? MAX_MAP_INIT_PER_MINUTE;
+    this._mf = options.maxConsecutiveFailures ?? MAX_CONSECUTIVE_INIT_FAILURES;
+    this._w = options.windowMs ?? INIT_RATE_WINDOW_MS;
   }
 
-  private pruneExpiredAttempts(currentMs: number): void {
-    const cutoff = currentMs - this.windowMs;
-    this.attemptTimestamps = this.attemptTimestamps.filter((timestamp) => timestamp > cutoff);
+  private _pr(currentMs: number): void {
+    const cutoff = currentMs - this._w;
+    this._at = this._at.filter((t) => t > cutoff);
   }
 
-  private tripOpen(
+  private _tr(
     reason: Exclude<CircuitBreakerReason, null>,
     message: string,
     infocode: string | null = null
   ): void {
-    this.state = "OPEN";
-    this.reason = reason;
-    this.message = message;
-    this.infocode = infocode;
+    this._s = "OPEN";
+    this._r = reason;
+    this._m = message;
+    this._i = infocode;
+  }
+
+  private _chk(trigger: InitTrigger, push: boolean): boolean {
+    this._lt = trigger;
+    if (this._s === "OPEN") {
+      return false;
+    }
+    const nowMs = this._n();
+    this._pr(nowMs);
+    if (this._at.length >= this._mp) {
+      this._tr("rate_limit", `地图初始化频率过高（60 秒内已达 ${this._mp} 次上限），已暂停自动重试`);
+      return false;
+    }
+    if (push) {
+      this._at.push(nowMs);
+    }
+    return true;
   }
 
   canAttemptInit(trigger: InitTrigger = "mount"): boolean {
-    this.lastTrigger = trigger;
-    if (this.state === "OPEN") {
-      return false;
-    }
-
-    const currentMs = this.now();
-    this.pruneExpiredAttempts(currentMs);
-    if (this.attemptTimestamps.length >= this.maxPerMinute) {
-      this.tripOpen(
-        "rate_limit",
-        `地图初始化频率过高（60 秒内已达 ${this.maxPerMinute} 次上限），已暂停自动重试`
-      );
-      return false;
-    }
-    return true;
+    return this._chk(trigger, false);
   }
 
   recordAttempt(trigger: InitTrigger = "mount"): boolean {
-    this.lastTrigger = trigger;
-    if (this.state === "OPEN") {
-      return false;
-    }
-
-    const currentMs = this.now();
-    this.pruneExpiredAttempts(currentMs);
-    if (this.attemptTimestamps.length >= this.maxPerMinute) {
-      this.tripOpen(
-        "rate_limit",
-        `地图初始化频率过高（60 秒内已达 ${this.maxPerMinute} 次上限），已暂停自动重试`
-      );
-      return false;
-    }
-
-    this.attemptTimestamps.push(currentMs);
-    return true;
+    return this._chk(trigger, true);
   }
 
   recordSuccess(): void {
-    this.consecutiveFailures = 0;
+    this._cf = 0;
   }
 
   recordFailure(error?: MapInitErrorInfo | string): CircuitBreakerState {
-    this.consecutiveFailures += 1;
+    this._cf += 1;
     const { infocode, info, message } = extractErrorDetails(error);
-
     if (isOverLimitError(infocode, info, message)) {
-      this.tripOpen(
-        "over_limit",
-        "高德配额已超限（10003 / DAILY_QUERY_OVER_LIMIT），已暂停自动重试",
-        OVER_LIMIT_INFOCODE
-      );
-      return this.state;
+      this._tr("over_limit", "高德配额已超限（10003 / DAILY_QUERY_OVER_LIMIT），已暂停自动重试", OVER_LIMIT_INFOCODE);
+      return this._s;
     }
-
-    if (this.consecutiveFailures >= this.maxConsecutiveFailures) {
-      this.tripOpen(
-        "consecutive_failures",
-        message ?? `地图连续初始化失败 ${this.consecutiveFailures} 次，已暂停自动重试`,
-        infocode
-      );
+    if (this._cf >= this._mf) {
+      this._tr("consecutive_failures", message ?? `地图连续初始化失败 ${this._cf} 次，已暂停自动重试`, infocode);
     }
-
-    return this.state;
+    return this._s;
   }
 
   // Only a manual user action puts the breaker back to CLOSED.
   manualReset(): void {
-    this.state = "CLOSED";
-    this.reason = null;
-    this.message = null;
-    this.infocode = null;
-    this.consecutiveFailures = 0;
-    this.attemptTimestamps = [];
+    this._s = "CLOSED";
+    this._r = null;
+    this._m = null;
+    this._i = null;
+    this._cf = 0;
+    this._at = [];
   }
 
   getState(): CircuitBreakerState {
-    return this.state;
+    return this._s;
   }
 
   getSnapshot(): CircuitBreakerSnapshot {
-    if (this.state === "CLOSED") {
-      this.pruneExpiredAttempts(this.now());
+    if (this._s === "CLOSED") {
+      this._pr(this._n());
     }
     return {
-      state: this.state,
-      reason: this.reason,
-      message: this.message,
-      infocode: this.infocode,
-      consecutiveFailures: this.consecutiveFailures,
-      attemptsInWindow: this.attemptTimestamps.length,
-      lastTrigger: this.lastTrigger
+      state: this._s,
+      reason: this._r,
+      message: this._m,
+      infocode: this._i,
+      consecutiveFailures: this._cf,
+      attemptsInWindow: this._at.length,
+      lastTrigger: this._lt
     };
   }
 }

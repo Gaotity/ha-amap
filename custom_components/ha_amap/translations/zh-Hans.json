@@ -65,9 +65,11 @@
           "hours_to_show": "历史轨迹时长（小时）",
           "navigation_provider": "外部导航应用",
           "enable_geocoder": "启用逆地理编码",
+          "enable_road_snap": "历史轨迹贴合道路",
           "enable_zone_edit": "启用管理员地理围栏编辑",
           "geocoder_grid_meters": "逆地理缓存网格（米）",
-          "geocoder_daily_cap": "单浏览器每日逆地理上限"
+          "geocoder_daily_cap": "单浏览器每日逆地理上限",
+          "road_snap_daily_cap": "单浏览器每日贴路请求上限"
         }
       }
     }

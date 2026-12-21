@@ -15,6 +15,7 @@ export interface HarnessOptions {
   clusterMarkers: boolean;
   hoursToShow: number;
   enableGeocoder: boolean;
+  enableRoadSnap: boolean;
   enableZoneEdit: boolean;
   withReadonlyZone: boolean;
   geocoderDailyCap: number;
@@ -36,6 +37,7 @@ export const DEFAULT_HARNESS_OPTIONS: HarnessOptions = {
   clusterMarkers: true,
   hoursToShow: 24,
   enableGeocoder: false,
+  enableRoadSnap: false,
   enableZoneEdit: false,
   withReadonlyZone: false,
   geocoderDailyCap: 100,
@@ -87,6 +89,7 @@ export function parseHarnessOptionsFromSearch(search: string): HarnessOptions {
     clusterMarkers: params.get("cluster") !== "0",
     hoursToShow: Number.isFinite(hoursRaw) && hoursRaw >= 0 ? hoursRaw : 24,
     enableGeocoder: params.get("enableGeocoder") === "1",
+    enableRoadSnap: params.get("enableRoadSnap") === "1",
     enableZoneEdit: params.get("enableZoneEdit") === "1",
     withReadonlyZone: params.get("withReadonlyZone") === "1",
     geocoderDailyCap: Number.isFinite(capRaw) && capRaw >= 0 ? capRaw : 100,
@@ -699,6 +702,7 @@ export function createMockCardConfig(partialOptions: Partial<HarnessOptions> = {
     default_sheet_snap: options.defaultSheetSnap,
     hours_to_show: options.hoursToShow,
     enable_geocoder: options.enableGeocoder,
+    enable_road_snap: options.enableRoadSnap,
     enable_zone_edit: options.enableZoneEdit,
     geocoder_daily_cap: options.geocoderDailyCap,
     geocoder_grid_meters: options.geocoderGridMeters,

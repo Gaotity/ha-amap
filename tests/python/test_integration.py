@@ -272,6 +272,10 @@ class ProxyHelperTests(unittest.TestCase):
             proxy.resolve_amap_upstream_url("v3/geocode/regeo"),
             "https://restapi.amap.com/v3/geocode/regeo",
         )
+        self.assertEqual(
+            proxy.resolve_amap_upstream_url("v4/grasproad/driving"),
+            "https://restapi.amap.com/v4/grasproad/driving",
+        )
         for bad in (
             "",
             "../etc/passwd",
@@ -311,6 +315,7 @@ class WebsocketPayloadTests(unittest.TestCase):
                 const.CONF_SECURITY_JS_CODE: "test-scode",
                 const.CONF_USE_PROXY: True,
                 const.CONF_GEOCODER_DAILY_CAP: 999,
+                const.CONF_ROAD_SNAP_DAILY_CAP: 999,
             }
         )
         self.assertTrue(payload["configured"])
@@ -318,6 +323,8 @@ class WebsocketPayloadTests(unittest.TestCase):
         self.assertEqual(payload[const.CONF_SECURITY_JS_CODE], "")
         self.assertEqual(payload["service_host"], "/_AMapService")
         self.assertEqual(payload[const.CONF_GEOCODER_DAILY_CAP], 200)
+        self.assertEqual(payload[const.CONF_ROAD_SNAP_DAILY_CAP], 150)
+        self.assertTrue(payload[const.CONF_ENABLE_ROAD_SNAP])
         self.assertTrue(payload[const.CONF_ENABLE_ZONE_EDIT])
 
     def test_payload_exposes_scode_when_proxy_disabled(self) -> None:
@@ -326,12 +333,15 @@ class WebsocketPayloadTests(unittest.TestCase):
                 const.CONF_AMAP_KEY: "test-key",
                 const.CONF_SECURITY_JS_CODE: "test-scode",
                 const.CONF_USE_PROXY: False,
+                const.CONF_ENABLE_ROAD_SNAP: False,
                 const.CONF_ENABLE_ZONE_EDIT: False,
             }
         )
         self.assertTrue(payload["configured"])
         self.assertEqual(payload[const.CONF_SECURITY_JS_CODE], "test-scode")
         self.assertEqual(payload["service_host"], "")
+        self.assertFalse(payload[const.CONF_ENABLE_ROAD_SNAP])
+        self.assertEqual(payload[const.CONF_ROAD_SNAP_DAILY_CAP], 60)
         self.assertFalse(payload[const.CONF_ENABLE_ZONE_EDIT])
 
     def test_payload_unconfigured(self) -> None:

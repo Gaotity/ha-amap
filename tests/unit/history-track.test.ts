@@ -10,6 +10,7 @@ import type {
 import { parseEntities, type ParsedMapEntity } from "../../src/data/entities";
 import {
   buildGradientSegments,
+  buildLegTrackSegments,
   buildPlaybackSchedule,
   compressZoneActivity,
   fetchEntityHistory,
@@ -20,6 +21,7 @@ import {
   normalizeHistoryEntries,
   progressForTimestamp,
   type HistoryTrackPoint,
+  type HistoryTripLeg,
 } from "../../src/data/history";
 import { gcj02ToBd09, wgs84ToGcj02 } from "../../src/geo/coord-transform";
 import type { AMapMap, AMapNamespace } from "../../src/types/amap";
@@ -265,8 +267,8 @@ describe("history data and trajectory helpers", () => {
 
     const twoSegs = buildGradientSegments(makePoints(2), { isDark: true });
     expect(twoSegs).toHaveLength(16);
-    expect(twoSegs[0]!.strokeColor).toBe("#67e8f9");
-    expect(twoSegs[15]!.strokeColor).toBe("#6366f1");
+    expect(twoSegs[0]!.strokeColor).toBe("#38bdf8");
+    expect(twoSegs[15]!.strokeColor).toBe("#818cf8");
 
     const twentySegs = buildGradientSegments(makePoints(21), { isDark: true });
     expect(twentySegs).toHaveLength(20);
@@ -277,7 +279,7 @@ describe("history data and trajectory helpers", () => {
 
     const lightSegs = buildGradientSegments(makePoints(45), { isDark: false });
     expect(lightSegs).toHaveLength(24);
-    expect(lightSegs[0]!.strokeColor).toBe("#06b6d4");
+    expect(lightSegs[0]!.strokeColor).toBe("#0ea5e9");
     expect(lightSegs[23]!.strokeColor).toBe("#4f46e5");
     for (let i = 0; i < lightSegs.length - 1; i += 1) {
       expect(lightSegs[i]!.path.at(-1)).toEqual(lightSegs[i + 1]!.path[0]);
@@ -525,12 +527,14 @@ describe("AmapTrackLayer", () => {
 
     expect(polylineInstances).toHaveLength(19);
     expect(polylineInstances[0]!.opts.showDir).toBe(true);
-    expect(polylineInstances[0]!.opts.strokeWeight).toBe(7);
-    expect(polylineInstances[0]!.opts.strokeOpacity).toBe(0.92);
+    expect(polylineInstances[0]!.opts.strokeWeight).toBe(5);
+    expect(polylineInstances[0]!.opts.strokeOpacity).toBe(0.86);
+    expect(polylineInstances[0]!.opts.isOutline).toBe(true);
+    expect(polylineInstances[0]!.opts.borderWeight).toBe(1.5);
     expect(polylineInstances[0]!.opts.lineJoin).toBe("round");
     expect(polylineInstances[0]!.opts.lineCap).toBe("round");
-    expect(polylineInstances[0]!.opts.zIndex).toBe(45);
-    expect(polylineInstances[18]!.opts.zIndex).toBe(63);
+    expect(polylineInstances[0]!.opts.zIndex).toBe(55);
+    expect(polylineInstances[18]!.opts.zIndex).toBe(73);
     expect(polylineInstances[0]!.opts.extData).toBe("track:segment");
     expect(add).toHaveBeenCalledTimes(1);
 
@@ -583,6 +587,84 @@ describe("AmapTrackLayer", () => {
     expect(markerInstances).toHaveLength(2);
     layer.setPlaybackSample(mockAmap, mockMap, null);
     expect(remove).toHaveBeenLastCalledWith(markerInstances[1]);
+  });
+
+  it("styles multi-leg tracks with dimmed older legs, focused leg soloing, and in-place style updates", () => {
+    const leg0Pts = makePoints(6, 1_700_000_000_000, 60_000);
+    const leg1Pts = makePoints(6, 1_700_003_600_000, 60_000);
+    const legs: HistoryTripLeg[] = [
+      { index: 0, startMs: leg0Pts[0]!.timestampMs, endMs: leg0Pts[5]!.timestampMs, distanceMeters: 1200, points: leg0Pts },
+      { index: 1, startMs: leg1Pts[0]!.timestampMs, endMs: leg1Pts[5]!.timestampMs, distanceMeters: 1200, points: leg1Pts },
+    ];
+
+    const defaultSegs = buildLegTrackSegments(legs, { isDark: true });
+    const olderSegs = defaultSegs.filter((s) => s.legIndex === 0);
+    const latestSegs = defaultSegs.filter((s) => s.legIndex === 1);
+    expect(olderSegs.length).toBeGreaterThanOrEqual(2);
+    expect(latestSegs.length).toBeGreaterThanOrEqual(2);
+    expect(olderSegs.every((s) => s.showDir === false && s.strokeOpacity === 0.28)).toBe(true);
+    expect(latestSegs.every((s) => s.showDir === true && s.strokeOpacity === 0.86)).toBe(true);
+
+    const focusedSegs = buildLegTrackSegments(legs, { isDark: true, focusedLegIndex: 0 });
+    expect(focusedSegs.filter((s) => s.legIndex === 0).every((s) => s.showDir === true && s.strokeOpacity === 0.86)).toBe(true);
+    expect(focusedSegs.filter((s) => s.legIndex === 1).every((s) => s.showDir === false && s.strokeOpacity === 0.15)).toBe(true);
+
+    const midTs = Math.round((leg1Pts[0]!.timestampMs + leg1Pts[5]!.timestampMs) / 2);
+    const playSegs = buildLegTrackSegments(legs, { isDark: true, activeTimestampMs: midTs });
+    expect(playSegs.some((s) => s.legIndex === 1 && s.strokeOpacity === 0.9)).toBe(true);
+    expect(playSegs.some((s) => s.legIndex === 1 && s.strokeOpacity === 0.32 && s.showDir === false)).toBe(true);
+
+    const setOptionsCalls: Array<Record<string, unknown>> = [];
+    class MockPolyline {
+      setOptions = (opts: Record<string, unknown>) => setOptionsCalls.push(opts);
+    }
+    const mockMap = { add: vi.fn(), remove: vi.fn() } as unknown as AMapMap;
+    const mockAmap = { Polyline: MockPolyline } as unknown as AMapNamespace;
+    const layer = new AmapTrackLayer();
+    layer.setTrack(mockAmap, mockMap, defaultSegs);
+    layer.updateSegmentStyles(focusedSegs);
+    expect(setOptionsCalls).toHaveLength(focusedSegs.length);
+    expect(setOptionsCalls[0]!.showDir).toBe(true);
+    expect(setOptionsCalls[0]!.strokeStyle).toBe("solid");
+    expect(layer.getPolylinesForLeg(0)).toHaveLength(olderSegs.length);
+    expect(layer.getPolylinesForLeg(1)).toHaveLength(latestSegs.length);
+
+    // Blackout gap segments (>3500 m and >8 min) render dashed with 0.55 opacity.
+    const gapBase = 1_700_000_000_000;
+    const gapAnchors: HistoryTrackPoint[] = [
+      { ...makePoints(1, gapBase, 0)[0]!, gcjLng: 116.3, gcjLat: 39.9 },
+      { ...makePoints(1, gapBase + 60_000, 0)[0]!, gcjLng: 116.306, gcjLat: 39.9 },
+      { ...makePoints(1, gapBase + 25 * 60_000, 0)[0]!, gcjLng: 116.364, gcjLat: 39.9 },
+    ];
+    const gapSegs = buildLegTrackSegments([
+      {
+        index: 0,
+        startMs: gapBase,
+        endMs: gapBase + 25 * 60_000,
+        distanceMeters: 5470,
+        anchors: gapAnchors,
+        points: gapAnchors,
+      },
+    ]);
+    const dashed = gapSegs.filter((s) => s.strokeStyle === "dashed");
+    const solid = gapSegs.filter((s) => s.strokeStyle === "solid");
+    expect(dashed.length).toBeGreaterThan(0);
+    expect(solid.length).toBeGreaterThan(0);
+    expect(dashed.every((s) => s.strokeOpacity === 0.55 && s.showDir === false)).toBe(true);
+
+    const created: Array<Record<string, unknown>> = [];
+    const updated: Array<Record<string, unknown>> = [];
+    class StylePolyline {
+      constructor(opts: Record<string, unknown>) {
+        created.push(opts);
+      }
+      setOptions = (opts: Record<string, unknown>) => updated.push(opts);
+    }
+    const gapLayer = new AmapTrackLayer();
+    gapLayer.setTrack({ Polyline: StylePolyline } as unknown as AMapNamespace, mockMap, gapSegs);
+    expect(created.some((o) => o.strokeStyle === "dashed")).toBe(true);
+    gapLayer.updateSegmentStyles(gapSegs);
+    expect(updated.some((o) => o.strokeStyle === "dashed")).toBe(true);
   });
 });
 
@@ -741,7 +823,7 @@ describe("<amap-timeline>", () => {
     // Reset stops and emits null sample
     (el.shadowRoot!.querySelector('[data-action="timeline-reset"]') as HTMLButtonElement).click();
     await el.updateComplete;
-    expect(samples.at(-1)).toEqual({ sample: null });
+    expect(samples.at(-1)).toMatchObject({ sample: null });
     expect(slider.value).toBe("0");
 
     // Start playback again and verify entityId change + disconnect cancel rAF

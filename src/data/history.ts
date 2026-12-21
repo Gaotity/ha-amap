@@ -1,5 +1,6 @@
 import { haversineDistanceMeters, toGcj02, toWgs84 } from "../geo/coord-transform";
-import type { CoordType, HomeAssistant } from "../types/config";
+import { fitCentripetalTrack, isBlackoutGap, ptDist } from "../geo/spline";
+import type { HomeAssistant } from "../types/config";
 import type { ParsedMapEntity } from "./entities";
 
 export interface HistoryTrackPoint {
@@ -10,9 +11,20 @@ export interface HistoryTrackPoint {
   gcjLat: number;
   wgsLng: number;
   wgsLat: number;
+  gpsAccuracy?: number | null;
   state: string;
   zoneId: string | null;
   zoneLabel: string | null;
+  uncertainGap?: boolean;
+}
+
+export interface HistoryTripLeg {
+  index: number;
+  startMs: number;
+  endMs: number;
+  distanceMeters: number;
+  points: HistoryTrackPoint[];
+  anchors?: HistoryTrackPoint[];
 }
 
 export interface TrackSegment {
@@ -21,6 +33,16 @@ export interface TrackSegment {
   strokeColor: string;
   startMs: number;
   endMs: number;
+  legIndex?: number;
+  legCount?: number;
+  strokeWeight?: number;
+  strokeOpacity?: number;
+  strokeStyle?: "solid" | "dashed";
+  showDir?: boolean;
+  isOutline?: boolean;
+  outlineColor?: string;
+  borderWeight?: number;
+  zIndex?: number;
 }
 
 export interface ZoneActivityItem {
@@ -55,6 +77,7 @@ export interface EntityHistoryResult {
   hours: number;
   disabled: boolean;
   points: HistoryTrackPoint[];
+  legs: HistoryTripLeg[];
   segments: TrackSegment[];
   zoneActivity: ZoneActivityItem[];
   fetchedAtMs: number;
@@ -90,6 +113,11 @@ export interface BuildGradientSegmentsOptions {
   isDark?: boolean;
 }
 
+export interface BuildLegTrackSegmentsOptions extends BuildGradientSegmentsOptions {
+  focusedLegIndex?: number | null;
+  activeTimestampMs?: number | null;
+}
+
 interface ResolvedPlace {
   placeKey: string;
   zoneId: string | null;
@@ -100,32 +128,36 @@ interface ResolvedPlace {
   zoneGcjLat: number | null;
 }
 
-const DARK_STOPS = ["#67e8f9", "#03a9f4", "#6366f1"] as const;
-const LIGHT_STOPS = ["#06b6d4", "#0284c7", "#4f46e5"] as const;
+const DARK_STOPS = ["#38bdf8", "#2563eb", "#818cf8"] as const;
+const LIGHT_STOPS = ["#0ea5e9", "#0284c7", "#4f46e5"] as const;
+const DARK_MUTED = "#475569";
+const LIGHT_MUTED = "#94a3b8";
+const DARK_OUTLINE = "#0b1120";
+const LIGHT_OUTLINE = "#ffffff";
 const AWAY_COLOR = "#64748b";
 const HOME_COLOR = "#03a9f4";
 const MS_PER_HOUR = 3_600_000;
 const STATIONARY_STEP_METERS = 20;
 const MAX_DWELL_WEIGHT_RATIO = 0.04;
 const DWELL_FULL_PAUSE_MS = 30 * 60_000;
+const DWELL_CLUSTER_MS = 5 * 60_000;
+const DWELL_RADIUS_M = 45;
+const DWELL_ZONE_RADIUS_M = 250;
+const GAP_SPLIT_MS = 10 * 60_000;
+const MIN_LEG_METERS = 45;
 
-function isRec(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
-}
+const isFin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+const isRec = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
 function parseTs(raw: Record<string, unknown>): number | null {
-  if (typeof raw.lu === "number" && Number.isFinite(raw.lu)) {
+  if (isFin(raw.lu)) {
     return Math.round(raw.lu * 1000);
   }
-  if (typeof raw.lc === "number" && Number.isFinite(raw.lc)) {
+  if (isFin(raw.lc)) {
     return Math.round(raw.lc * 1000);
   }
-  const iso =
-    typeof raw.last_updated === "string" && raw.last_updated
-      ? raw.last_updated
-      : typeof raw.last_changed === "string" && raw.last_changed
-        ? raw.last_changed
-        : "";
+  const iso = isStr(raw.last_updated) ? raw.last_updated : isStr(raw.last_changed) ? raw.last_changed : "";
   if (iso) {
     const ms = Date.parse(iso);
     if (Number.isFinite(ms)) {
@@ -133,7 +165,7 @@ function parseTs(raw: Record<string, unknown>): number | null {
     }
   }
   const num = typeof raw.last_updated === "number" ? raw.last_updated : raw.last_changed;
-  return typeof num === "number" && Number.isFinite(num) ? num : null;
+  return isFin(num) ? num : null;
 }
 
 /** Normalizes compressed and full Home Assistant history entries in ascending time sequence. */
@@ -159,20 +191,7 @@ export function normalizeHistoryEntries(rawEntries: unknown[]): NormalizedHistor
 function validCoords(attrs: Record<string, unknown>): [number, number] | null {
   const lat = attrs.latitude;
   const lng = attrs.longitude;
-  if (
-    typeof lat !== "number" ||
-    typeof lng !== "number" ||
-    !Number.isFinite(lat) ||
-    !Number.isFinite(lng) ||
-    lat < -90 ||
-    lat > 90 ||
-    lng < -180 ||
-    lng > 180 ||
-    (lat === 0 && lng === 0)
-  ) {
-    return null;
-  }
-  return [lng, lat];
+  return isFin(lat) && isFin(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 && (lat !== 0 || lng !== 0) ? [lng, lat] : null;
 }
 
 function zonePlace(z: ParsedMapEntity): ResolvedPlace {
@@ -187,283 +206,437 @@ function zonePlace(z: ParsedMapEntity): ResolvedPlace {
   };
 }
 
-function statePlace(placeKey: string, label: string, zoneColor = AWAY_COLOR, zoneLabel: string | null = null): ResolvedPlace {
-  return { placeKey, zoneId: null, zoneLabel, label, zoneColor, zoneGcjLng: null, zoneGcjLat: null };
-}
+const STATE_LABELS: Record<string, string> = { not_home: "离家", unavailable: "不可用", unknown: "未知" };
+const statePlace = (placeKey: string, label: string, zoneColor = AWAY_COLOR, zoneLabel: string | null = null): ResolvedPlace => ({
+  placeKey, zoneId: null, zoneLabel, label, zoneColor, zoneGcjLng: null, zoneGcjLat: null,
+});
 
 function resolvePlace(state: string, gcj: [number, number] | null, zones: ParsedMapEntity[]): ResolvedPlace {
   const trimmed = state.trim();
   const lower = trimmed.toLowerCase();
-  const special = lower === "home" || lower === "not_home" || lower === "unavailable" || lower === "unknown";
-
-  if (trimmed && !special) {
-    const byState = zones.find((z) => {
-      const slug = z.entityId.startsWith("zone.") ? z.entityId.slice(5).toLowerCase() : z.entityId.toLowerCase();
-      return (
-        z.displayName.toLowerCase() === lower ||
-        z.rawName.toLowerCase() === lower ||
-        z.entityId.toLowerCase() === lower ||
-        slug === lower
-      );
-    });
-    if (byState) {
-      return zonePlace(byState);
-    }
+  if (trimmed && lower !== "home" && !STATE_LABELS[lower]) {
+    const byState = zones.find((z) => [z.displayName, z.rawName, z.entityId, z.entityId.replace(/^zone\./, "")].some((s) => s.toLowerCase() === lower));
+    if (byState) return zonePlace(byState);
   }
-
   if (trimmed === "home") {
     const home = zones.find((z) => z.entityId === "zone.home");
     return home ? zonePlace(home) : statePlace("state:home", "家", HOME_COLOR, "家");
   }
-
   if (gcj) {
     let best: ParsedMapEntity | null = null;
     for (const z of zones) {
-      if (!z.hasLocation || z.gcjLng === null || z.gcjLat === null) {
-        continue;
-      }
-      if (haversineDistanceMeters(gcj[0], gcj[1], z.gcjLng, z.gcjLat) <= z.radius) {
-        if (!best || z.radius < best.radius || (z.radius === best.radius && z.entityId === "zone.home")) {
-          best = z;
-        }
+      if (z.hasLocation && z.gcjLng !== null && z.gcjLat !== null && haversineDistanceMeters(gcj[0], gcj[1], z.gcjLng, z.gcjLat) <= z.radius && (!best || z.radius < best.radius || (z.radius === best.radius && z.entityId === "zone.home"))) {
+        best = z;
       }
     }
-    if (best) {
-      return zonePlace(best);
-    }
+    if (best) return zonePlace(best);
   }
-
-  if (trimmed === "not_home") {
-    return statePlace("state:not_home", "离家");
-  }
-  if (trimmed === "unavailable") {
-    return statePlace("state:unavailable", "不可用");
-  }
-  if (trimmed === "unknown" || !trimmed) {
-    return statePlace("state:unknown", "未知");
-  }
-  return statePlace(`state:${trimmed}`, trimmed);
+  const key = trimmed || "unknown";
+  return statePlace(`state:${key}`, STATE_LABELS[key] ?? key);
 }
 
-function buildActivityItems<T extends { startMs: number; lastMs: number }>(
+function pushAct<T extends { k: string; startMs: number; lastMs: number }>(groups: T[], item: T): T | undefined {
+  const last = groups[groups.length - 1];
+  if (last && last.k === item.k) {
+    last.lastMs = item.lastMs;
+    return last;
+  }
+  groups.push(item);
+  return undefined;
+}
+
+function buildActivityItems<T extends { k: string; label: string; zoneId: string | null; zoneColor: string; startMs: number; lastMs: number; lng: number | null; lat: number | null }>(
   groups: T[],
-  nowMs: number | undefined,
-  mapItem: (group: T, endMs: number, durationMs: number, isCurrent: boolean) => ZoneActivityItem,
+  keyPrefix: string,
+  nowMs?: number,
 ): ZoneActivityItem[] {
   return groups
     .map((g, i) => {
       const next = groups[i + 1];
-      const isCurrent = i === groups.length - 1;
       const endMs = next ? next.startMs : Math.max(g.lastMs, nowMs ?? g.lastMs);
-      return mapItem(g, endMs, Math.max(0, endMs - g.startMs), isCurrent);
+      return {
+        key: `${keyPrefix}${g.k}:${g.startMs}`,
+        zoneId: g.zoneId,
+        label: g.label,
+        zoneColor: g.zoneColor,
+        startMs: g.startMs,
+        endMs,
+        durationMs: Math.max(0, endMs - g.startMs),
+        isCurrent: i === groups.length - 1,
+        gcjLng: g.lng,
+        gcjLat: g.lat,
+      };
     })
     .reverse();
-}
-
-function compressZoneEntity(
-  entity: ParsedMapEntity,
-  entries: NormalizedHistoryEntry[],
-  nowMs?: number,
-  entityNames?: Record<string, string>,
-): ZoneActivityItem[] {
-  const groups: Array<{ k: string; label: string; startMs: number; lastMs: number }> = [];
-  for (const entry of entries) {
-    let snap: { k: string; label: string } | null = null;
-    const persons = entry.attributes.persons;
-    if (Array.isArray(persons)) {
-      const ids = [...new Set(persons.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()))].sort();
-      snap =
-        ids.length === 0
-          ? { k: "persons:", label: "此地无人" }
-          : {
-              k: `persons:${ids.join(",")}`,
-              label: `${ids.length} 人（${ids.map((id) => entityNames?.[id] || (id.startsWith("person.") ? id.slice(7) : id)).join("、")}）`,
-            };
-    } else {
-      const t = entry.state.trim();
-      const cnt = Number(t);
-      if (t && t !== "unavailable" && t !== "unknown" && Number.isFinite(cnt) && cnt >= 0) {
-        const r = Math.round(cnt);
-        snap = { k: `count:${r}`, label: r === 0 ? "此地无人" : `${r} 人` };
-      }
-    }
-    if (!snap) {
-      continue;
-    }
-    const last = groups[groups.length - 1];
-    if (last && last.k === snap.k) {
-      last.lastMs = entry.timestampMs;
-    } else {
-      groups.push({ k: snap.k, label: snap.label, startMs: entry.timestampMs, lastMs: entry.timestampMs });
-    }
-  }
-
-  return buildActivityItems(groups, nowMs, (g, endMs, durationMs, isCurrent) => ({
-    key: `${entity.entityId}:${g.k}:${g.startMs}`,
-    zoneId: entity.entityId,
-    label: g.label,
-    zoneColor: entity.zoneColor,
-    startMs: g.startMs,
-    endMs,
-    durationMs,
-    isCurrent,
-    gcjLng: entity.gcjLng,
-    gcjLat: entity.gcjLat,
-  }));
-}
-
-function compressTracker(
-  coordType: CoordType,
-  entries: NormalizedHistoryEntry[],
-  zones: ParsedMapEntity[],
-  nowMs?: number,
-): ZoneActivityItem[] {
-  const groups: Array<{ place: ResolvedPlace; startMs: number; lastMs: number; lng: number | null; lat: number | null }> = [];
-  for (const entry of entries) {
-    const raw = validCoords(entry.attributes);
-    const gcj = raw ? toGcj02(raw[0], raw[1], coordType) : null;
-    if (!gcj && (entry.state === "unavailable" || entry.state === "unknown" || entry.state === "")) {
-      continue;
-    }
-    const place = resolvePlace(entry.state, gcj, zones);
-    const lng = gcj ? gcj[0] : place.zoneGcjLng;
-    const lat = gcj ? gcj[1] : place.zoneGcjLat;
-    const last = groups[groups.length - 1];
-    if (last && last.place.placeKey === place.placeKey) {
-      last.lastMs = entry.timestampMs;
-      if (last.lng === null && lng !== null) {
-        last.lng = lng;
-        last.lat = lat;
-      }
-    } else {
-      groups.push({ place, startMs: entry.timestampMs, lastMs: entry.timestampMs, lng, lat });
-    }
-  }
-
-  return buildActivityItems(groups, nowMs, (g, endMs, durationMs, isCurrent) => ({
-    key: `${g.place.placeKey}:${g.startMs}`,
-    zoneId: g.place.zoneId,
-    label: g.place.label,
-    zoneColor: g.place.zoneColor,
-    startMs: g.startMs,
-    endMs,
-    durationMs,
-    isCurrent,
-    gcjLng: g.lng ?? g.place.zoneGcjLng,
-    gcjLat: g.lat ?? g.place.zoneGcjLat,
-  }));
 }
 
 /** Merges adjacent history entries with the same location or occupancy state, newest first. */
 export function compressZoneActivity(params: CompressZoneActivityParams): ZoneActivityItem[] {
   const sorted = [...params.entries].sort((a, b) => a.timestampMs - b.timestampMs);
-  return params.entity.domain === "zone"
-    ? compressZoneEntity(params.entity, sorted, params.nowMs, params.entityNames)
-    : compressTracker(params.entity.coordType, sorted, params.zones, params.nowMs);
+  const { entity, zones, nowMs, entityNames } = params;
+  const groups: Array<{ k: string; label: string; zoneId: string | null; zoneColor: string; startMs: number; lastMs: number; lng: number | null; lat: number | null }> = [];
+  if (entity.domain === "zone") {
+    for (const e of sorted) {
+      let snap: [string, string] | null = null;
+      const persons = e.attributes.persons;
+      if (Array.isArray(persons)) {
+        const ids = [...new Set(persons.map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean))].sort();
+        snap = ids.length ? [`persons:${ids.join(",")}`, `${ids.length} 人（${ids.map((id) => entityNames?.[id] || id.replace(/^person\./, "")).join("、")}）`] : ["persons:", "此地无人"];
+      } else {
+        const t = e.state.trim(), r = Math.round(Number(t));
+        if (t && t !== "unavailable" && t !== "unknown" && Number.isFinite(Number(t)) && Number(t) >= 0) {
+          snap = [`count:${r}`, r ? `${r} 人` : "此地无人"];
+        }
+      }
+      if (snap) pushAct(groups, { k: snap[0], label: snap[1], zoneId: entity.entityId, zoneColor: entity.zoneColor, startMs: e.timestampMs, lastMs: e.timestampMs, lng: entity.gcjLng, lat: entity.gcjLat });
+    }
+    return buildActivityItems(groups, `${entity.entityId}:`, nowMs);
+  }
+  for (const e of sorted) {
+    const raw = validCoords(e.attributes);
+    const gcj = raw ? toGcj02(raw[0], raw[1], entity.coordType) : null;
+    if (!gcj && (e.state === "unavailable" || e.state === "unknown" || !e.state)) continue;
+    const p = resolvePlace(e.state, gcj, zones);
+    const lng = gcj ? gcj[0] : p.zoneGcjLng, lat = gcj ? gcj[1] : p.zoneGcjLat;
+    const prev = pushAct(groups, { k: p.placeKey, label: p.label, zoneId: p.zoneId, zoneColor: p.zoneColor, startMs: e.timestampMs, lastMs: e.timestampMs, lng, lat });
+    if (prev && prev.lng === null && lng !== null) {
+      prev.lng = lng;
+      prev.lat = lat;
+    }
+  }
+  return buildActivityItems(groups, "", nowMs);
 }
+
+const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
+const hex2 = (a: number, b: number, f: number) => Math.round(clamp(a + (b - a) * f, 0, 255)).toString(16).padStart(2, "0");
 
 function interpColor(stops: readonly [string, string, string], ratio: number): string {
-  const t = Math.max(0, Math.min(1, ratio));
+  const t = clamp(ratio);
   const [a, b, f] = t <= 0.5 ? [stops[0], stops[1], t * 2] : [stops[1], stops[2], (t - 0.5) * 2];
-  const p = (h: string) => Number.parseInt(h.slice(1), 16);
-  const c1 = p(a);
-  const c2 = p(b);
-  const hex = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
-  return `#${hex(((c1 >> 16) & 255) + (((c2 >> 16) & 255) - ((c1 >> 16) & 255)) * f)}${hex(((c1 >> 8) & 255) + (((c2 >> 8) & 255) - ((c1 >> 8) & 255)) * f)}${hex((c1 & 255) + ((c2 & 255) - (c1 & 255)) * f)}`;
+  const c1 = Number.parseInt(a.slice(1), 16);
+  const c2 = Number.parseInt(b.slice(1), 16);
+  return `#${hex2((c1 >> 16) & 255, (c2 >> 16) & 255, f)}${hex2((c1 >> 8) & 255, (c2 >> 8) & 255, f)}${hex2(c1 & 255, c2 & 255, f)}`;
 }
 
-function sampleAtT(
-  points: HistoryTrackPoint[],
-  normP: number[],
-  t: number,
-): { coord: [number, number]; firstIdx: number; ms: number } {
-  const lastIdx = points.length - 1;
-  if (t <= 0) {
-    return { coord: [points[0]!.gcjLng, points[0]!.gcjLat], firstIdx: 0, ms: points[0]!.timestampMs };
+function legDist(points: HistoryTrackPoint[]): number {
+  let d = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    d += ptDist(points[i - 1]!, points[i]!);
   }
-  if (t >= 1) {
-    return {
-      coord: [points[lastIdx]!.gcjLng, points[lastIdx]!.gcjLat],
-      firstIdx: lastIdx,
-      ms: points[lastIdx]!.timestampMs,
-    };
+  return d;
+}
+
+/** Removes coarse cellular jumps and single-point V-spikes and keeps endpoints. */
+export function cleanTrackPoints(points: HistoryTrackPoint[]): HistoryTrackPoint[] {
+  if (points.length <= 2) {
+    return points.slice();
   }
-  let idx = 0;
-  while (idx < lastIdx && normP[idx]! < t) {
-    idx += 1;
+  const out: HistoryTrackPoint[] = [points[0]!];
+  const isAcc = (p: HistoryTrackPoint) => isFin(p.gpsAccuracy) && p.gpsAccuracy <= 100;
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const prev = out[out.length - 1]!;
+    const cur = points[i]!;
+    const next = points[i + 1]!;
+    const d1 = ptDist(prev, cur);
+    const d2 = ptDist(cur, next);
+    const dSpan = ptDist(prev, next);
+    const minJump = Math.min(d1, d2);
+    const coarse = isFin(cur.gpsAccuracy) && cur.gpsAccuracy > 160 && (isAcc(prev) || isAcc(next)) && dSpan < minJump * 0.8;
+    const vSpike = next.timestampMs - prev.timestampMs <= GAP_SPLIT_MS && d1 > 350 && d2 > 350 && dSpan < Math.min(120, 0.25 * minJump);
+    if (!coarse && !vSpike) {
+      out.push(cur);
+    }
   }
-  const curT = normP[idx]!;
-  const cur = points[idx]!;
-  if (idx === 0 || curT === t) {
-    return { coord: [cur.gcjLng, cur.gcjLat], firstIdx: idx, ms: cur.timestampMs };
+  out.push(points[points.length - 1]!);
+  return out;
+}
+
+function sameDwell(anchor: HistoryTrackPoint, candidate: HistoryTrackPoint): boolean {
+  const d = ptDist(anchor, candidate);
+  if (d <= DWELL_RADIUS_M) {
+    return true;
   }
-  const prev = points[idx - 1]!;
-  const prevT = normP[idx - 1]!;
-  const a = curT > prevT ? (t - prevT) / (curT - prevT) : 0;
+  return anchor.zoneId !== null && anchor.zoneId === candidate.zoneId && d <= DWELL_ZONE_RADIUS_M;
+}
+
+/** Splits a cleaned track into moving trip legs between stationary stays. */
+export function splitTrackIntoLegs(points: HistoryTrackPoint[]): HistoryTripLeg[] {
+  const n = points.length;
+  if (n < 2) {
+    return [];
+  }
+  const legs: HistoryTripLeg[] = [];
+  let cur: HistoryTrackPoint[] = [];
+  const mkLeg = (index: number, raw: HistoryTrackPoint[], distanceMeters: number): HistoryTripLeg => ({
+    index,
+    startMs: raw[0]!.timestampMs,
+    endMs: raw[raw.length - 1]!.timestampMs,
+    distanceMeters,
+    anchors: raw,
+    points: fitCentripetalTrack(raw),
+  });
+  const flush = () => {
+    if (cur.length >= 2) {
+      const distanceMeters = legDist(cur);
+      if (distanceMeters >= MIN_LEG_METERS) {
+        legs.push(mkLeg(legs.length, cur, distanceMeters));
+      }
+    }
+    cur = [];
+  };
+
+  let i = 0;
+  while (i < n) {
+    const anchor = points[i]!;
+    let end = i;
+    while (end + 1 < n && sameDwell(anchor, points[end + 1]!)) {
+      end += 1;
+    }
+    if (end > i && points[end]!.timestampMs - anchor.timestampMs >= DWELL_CLUSTER_MS) {
+      if (cur.length > 0) {
+        cur.push(anchor);
+        flush();
+      }
+      cur = [points[end]!];
+      i = end + 1;
+      continue;
+    }
+    cur.push(anchor);
+    if (i > 0 && i < n - 1) {
+      const next = points[i + 1]!;
+      const dt = next.timestampMs - anchor.timestampMs;
+      if (dt >= GAP_SPLIT_MS && cur.length >= 2) {
+        const speedMph = ptDist(anchor, next) / (dt / MS_PER_HOUR);
+        const zoneSwitch = anchor.zoneId !== null && next.zoneId !== anchor.zoneId;
+        if (zoneSwitch || speedMph < 1_500) {
+          flush();
+          cur = [anchor];
+        }
+      }
+    }
+    i += 1;
+  }
+  flush();
+
+  if (legs.length === 0) {
+    const total = legDist(points);
+    if (total > 0) {
+      legs.push(mkLeg(0, points.slice(), total));
+    }
+  }
+  return legs;
+}
+
+/** Flattens trip legs into one monotonic track point array without adjacent duplicates. */
+export function reassembleTrackPoints(
+  legs: HistoryTripLeg[],
+  fallbackPoints: HistoryTrackPoint[] = [],
+): HistoryTrackPoint[] {
+  if (legs.length === 0) {
+    return fallbackPoints.slice();
+  }
+  const out: HistoryTrackPoint[] = [];
+  for (const leg of legs) {
+    for (const pt of leg.points) {
+      const last = out[out.length - 1];
+      if (
+        last
+        && last.timestampMs === pt.timestampMs
+        && Math.abs(last.gcjLng - pt.gcjLng) < 1e-7
+        && Math.abs(last.gcjLat - pt.gcjLat) < 1e-7
+      ) {
+        continue;
+      }
+      out.push(pt);
+    }
+  }
+  return out.length >= 2 ? out : fallbackPoints.slice();
+}
+
+function sliceGradient(points: HistoryTrackPoint[], count: number, stops: readonly [string, string, string]): TrackSegment[] {
+  const n = points.length;
+  const startMs = points[0]!.timestampMs;
+  const endMs = points[n - 1]!.timestampMs;
+  const spanMs = endMs - startMs;
+  const cum = [0];
+  for (let i = 1; i < n; i += 1) cum.push(cum[i - 1]! + ptDist(points[i - 1]!, points[i]!));
+  const totalDist = cum[n - 1]!;
+  const normT = totalDist > 1 ? cum.map((d) => d / totalDist) : points.map((p, i) => (spanMs > 0 ? (p.timestampMs - startMs) / spanMs : i / (n - 1)));
+  const bounds = Array.from({ length: count + 1 }, (_, k) => {
+    const t = k / count;
+    if (k === 0) return { c: [points[0]!.gcjLng, points[0]!.gcjLat] as [number, number], fi: 0, ms: startMs };
+    if (k === count) return { c: [points[n - 1]!.gcjLng, points[n - 1]!.gcjLat] as [number, number], fi: n - 1, ms: endMs };
+    let i = 0;
+    while (i < n - 1 && normT[i]! < t) i += 1;
+    const cur = points[i]!, prev = points[Math.max(0, i - 1)]!;
+    const a = i > 0 && normT[i]! > normT[i - 1]! ? (t - normT[i - 1]!) / (normT[i]! - normT[i - 1]!) : 0;
+    return i === 0 || normT[i] === t
+      ? { c: [cur.gcjLng, cur.gcjLat] as [number, number], fi: i, ms: cur.timestampMs }
+      : { c: [prev.gcjLng + (cur.gcjLng - prev.gcjLng) * a, prev.gcjLat + (cur.gcjLat - prev.gcjLat) * a] as [number, number], fi: i, ms: Math.round(prev.timestampMs + (cur.timestampMs - prev.timestampMs) * a) };
+  });
+  return Array.from({ length: count }, (_, k) => {
+    const t0 = k / count, t1 = (k + 1) / count, b0 = bounds[k]!, b1 = bounds[k + 1]!;
+    const path: [number, number][] = [b0.c];
+    for (let i = 1; i < n - 1; i += 1) {
+      const pt = normT[i]!;
+      if (pt < t1 && (pt > t0 || (pt === t0 && i > b0.fi))) path.push([points[i]!.gcjLng, points[i]!.gcjLat]);
+    }
+    path.push(b1.c);
+    return { index: k, path, strokeColor: interpColor(stops, count > 1 ? k / (count - 1) : 0), startMs: b0.ms, endMs: b1.ms };
+  });
+}
+
+function styleSeg(
+  s: TrackSegment,
+  index: number,
+  legIndex: number,
+  legCount: number,
+  strokeWeight: number,
+  strokeOpacity: number,
+  strokeStyle: "solid" | "dashed",
+  solid: boolean,
+  strokeColor: string,
+  outlineColor: string,
+  zBase: number,
+): TrackSegment {
   return {
-    coord: [prev.gcjLng + (cur.gcjLng - prev.gcjLng) * a, prev.gcjLat + (cur.gcjLat - prev.gcjLat) * a],
-    firstIdx: idx,
-    ms: Math.round(prev.timestampMs + (cur.timestampMs - prev.timestampMs) * a),
+    ...s,
+    index,
+    legIndex,
+    legCount,
+    strokeColor,
+    strokeWeight,
+    strokeOpacity,
+    strokeStyle,
+    showDir: solid,
+    isOutline: solid,
+    outlineColor,
+    borderWeight: solid ? 1.5 : 0,
+    zIndex: zBase + index,
   };
 }
 
-/** Divides a track into 16 to 24 adjacent color segments paced by spatial distance. */
+/** Divides a track into 16 to 24 adjacent color segments by spatial distance. */
 export function buildGradientSegments(points: HistoryTrackPoint[], options: BuildGradientSegmentsOptions = {}): TrackSegment[] {
   if (points.length < 2) {
     return [];
   }
+  const isDark = options.isDark ?? true;
   const count = Math.max(options.minSegments ?? 16, Math.min(options.maxSegments ?? 24, points.length - 1));
-  const stops = (options.isDark ?? true) ? DARK_STOPS : LIGHT_STOPS;
-  const startMs = points[0]!.timestampMs;
-  const endMs = points[points.length - 1]!.timestampMs;
-  const spanMs = endMs - startMs;
-  const cumDist: number[] = [0];
-  for (let i = 1; i < points.length; i += 1) {
-    const prev = points[i - 1]!;
-    const cur = points[i]!;
-    cumDist.push(
-      cumDist[i - 1]! + haversineDistanceMeters(prev.gcjLng, prev.gcjLat, cur.gcjLng, cur.gcjLat),
-    );
+  const outlineColor = isDark ? DARK_OUTLINE : LIGHT_OUTLINE;
+  return sliceGradient(points, count, isDark ? DARK_STOPS : LIGHT_STOPS).map((seg) =>
+    styleSeg(seg, seg.index, 0, 1, 5, 0.86, "solid", true, seg.strokeColor, outlineColor, 55),
+  );
+}
+
+function allocateLegSegments(legs: HistoryTripLeg[], minTotal: number, maxTotal: number): number[] {
+  const m = legs.length;
+  if (m === 0) {
+    return [];
   }
-  const totalDist = cumDist[points.length - 1]!;
-  const normT =
-    totalDist > 1
-      ? cumDist.map((d) => d / totalDist)
-      : points.map((p, i) => (spanMs > 0 ? (p.timestampMs - startMs) / spanMs : i / (points.length - 1)));
-
-  const bounds = Array.from({ length: count + 1 }, (_, k) => {
-    const t = k / count;
-    const s = sampleAtT(points, normT, t);
-    return {
-      coord: s.coord,
-      firstIdx: s.firstIdx,
-      ms: k === 0 ? startMs : k === count ? endMs : s.ms,
-    };
+  if (m === 1) {
+    return [Math.max(minTotal, Math.min(maxTotal, legs[0]!.points.length - 1))];
+  }
+  const target = Math.max(m, Math.min(maxTotal, Math.max(minTotal, m * 2)));
+  const minEach = target >= m * 2 ? 2 : 1;
+  const counts: number[] = legs.map(() => minEach);
+  const rem = Math.max(0, target - minEach * m);
+  if (rem === 0) {
+    return counts;
+  }
+  const totalDist = legs.reduce((s, l) => s + Math.max(1, l.distanceMeters), 0);
+  const shares = legs.map((l, i) => {
+    const exact = (Math.max(1, l.distanceMeters) / totalDist) * rem;
+    const base = Math.floor(exact);
+    return { i, base, frac: exact - base };
   });
+  let used = 0;
+  for (const s of shares) {
+    counts[s.i] = counts[s.i]! + s.base;
+    used += s.base;
+  }
+  shares.sort((a, b) => b.frac - a.frac);
+  for (let k = 0; k < rem - used; k += 1) {
+    const idx = shares[k % shares.length]!.i;
+    counts[idx] = counts[idx]! + 1;
+  }
+  return counts;
+}
 
-  const segments: TrackSegment[] = [];
-  for (let k = 0; k < count; k += 1) {
-    const t0 = k / count;
-    const t1 = (k + 1) / count;
-    const b0 = bounds[k]!;
-    const b1 = bounds[k + 1]!;
-    const path: [number, number][] = [[b0.coord[0], b0.coord[1]]];
-    for (let i = 1; i < points.length - 1; i += 1) {
-      const pt = normT[i]!;
-      if ((pt > t0 && pt < t1) || (pt === t0 && i > b0.firstIdx && pt < t1)) {
-        path.push([points[i]!.gcjLng, points[i]!.gcjLat]);
+/** Builds bounded track segments across trip legs with focus and dark-mode hierarchy. */
+export function buildLegTrackSegments(
+  legs: HistoryTripLeg[],
+  options: BuildLegTrackSegmentsOptions = {},
+): TrackSegment[] {
+  if (legs.length === 0) {
+    return [];
+  }
+  const isDark = options.isDark ?? true;
+  const stops = isDark ? DARK_STOPS : LIGHT_STOPS;
+  const mutedColor = isDark ? DARK_MUTED : LIGHT_MUTED;
+  const outlineColor = isDark ? DARK_OUTLINE : LIGHT_OUTLINE;
+  const hasFocus = options.focusedLegIndex != null && options.focusedLegIndex >= 0 && options.focusedLegIndex < legs.length;
+  const activeTs = options.activeTimestampMs ?? null;
+
+  let primaryLegIndex = legs.length - 1;
+  if (hasFocus) {
+    primaryLegIndex = options.focusedLegIndex!;
+  } else if (activeTs !== null) {
+    let found = legs.findIndex((l) => activeTs >= l.startMs && activeTs <= l.endMs);
+    if (found < 0) {
+      found = 0;
+      for (let i = 0; i < legs.length; i += 1) {
+        if (legs[i]!.startMs <= activeTs) {
+          found = i;
+        }
       }
     }
-    path.push([b1.coord[0], b1.coord[1]]);
-    segments.push({
-      index: k,
-      path,
-      strokeColor: interpColor(stops, count > 1 ? k / (count - 1) : 0),
-      startMs: b0.ms,
-      endMs: b1.ms,
-    });
+    primaryLegIndex = found;
   }
-  return segments;
+
+  const counts = allocateLegSegments(legs, options.minSegments ?? 16, options.maxSegments ?? 24);
+  const out: TrackSegment[] = [];
+  let segIndex = 0;
+  const dimOthers = hasFocus || activeTs !== null;
+
+  for (let li = 0; li < legs.length; li += 1) {
+    const leg = legs[li]!;
+    if (leg.points.length < 2) {
+      continue;
+    }
+    const isPrimary = li === primaryLegIndex;
+    const raw = leg.anchors ?? leg.points;
+    const gaps: Array<[number, number]> = [];
+    for (let i = 1; i < raw.length; i += 1) {
+      if (isBlackoutGap(raw[i - 1]!, raw[i]!)) {
+        gaps.push([raw[i - 1]!.timestampMs, raw[i]!.timestampMs]);
+      }
+    }
+    const rawSegs = sliceGradient(leg.points, counts[li]!, stops);
+    for (const s of rawSegs) {
+      const idx = segIndex++;
+      const mid = (s.startMs + s.endMs) * 0.5;
+      const isGap = gaps.some(([g0, g1]) => s.startMs < g1 && s.endMs > g0 && ((mid >= g0 && mid <= g1) || (g0 >= s.startMs && g1 <= s.endMs)));
+      const upcoming = isPrimary && activeTs !== null && s.startMs > activeTs;
+      const solid = isPrimary && !upcoming && !isGap;
+      out.push(
+        styleSeg(
+          s,
+          idx,
+          leg.index,
+          legs.length,
+          isPrimary ? (upcoming ? 3.8 : 5) : dimOthers ? 3 : 3.2,
+          isPrimary ? (upcoming ? 0.32 : isGap ? 0.55 : activeTs !== null ? 0.9 : 0.86) : dimOthers ? 0.15 : 0.28,
+          isGap ? "dashed" : "solid",
+          solid,
+          isPrimary ? s.strokeColor : mutedColor,
+          outlineColor,
+          isPrimary ? (upcoming ? 45 : 55) : dimOthers ? 25 : 30,
+        ),
+      );
+    }
+  }
+  return out;
 }
 
 /** Builds a playback progress schedule weighted by moving distance with capped stationary pauses. */
@@ -486,7 +659,7 @@ export function buildPlaybackSchedule(points: HistoryTrackPoint[]): PlaybackSche
   for (let i = 0; i < stepCount; i += 1) {
     const a = points[i]!;
     const b = points[i + 1]!;
-    const stepDist = haversineDistanceMeters(a.gcjLng, a.gcjLat, b.gcjLng, b.gcjLat);
+    const stepDist = ptDist(a, b);
     const stepDt = Math.max(0, b.timestampMs - a.timestampMs);
     dist[i] = stepDist;
     dt[i] = stepDt;
@@ -540,129 +713,62 @@ export function buildPlaybackSchedule(points: HistoryTrackPoint[]): PlaybackSche
   };
 }
 
-/** Finds and linearly interpolates a track sample for normalized playback progress in [0, 1]. */
-export function interpolateTrackAtProgress(
-  points: HistoryTrackPoint[],
-  progress: number,
-  schedule?: PlaybackSchedule,
-): PlaybackSample | null {
-  if (points.length === 0) {
-    return null;
-  }
-  const toSample = (p: HistoryTrackPoint, ts = p.timestampMs, gcjLng = p.gcjLng, gcjLat = p.gcjLat): PlaybackSample => ({
-    timestampMs: ts,
-    gcjLng,
-    gcjLat,
-    state: p.state,
-    zoneId: p.zoneId,
-    zoneLabel: p.zoneLabel,
-  });
-  const first = points[0]!;
-  const clamped = Math.max(0, Math.min(1, progress));
-  if (points.length === 1 || clamped <= 0) {
-    return toSample(first);
-  }
-  const last = points[points.length - 1]!;
-  if (clamped >= 1) {
-    return toSample(last);
-  }
-  const sched = schedule && schedule.cumProgress.length === points.length ? schedule : buildPlaybackSchedule(points);
+function mkSample(p: HistoryTrackPoint, ts = p.timestampMs, gcjLng = p.gcjLng, gcjLat = p.gcjLat): PlaybackSample {
+  return { timestampMs: ts, gcjLng, gcjLat, state: p.state, zoneId: p.zoneId, zoneLabel: p.zoneLabel };
+}
+
+function bsearch(len: number, target: number, at: (i: number) => number): number {
   let lo = 0;
-  let hi = points.length - 1;
+  let hi = len - 1;
   while (lo + 1 < hi) {
     const mid = (lo + hi) >> 1;
-    if (sched.cumProgress[mid]! <= clamped) {
+    if (at(mid) <= target) {
       lo = mid;
     } else {
       hi = mid;
     }
   }
-  const pLo = sched.cumProgress[lo]!;
-  const pHi = sched.cumProgress[hi]!;
-  const span = pHi - pLo;
-  const f = span > 0 ? (clamped - pLo) / span : 0;
-  const l = points[lo]!;
-  const r = points[hi]!;
-  const base = f >= 1 ? r : l;
-  return toSample(
-    base,
-    Math.round(l.timestampMs + (r.timestampMs - l.timestampMs) * f),
-    l.gcjLng + (r.gcjLng - l.gcjLng) * f,
-    l.gcjLat + (r.gcjLat - l.gcjLat) * f,
-  );
+  return lo;
+}
+
+const schedOf = (pts: HistoryTrackPoint[], s?: PlaybackSchedule) => (s && s.cumProgress.length === pts.length ? s : buildPlaybackSchedule(pts));
+const spanAt = (len: number, target: number, at: (i: number) => number): [number, number] => {
+  const lo = bsearch(len, target, at);
+  const a = at(lo);
+  const d = at(lo + 1) - a;
+  return [lo, d > 0 ? (target - a) / d : 0];
+};
+const lerpPt = (l: HistoryTrackPoint, r: HistoryTrackPoint, f: number, ts = Math.round(l.timestampMs + (r.timestampMs - l.timestampMs) * f), base = l): PlaybackSample =>
+  mkSample(base, ts, l.gcjLng + (r.gcjLng - l.gcjLng) * f, l.gcjLat + (r.gcjLat - l.gcjLat) * f);
+
+/** Finds and linearly interpolates a track sample for normalized playback progress in [0, 1]. */
+export function interpolateTrackAtProgress(points: HistoryTrackPoint[], progress: number, schedule?: PlaybackSchedule): PlaybackSample | null {
+  if (!points.length) return null;
+  const c = clamp(progress);
+  if (points.length === 1 || c <= 0) return mkSample(points[0]!);
+  if (c >= 1) return mkSample(points[points.length - 1]!);
+  const sched = schedOf(points, schedule);
+  const [lo, f] = spanAt(points.length, c, (i) => sched.cumProgress[i]!);
+  return lerpPt(points[lo]!, points[lo + 1]!, f, undefined, f >= 1 ? points[lo + 1]! : points[lo]!);
 }
 
 /** Maps a Unix millisecond timestamp to normalized progress in [0, 1] on the playback schedule. */
-export function progressForTimestamp(
-  points: HistoryTrackPoint[],
-  timestampMs: number,
-  schedule?: PlaybackSchedule,
-): number {
-  if (points.length <= 1) {
-    return 0;
-  }
-  const first = points[0]!;
-  if (timestampMs <= first.timestampMs) {
-    return 0;
-  }
-  const last = points[points.length - 1]!;
-  if (timestampMs >= last.timestampMs) {
-    return 1;
-  }
-  const sched = schedule && schedule.cumProgress.length === points.length ? schedule : buildPlaybackSchedule(points);
-  let lo = 0;
-  let hi = points.length - 1;
-  while (lo + 1 < hi) {
-    const mid = (lo + hi) >> 1;
-    if (points[mid]!.timestampMs <= timestampMs) {
-      lo = mid;
-    } else {
-      hi = mid;
-    }
-  }
-  const l = points[lo]!;
-  const r = points[hi]!;
-  const f = r.timestampMs > l.timestampMs ? (timestampMs - l.timestampMs) / (r.timestampMs - l.timestampMs) : 0;
-  const pLo = sched.cumProgress[lo]!;
-  const pHi = sched.cumProgress[hi]!;
-  return pLo + (pHi - pLo) * f;
+export function progressForTimestamp(points: HistoryTrackPoint[], timestampMs: number, schedule?: PlaybackSchedule): number {
+  if (points.length <= 1 || timestampMs <= points[0]!.timestampMs) return 0;
+  if (timestampMs >= points[points.length - 1]!.timestampMs) return 1;
+  const sched = schedOf(points, schedule);
+  const [lo, f] = spanAt(points.length, timestampMs, (i) => points[i]!.timestampMs);
+  return sched.cumProgress[lo]! + (sched.cumProgress[lo + 1]! - sched.cumProgress[lo]!) * f;
 }
 
 /** Finds and linearly interpolates a track sample for the specified timestamp. */
 export function interpolateTrackAtTime(points: HistoryTrackPoint[], timestampMs: number): PlaybackSample | null {
-  if (points.length === 0) {
-    return null;
-  }
-  const toSample = (p: HistoryTrackPoint, ts: number, gcjLng = p.gcjLng, gcjLat = p.gcjLat): PlaybackSample => ({
-    timestampMs: ts,
-    gcjLng,
-    gcjLat,
-    state: p.state,
-    zoneId: p.zoneId,
-    zoneLabel: p.zoneLabel,
-  });
-  const first = points[0]!;
-  if (points.length === 1 || timestampMs <= first.timestampMs) {
-    return toSample(first, first.timestampMs);
-  }
+  if (!points.length) return null;
+  if (points.length === 1 || timestampMs <= points[0]!.timestampMs) return mkSample(points[0]!, points[0]!.timestampMs);
   const last = points[points.length - 1]!;
-  if (timestampMs >= last.timestampMs) {
-    return toSample(last, last.timestampMs);
-  }
-  let lo = 0;
-  let hi = points.length - 1;
-  while (lo + 1 < hi) {
-    const mid = (lo + hi) >> 1;
-    if (points[mid]!.timestampMs <= timestampMs) {
-      lo = mid;
-    } else {
-      hi = mid;
-    }
-  }
-  const l = points[lo]!;
-  const r = points[hi]!;
-  const f = r.timestampMs > l.timestampMs ? (timestampMs - l.timestampMs) / (r.timestampMs - l.timestampMs) : 0;
-  return toSample(l, timestampMs, l.gcjLng + (r.gcjLng - l.gcjLng) * f, l.gcjLat + (r.gcjLat - l.gcjLat) * f);
+  if (timestampMs >= last.timestampMs) return mkSample(last, last.timestampMs);
+  const [lo, f] = spanAt(points.length, timestampMs, (i) => points[i]!.timestampMs);
+  return lerpPt(points[lo]!, points[lo + 1]!, f, timestampMs);
 }
 
 /** Formats a Unix millisecond timestamp as 24-hour HH:MM local time. */
@@ -703,7 +809,7 @@ export async function fetchEntityHistory(params: FetchEntityHistoryParams): Prom
   const hours = Math.max(0, hoursToShow);
 
   if (hoursToShow <= 0 || !hass?.callWS) {
-    return { entityId: entity.entityId, hours, disabled: hoursToShow <= 0, points: [], segments: [], zoneActivity: [], fetchedAtMs: resolvedNow };
+    return { entityId: entity.entityId, hours, disabled: hoursToShow <= 0, points: [], legs: [], segments: [], zoneActivity: [], fetchedAtMs: resolvedNow };
   }
 
   const response = await hass.callWS<unknown>({
@@ -716,28 +822,40 @@ export async function fetchEntityHistory(params: FetchEntityHistoryParams): Prom
     significant_changes_only: false,
   });
 
-  let rawList: unknown[] = [];
-  if (isRec(response)) {
-    if (Array.isArray(response[entity.entityId])) {
-      rawList = response[entity.entityId] as unknown[];
-    }
-  } else if (Array.isArray(response)) {
-    rawList = Array.isArray(response[0]) ? (response[0] as unknown[]) : response;
-  }
+  const rawList: unknown[] = isRec(response)
+    ? Array.isArray(response[entity.entityId])
+      ? (response[entity.entityId] as unknown[])
+      : []
+    : Array.isArray(response)
+      ? Array.isArray(response[0])
+        ? (response[0] as unknown[])
+        : response
+      : [];
 
   const entries = normalizeHistoryEntries(rawList);
   const points: HistoryTrackPoint[] = [];
   if (entity.domain !== "zone") {
     for (const entry of entries) {
       const raw = validCoords(entry.attributes);
-      if (!raw) {
-        continue;
+      if (raw) {
+        const [rawLng, rawLat] = raw;
+        const [gcjLng, gcjLat] = toGcj02(rawLng, rawLat, entity.coordType);
+        const [wgsLng, wgsLat] = toWgs84(rawLng, rawLat, entity.coordType);
+        const place = resolvePlace(entry.state, [gcjLng, gcjLat], zones);
+        points.push({
+          timestampMs: entry.timestampMs,
+          rawLng,
+          rawLat,
+          gcjLng,
+          gcjLat,
+          wgsLng,
+          wgsLat,
+          gpsAccuracy: isFin(entry.attributes.gps_accuracy) ? entry.attributes.gps_accuracy : null,
+          state: entry.state,
+          zoneId: place.zoneId,
+          zoneLabel: place.zoneLabel,
+        });
       }
-      const [rawLng, rawLat] = raw;
-      const [gcjLng, gcjLat] = toGcj02(rawLng, rawLat, entity.coordType);
-      const [wgsLng, wgsLat] = toWgs84(rawLng, rawLat, entity.coordType);
-      const place = resolvePlace(entry.state, [gcjLng, gcjLat], zones);
-      points.push({ timestampMs: entry.timestampMs, rawLng, rawLat, gcjLng, gcjLat, wgsLng, wgsLat, state: entry.state, zoneId: place.zoneId, zoneLabel: place.zoneLabel });
     }
   }
 
@@ -750,12 +868,15 @@ export async function fetchEntityHistory(params: FetchEntityHistoryParams): Prom
     }
   }
 
+  const cleaned = cleanTrackPoints(points);
+  const legs = splitTrackIntoLegs(cleaned);
   return {
     entityId: entity.entityId,
     hours,
     disabled: false,
-    points,
-    segments: buildGradientSegments(points, { isDark }),
+    points: cleaned,
+    legs,
+    segments: legs.length > 0 ? buildLegTrackSegments(legs, { isDark }) : buildGradientSegments(cleaned, { isDark }),
     zoneActivity: compressZoneActivity({ entity, entries, zones, nowMs: resolvedNow, entityNames: names }),
     fetchedAtMs: resolvedNow,
   };

@@ -25,6 +25,12 @@ export interface HistoryHoursChangeDetail {
 
 export interface TimelineSampleDetail {
   sample: PlaybackSample | null;
+  lookAhead?: [number, number] | null;
+}
+
+export interface TimelinePlayStateDetail {
+  playing: boolean;
+  sample: PlaybackSample | null;
 }
 
 export interface TimelineFocusPointDetail {
@@ -59,35 +65,18 @@ export class AmapTimeline extends LitElement {
     zoneActivity: { type: Array },
     isZone: { type: Boolean },
     darkMode: { type: Boolean },
+    roadSnapAvailable: { type: Boolean },
+    roadSnapActive: { type: Boolean },
+    roadSnapLoading: { type: Boolean },
+    focusedActivityKey: { type: String },
+    followActive: { type: Boolean },
+    followPaused: { type: Boolean },
     _pl: { state: true },
     _si: { state: true },
     _pr: { state: true },
   };
 
-  static styles = css`
-    :host{display:block;font-family:inherit;--f:var(--primary-text-color,#e1e1e1);--s:var(--secondary-text-color,#9ca3af);--b:var(--divider-color,rgba(255,255,255,.1));--g:var(--secondary-background-color,rgba(255,255,255,.04));--n:rgba(127,127,127,.14);--a:var(--primary-color,#03a9f4)}
-    :host([data-theme=light]){--f:var(--primary-text-color,#212121);--s:var(--secondary-text-color,#6b7280);--b:var(--divider-color,rgba(0,0,0,.1));--g:var(--secondary-background-color,#f3f4f6)}
-    .card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:var(--g);color:var(--f)}
-    .h,.c,.r{display:flex;align-items:center;gap:6px}
-    .h{justify-content:space-between}
-    .t{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600}
-    .hb,.ab{border:0;border-radius:8px;background:var(--n);color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}
-    .hb{height:24px;padding:0 7px;font-size:11px;font-weight:600;color:var(--s)}
-    .hb.on{background:var(--a);color:#fff}
-    .ab{width:28px;height:28px;flex:0 0 auto;font-size:11px;font-weight:700}
-    .ab.w{width:auto;padding:0 8px}
-    .ab:disabled{opacity:.4;cursor:default}
-    .sl{flex:1 1 auto;min-width:0;margin:0;accent-color:var(--a);touch-action:none;cursor:pointer}
-    .st{font-size:11px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .st.er{color:#ef4444}
-    .al{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--b);padding-top:6px}
-    .act-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:start;cursor:pointer}
-    .act-row:hover{background:var(--n)}
-    .ap{display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 auto}
-    .dt{width:8px;height:8px;border-radius:50%;flex:0 0 8px;margin-top:4px}
-    .an{font-weight:600;white-space:normal;word-break:break-word;line-height:1.3}
-    .am{font-size:11px;color:var(--s);white-space:nowrap;flex:0 0 auto;line-height:1.3;padding-top:1px}
-  `;
+  static styles = css`:host{display:block;font-family:inherit;--f:var(--primary-text-color,#e1e1e1);--s:var(--secondary-text-color,#9ca3af);--b:var(--divider-color,rgba(255,255,255,.1));--g:var(--secondary-background-color,rgba(255,255,255,.04));--n:rgba(127,127,127,.14);--a:var(--primary-color,#03a9f4)}:host([data-theme=light]){--f:var(--primary-text-color,#212121);--s:var(--secondary-text-color,#6b7280);--b:var(--divider-color,rgba(0,0,0,.1));--g:var(--secondary-background-color,#f3f4f6)}.card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:var(--g);color:var(--f)}.h,.c,.r{display:flex;align-items:center;gap:6px}.h{justify-content:space-between}.r{gap:4px;flex-wrap:wrap;justify-content:flex-end}.t{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;white-space:nowrap;flex-shrink:0}.hb,.ab{border:0;border-radius:8px;background:var(--n);color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}.hb{height:24px;padding:0 7px;font-size:11px;font-weight:600;color:var(--s)}.hb.on{background:var(--a);color:#fff}.ab{width:28px;height:28px;flex:0 0 auto;font-size:11px;font-weight:700}.ab.w{width:auto;padding:0 8px;white-space:nowrap}.ab.on{background:#03a9f42e;color:var(--a)}.ab:disabled{opacity:.4;cursor:default}.sl{flex:1 1 auto;min-width:0;margin:0;accent-color:var(--a);touch-action:none;cursor:pointer}.st{font-size:11px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.st.er{color:#ef4444}.al{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--b);padding-top:6px}.act-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:start;cursor:pointer}.act-row:hover{background:var(--n)}.act-row.on{background:#03a9f429}.ap{display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 auto}.dt{width:8px;height:8px;border-radius:50%;flex:0 0 8px;margin-top:4px}.an{font-weight:600;white-space:normal;word-break:break-word;line-height:1.3}.am{font-size:11px;color:var(--s);white-space:nowrap;flex:0 0 auto;line-height:1.3;padding-top:1px}`;
 
   entityId: string | null = null;
   hoursToShow = 24;
@@ -97,6 +86,12 @@ export class AmapTimeline extends LitElement {
   zoneActivity: ZoneActivityItem[] = [];
   isZone = false;
   darkMode = true;
+  roadSnapAvailable = false;
+  roadSnapActive = true;
+  roadSnapLoading = false;
+  focusedActivityKey: string | null = null;
+  followActive = true;
+  followPaused = false;
 
   private _pl = false;
   private _si = 0;
@@ -127,30 +122,43 @@ export class AmapTimeline extends LitElement {
   }
 
   private _stop(): void {
+    const wasPlaying = this._pl;
     if (this._rf !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(this._rf);
     }
     this._rf = null;
     this._lt = null;
     this._pl = false;
+    if (wasPlaying) {
+      this._em("timeline-play-state", {
+        playing: false,
+        sample: this._at(this._pr),
+      } satisfies TimelinePlayStateDetail);
+    }
   }
 
-  private _at(progress: number): PlaybackSample | null {
-    if (this.points.length === 0) {
-      return null;
-    }
+  private _getSch(): PlaybackSchedule {
     if (!this._sch || this._sch.cumProgress.length !== this.points.length) {
       this._sch = buildPlaybackSchedule(this.points);
     }
-    return interpolateTrackAtProgress(this.points, progress, this._sch);
+    return this._sch;
+  }
+
+  private _at(progress: number): PlaybackSample | null {
+    return this.points.length === 0 ? null : interpolateTrackAtProgress(this.points, progress, this._getSch());
   }
 
   private _em(name: string, detail: unknown): void {
     this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
   }
 
-  private _emitS(sample: PlaybackSample | null): void {
-    this._em("timeline-sample", { sample } satisfies TimelineSampleDetail);
+  private _la(progress: number): [number, number] | null {
+    const s = this._at(Math.min(1, progress + 0.08));
+    return s ? [s.gcjLng, s.gcjLat] : null;
+  }
+
+  private _emitS(sample: PlaybackSample | null, lookAhead: [number, number] | null = null): void {
+    this._em("timeline-sample", { sample, lookAhead } satisfies TimelineSampleDetail);
   }
 
   private _onFrame = (t: number): void => {
@@ -168,7 +176,7 @@ export class AmapTimeline extends LitElement {
     this._lt = t;
     const next = Math.min(1, this._pr + (dt * (SPEEDS[this._si] ?? 1)) / BASE_MS);
     this._pr = next;
-    this._emitS(this._at(next));
+    this._emitS(this._at(next), this._la(next));
     if (next >= 1) {
       this._stop();
       return;
@@ -189,7 +197,9 @@ export class AmapTimeline extends LitElement {
     }
     this._pl = true;
     this._lt = null;
-    this._emitS(this._at(this._pr));
+    const sample = this._at(this._pr);
+    this._em("timeline-play-state", { playing: true, sample } satisfies TimelinePlayStateDetail);
+    this._emitS(sample, this._la(this._pr));
     if (typeof requestAnimationFrame === "function") {
       this._rf = requestAnimationFrame(this._onFrame);
     }
@@ -199,6 +209,7 @@ export class AmapTimeline extends LitElement {
     this._stop();
     this._pr = 0;
     this._emitS(null);
+    this._em("timeline-reset-focus", {});
   }
 
   private _inp(e: Event): void {
@@ -210,7 +221,7 @@ export class AmapTimeline extends LitElement {
     const raw = Number(el.value);
     const next = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw / STEPS)) : 0;
     this._pr = next;
-    this._emitS(this._at(next));
+    this._emitS(this._at(next), this._la(next));
   }
 
   private _act(item: ZoneActivityItem): void {
@@ -229,10 +240,7 @@ export class AmapTimeline extends LitElement {
       const s = this.points[0]!.timestampMs;
       const e = this.points[this.points.length - 1]!.timestampMs;
       const c = Math.max(s, Math.min(e, item.startMs));
-      if (!this._sch || this._sch.cumProgress.length !== this.points.length) {
-        this._sch = buildPlaybackSchedule(this.points);
-      }
-      this._pr = progressForTimestamp(this.points, c, this._sch);
+      this._pr = progressForTimestamp(this.points, c, this._getSch());
       sample =
         (item.startMs < s || item.startMs > e) && item.gcjLng !== null && item.gcjLat !== null
           ? mkDirect(item.gcjLng, item.gcjLat)
@@ -292,93 +300,23 @@ export class AmapTimeline extends LitElement {
       return nothing;
     }
     const spd = SPEEDS[this._si] ?? 1;
-    return html`
-      <div class="card">
-        <div class="h">
-          <span class="t">${renderCardIcon("history", 15)}<span>${this.isZone ? "驻留记录" : "历史轨迹"}</span></span>
-          <div class="r" role="group" aria-label="历史时段">
-            ${HOURS.map(
-              (h) => html`
-                <button
-                  type="button"
-                  class=${this.hoursToShow === h ? "hb on" : "hb"}
-                  data-hours=${h}
-                  @click=${() => this._em("history-hours-change", { hours: h } satisfies HistoryHoursChangeDetail)}
-                >
-                  ${h}h
-                </button>
-              `,
-            )}
-          </div>
-        </div>
-        ${this.isZone
+    return html`<div class="card"><div class="h"><span class="t">${renderCardIcon("history", 15)}<span>${this.isZone ? "驻留记录" : "历史轨迹"}</span></span><div class="r" role="group" aria-label="历史时段">${!this.isZone && this.roadSnapAvailable
+              ? html`<button type="button" class=${this.roadSnapActive ? "hb on" : "hb"} data-action="timeline-road-snap" aria-pressed=${String(this.roadSnapActive)} @click=${() => this._em("timeline-road-snap-toggle", {})} >${this.roadSnapLoading ? "贴路…" : this.roadSnapActive ? "贴路" : "原轨"}</button>`
+              : nothing} ${HOURS.map(
+              (h) => html`<button type="button" class=${this.hoursToShow === h ? "hb on" : "hb"} data-hours=${h} @click=${() => this._em("history-hours-change", { hours: h } satisfies HistoryHoursChangeDetail)} >${h}h</button>`,
+            )}</div></div>${this.isZone
           ? nothing
-          : html`
-              <div class="c">
-                <button
-                  type="button"
-                  class="ab"
-                  data-action="timeline-play"
-                  aria-label=${this._pl ? "暂停回放" : "播放轨迹"}
-                  ?disabled=${this.points.length < 2 || this.loading}
-                  @click=${this._play}
-                >
-                  ${renderCardIcon(this._pl ? "pause" : "play", 16)}
-                </button>
-                <input
-                  type="range"
-                  class="sl"
-                  data-control="timeline-slider"
-                  min="0"
-                  max=${String(STEPS)}
-                  step="1"
-                  .value=${String(Math.round(this._pr * STEPS))}
-                  ?disabled=${this.points.length < 2}
-                  aria-label="轨迹时间轴"
-                  @pointerdown=${(e: Event) => e.stopPropagation()}
-                  @touchstart=${(e: Event) => e.stopPropagation()}
-                  @input=${this._inp}
-                />
-                <button
-                  type="button"
-                  class="ab w"
-                  data-action="timeline-speed"
-                  aria-label="切换倍速"
-                  @click=${() => {
+          : html`<div class="c"><button type="button" class="ab" data-action="timeline-play" aria-label=${this._pl ? "暂停回放" : "播放轨迹"} ?disabled=${this.points.length < 2 || this.loading} @click=${this._play} >${renderCardIcon(this._pl ? "pause" : "play", 16)}</button><input type="range" class="sl" data-control="timeline-slider" min="0" max=${String(STEPS)} step="1" .value=${String(Math.round(this._pr * STEPS))} ?disabled=${this.points.length < 2} aria-label="轨迹时间轴" @pointerdown=${(e: Event) => e.stopPropagation()} @touchstart=${(e: Event) => e.stopPropagation()} @input=${this._inp} /><button type="button" class=${this.followActive && !this.followPaused ? "ab w on" : "ab w"} data-action="timeline-follow" aria-pressed=${String(this.followActive && !this.followPaused)} title=${this.followPaused
+                    ? "已手动暂停跟随，点击恢复自动跟随"
+                    : this.followActive
+                      ? "自动跟随中，点击关闭跟随"
+                      : "开启回放自动跟随"} @click=${() => this._em("timeline-follow-toggle", {})} >跟随</button><button type="button" class="ab w" data-action="timeline-speed" aria-label="切换倍速" @click=${() => {
                     this._si = (this._si + 1) % SPEEDS.length;
-                  }}
-                >
-                  ${spd}×
-                </button>
-                <button
-                  type="button"
-                  class="ab"
-                  data-action="timeline-reset"
-                  aria-label="重置轨迹"
-                  ?disabled=${this.points.length === 0}
-                  @click=${this._rst}
-                >
-                  ${renderCardIcon("refresh", 16)}
-                </button>
-              </div>
-            `}
-        ${this._status()}
-        ${this.zoneActivity.length > 0
-          ? html`
-              <div class="al" role="list">
-                ${this.zoneActivity.map(
-                  (it) => html`
-                    <button type="button" role="listitem" class="act-row" data-activity-key=${it.key} @click=${() => this._act(it)}>
-                      <span class="ap"><span class="dt" style="background:${it.zoneColor}"></span><span class="an">${it.label}</span></span>
-                      <span class="am">${formatTimeHm(it.startMs)}-${it.isCurrent ? "现在" : formatTimeHm(it.endMs)} · ${formatDurationZh(it.durationMs)}</span>
-                    </button>
-                  `,
-                )}
-              </div>
-            `
-          : nothing}
-      </div>
-    `;
+                  }} >${spd}×</button><button type="button" class="ab" data-action="timeline-reset" aria-label="重置轨迹" ?disabled=${this.points.length === 0} @click=${this._rst} >${renderCardIcon("refresh", 16)}</button></div>`} ${this._status()} ${this.zoneActivity.length > 0
+          ? html`<div class="al" role="list">${this.zoneActivity.map(
+                  (it) => html`<button type="button" role="listitem" class=${this.focusedActivityKey === it.key ? "act-row on" : "act-row"} data-activity-key=${it.key} @click=${() => this._act(it)}><span class="ap"><span class="dt" style="background:${it.zoneColor}"></span><span class="an">${it.label}</span></span><span class="am">${formatTimeHm(it.startMs)}-${it.isCurrent ? "现在" : formatTimeHm(it.endMs)} · ${formatDurationZh(it.durationMs)}</span></button>`,
+                )}</div>`
+          : nothing}</div>`;
   }
 }
 

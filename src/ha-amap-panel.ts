@@ -240,6 +240,7 @@ export class HaAmapPanel extends LitElement {
     this._title = payload.sidebar_title ?? "";
     const merged = mergeIntegrationWithCardConfig(payload, { type: DEFAULT_CARD_TYPE });
     merged.enable_zone_edit = merged.enable_zone_edit ?? true;
+    merged.enable_road_snap = merged.enable_road_snap ?? true;
     this._cfg = merged;
   }
 

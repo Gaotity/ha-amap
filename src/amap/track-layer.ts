@@ -17,107 +17,89 @@ function buildDot(options?: PlaybackMarkerOptions): HTMLElement {
   return el;
 }
 
+function segOpts(s: TrackSegment) {
+  return {
+    strokeColor: s.strokeColor,
+    strokeWeight: s.strokeWeight ?? 5,
+    strokeOpacity: s.strokeOpacity ?? 0.86,
+    strokeStyle: s.strokeStyle ?? "solid",
+    isOutline: s.isOutline ?? true,
+    outlineColor: s.outlineColor ?? "#0b1120",
+    borderWeight: s.borderWeight ?? 1.5,
+    showDir: s.showDir ?? true,
+    zIndex: s.zIndex ?? (55 + s.index),
+  };
+}
+
+function rmOverlay(map: AMapMap | null, target: AMapPolyline[] | AMapMarker | null): void {
+  if (map && target && (!Array.isArray(target) || target.length > 0)) {
+    try {
+      map.remove(target);
+    } catch {
+      // Ignore removal errors when the map instance is inactive.
+    }
+  }
+}
+
 /** Controls history trajectory polylines and the playback marker on AMap. */
 export class AmapTrackLayer {
   private _pl: AMapPolyline[] = [];
+  private _lg: Array<number | undefined> = [];
   private _mk: AMapMarker | null = null;
   private _el: HTMLElement | null = null;
   private _mp: AMapMap | null = null;
 
-  private _rmP(map: AMapMap | null): void {
-    if (map && this._pl.length > 0) {
-      try {
-        map.remove(this._pl);
-      } catch {
-        // Ignore removal errors when the map instance is inactive.
-      }
-    }
-    this._pl = [];
-  }
-
-  private _rmM(map: AMapMap | null): void {
-    if (map && this._mk) {
-      try {
-        map.remove(this._mk);
-      } catch {
-        // Ignore removal errors when the map instance is inactive.
-      }
-    }
-    this._mk = null;
-    this._el = null;
-  }
-
   setTrack(amap: AMapNamespace | null, map: AMapMap | null, segments: TrackSegment[]): void {
-    if (this._mp && this._mp !== map) {
-      this.clear(this._mp);
-    }
-    this._rmP(map ?? this._mp);
-    if (!amap || !map || typeof amap.Polyline !== "function" || segments.length === 0) {
-      return;
-    }
+    if (this._mp && this._mp !== map) this.clear(this._mp);
+    rmOverlay(map ?? this._mp, this._pl);
+    this._pl = [];
+    this._lg = [];
+    if (!amap || !map || typeof amap.Polyline !== "function" || !segments.length) return;
     this._mp = map;
-    const list: AMapPolyline[] = [];
     for (const s of segments) {
       if (s.path.length >= 2) {
-        list.push(
-          new amap.Polyline({
-            path: s.path,
-            strokeColor: s.strokeColor,
-            strokeWeight: 7,
-            strokeOpacity: 0.92,
-            lineJoin: "round",
-            lineCap: "round",
-            showDir: true,
-            zIndex: 45 + s.index,
-            extData: "track:segment",
-          }),
-        );
+        this._pl.push(new amap.Polyline({ path: s.path, ...segOpts(s), lineJoin: "round", lineCap: "round", extData: "track:segment" }));
+        this._lg.push(s.legIndex);
       }
     }
-    if (list.length > 0) {
-      map.add(list);
-      this._pl = list;
+    if (this._pl.length) map.add(this._pl);
+  }
+
+  updateSegmentStyles(segments: TrackSegment[]): void {
+    if (this._pl.length === segments.length) {
+      segments.forEach((s, i) => this._pl[i]?.setOptions?.(segOpts(s)));
     }
+  }
+
+  getPolylinesForLeg(legIndex: number): AMapPolyline[] {
+    return this._pl.filter((_, i) => this._lg[i] === legIndex);
   }
 
   setPlaybackSample(amap: AMapNamespace | null, map: AMapMap | null, sample: PlaybackSample | null, options?: PlaybackMarkerOptions): void {
-    if (this._mp && map && this._mp !== map) {
-      this.clear(this._mp);
-    }
+    if (this._mp && map && this._mp !== map) this.clear(this._mp);
     if (!sample) {
-      this._rmM(map ?? this._mp);
+      rmOverlay(map ?? this._mp, this._mk);
+      this._mk = this._el = null;
       return;
     }
-    if (!amap || !map) {
-      return;
-    }
+    if (!amap || !map) return;
     this._mp = map;
     if (this._mk) {
       this._mk.setPosition([sample.gcjLng, sample.gcjLat]);
-      if (this._el && options?.label) {
-        this._el.title = options.label;
-      }
+      if (this._el && options?.label) this._el.title = options.label;
       return;
     }
     const content = buildDot(options);
-    const marker = new amap.Marker({
-      position: [sample.gcjLng, sample.gcjLat],
-      content,
-      anchor: "center",
-      zIndex: 180,
-      extData: "track:playback",
-      clickable: false,
-      title: options?.label,
-    });
-    map.add(marker);
-    this._mk = marker;
+    map.add((this._mk = new amap.Marker({ position: [sample.gcjLng, sample.gcjLat], content, anchor: "center", zIndex: 180, extData: "track:playback", clickable: false, title: options?.label })));
     this._el = content;
   }
 
   clear(map: AMapMap | null): void {
-    const target = map ?? this._mp;
-    this._rmP(target);
-    this._rmM(target);
-    this._mp = null;
+    const t = map ?? this._mp;
+    rmOverlay(t, this._pl);
+    rmOverlay(t, this._mk);
+    this._pl = [];
+    this._lg = [];
+    this._mk = this._el = this._mp = null;
   }
 }

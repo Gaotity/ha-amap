@@ -21,6 +21,8 @@ export interface GeocoderDailyBudgetOptions {
   storage?: StorageLike | null;
   storageKey?: string;
   dailyCap?: number;
+  defaultCap?: number;
+  maxCap?: number;
   now?: () => Date;
 }
 
@@ -40,16 +42,20 @@ interface StoredBudgetRecord {
   lockReason: string | null;
 }
 
-export function clampGeocoderDailyCap(cap?: number): number {
+export function clampGeocoderDailyCap(
+  cap?: number,
+  defaultCap = DEFAULT_DAILY_GEOCODER_CAP,
+  maxCap = MAX_DAILY_GEOCODER_CAP,
+): number {
   if (cap === undefined || typeof cap !== "number" || !Number.isFinite(cap)) {
-    return DEFAULT_DAILY_GEOCODER_CAP;
+    return defaultCap;
   }
   const floored = Math.floor(cap);
   if (floored < 0) {
     return 0;
   }
-  if (floored > MAX_DAILY_GEOCODER_CAP) {
-    return MAX_DAILY_GEOCODER_CAP;
+  if (floored > maxCap) {
+    return maxCap;
   }
   return floored;
 }
@@ -109,50 +115,54 @@ function parseStoredRecord(raw: string | null, today: string): { record: StoredB
  * Applies a local calendar-day request limit to client-side AMap Geocoder requests.
  */
 export class GeocoderDailyBudget {
-  private readonly storage: StorageLike | null;
-  private readonly storageKey: string;
-  private readonly now: () => Date;
-  private cap: number;
-  private memoryRecord: StoredBudgetRecord | null = null;
+  private readonly _s: StorageLike | null;
+  private readonly _k: string;
+  private readonly _n: () => Date;
+  private readonly _dc: number;
+  private readonly _mc: number;
+  private _c: number;
+  private _mr: StoredBudgetRecord | null = null;
 
   constructor(options: GeocoderDailyBudgetOptions = {}) {
-    this.storage = options.storage === undefined ? resolveDefaultStorage() : options.storage;
-    this.storageKey = options.storageKey ?? GEOCODER_BUDGET_STORAGE_KEY;
-    this.now = options.now ?? (() => new Date());
-    this.cap = clampGeocoderDailyCap(options.dailyCap);
+    this._s = options.storage === undefined ? resolveDefaultStorage() : options.storage;
+    this._k = options.storageKey ?? GEOCODER_BUDGET_STORAGE_KEY;
+    this._n = options.now ?? (() => new Date());
+    this._dc = options.defaultCap ?? DEFAULT_DAILY_GEOCODER_CAP;
+    this._mc = options.maxCap ?? MAX_DAILY_GEOCODER_CAP;
+    this._c = clampGeocoderDailyCap(options.dailyCap, this._dc, this._mc);
   }
 
-  private getToday(): string {
-    return formatLocalCalendarDate(this.now());
+  private _td(): string {
+    return formatLocalCalendarDate(this._n());
   }
 
-  private readRecord(): StoredBudgetRecord {
-    const today = this.getToday();
-    if (this.storage !== null) {
+  private _rd(): StoredBudgetRecord {
+    const today = this._td();
+    if (this._s !== null) {
       try {
-        const raw = this.storage.getItem(this.storageKey);
+        const raw = this._s.getItem(this._k);
         const { record, rotated } = parseStoredRecord(raw, today);
         if (rotated) {
-          this.writeRecord(record);
+          this._wr(record);
         }
-        this.memoryRecord = record;
+        this._mr = record;
         return record;
       } catch {
         // Use in-memory state if browser storage access causes an error.
       }
     }
 
-    if (this.memoryRecord === null || this.memoryRecord.date !== today) {
-      this.memoryRecord = createEmptyRecord(today);
+    if (this._mr === null || this._mr.date !== today) {
+      this._mr = createEmptyRecord(today);
     }
-    return this.memoryRecord;
+    return this._mr;
   }
 
-  private writeRecord(record: StoredBudgetRecord): void {
-    this.memoryRecord = record;
-    if (this.storage !== null) {
+  private _wr(record: StoredBudgetRecord): void {
+    this._mr = record;
+    if (this._s !== null) {
       try {
-        this.storage.setItem(this.storageKey, JSON.stringify(record));
+        this._s.setItem(this._k, JSON.stringify(record));
       } catch {
         // Keep the in-memory record if storage quota is full.
       }
@@ -160,38 +170,29 @@ export class GeocoderDailyBudget {
   }
 
   setDailyCap(cap?: number): void {
-    this.cap = clampGeocoderDailyCap(cap);
+    this._c = clampGeocoderDailyCap(cap, this._dc, this._mc);
   }
 
   getDailyCap(): number {
-    return this.cap;
+    return this._c;
   }
 
   canConsume(): boolean {
-    const record = this.readRecord();
-    return !record.locked && record.count < this.cap;
+    const record = this._rd();
+    return !record.locked && record.count < this._c;
   }
 
   consume(): boolean {
-    const record = this.readRecord();
-    if (record.locked || record.count >= this.cap) {
+    const record = this._rd();
+    if (record.locked || record.count >= this._c) {
       return false;
     }
-    const next: StoredBudgetRecord = {
-      ...record,
-      count: record.count + 1
-    };
-    this.writeRecord(next);
+    this._wr({ ...record, count: record.count + 1 });
     return true;
   }
 
   lockForToday(reason = "locked"): void {
-    const record = this.readRecord();
-    this.writeRecord({
-      ...record,
-      locked: true,
-      lockReason: reason
-    });
+    this._wr({ ...this._rd(), locked: true, lockReason: reason });
   }
 
   recordRemoteError(error?: GeocoderErrorInfo | string): boolean {
@@ -216,32 +217,30 @@ export class GeocoderDailyBudget {
       return false;
     }
 
-    const reason = infocode ?? info ?? "over_limit";
-    this.lockForToday(reason);
+    this.lockForToday(infocode ?? info ?? "over_limit");
     return true;
   }
 
   getStatus(): GeocoderBudgetStatus {
-    const record = this.readRecord();
+    const record = this._rd();
     return {
       date: record.date,
       count: record.count,
-      cap: this.cap,
-      remaining: Math.max(0, this.cap - record.count),
+      cap: this._c,
+      remaining: Math.max(0, this._c - record.count),
       locked: record.locked,
       lockReason: record.lockReason
     };
   }
 
   reset(): void {
-    const today = this.getToday();
-    this.memoryRecord = createEmptyRecord(today);
-    if (this.storage !== null) {
+    this._mr = createEmptyRecord(this._td());
+    if (this._s !== null) {
       try {
-        if (typeof this.storage.removeItem === "function") {
-          this.storage.removeItem(this.storageKey);
+        if (typeof this._s.removeItem === "function") {
+          this._s.removeItem(this._k);
         } else {
-          this.storage.setItem(this.storageKey, JSON.stringify(this.memoryRecord));
+          this._s.setItem(this._k, JSON.stringify(this._mr));
         }
       } catch {
         // Ignore storage removal errors during reset.

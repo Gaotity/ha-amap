@@ -44,6 +44,8 @@ def resolve_amap_upstream_url(subpath: str) -> str | None:
         return f"https://webapi.amap.com/{clean}"
     if clean == "count":
         return "https://webapi.amap.com/count"
+    if clean == "v4/grasproad/driving":
+        return "https://restapi.amap.com/v4/grasproad/driving"
     if _V3_PATH_RE.match(clean):
         return f"https://restapi.amap.com/{clean}"
     return None

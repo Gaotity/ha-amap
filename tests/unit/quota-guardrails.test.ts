@@ -665,7 +665,10 @@ describe("quota-guardrails", () => {
       expect(ALLOWED_AMAP_PLUGINS).toEqual([
         "AMap.MarkerCluster",
         "AMap.CircleEditor",
-        "AMap.Geocoder"
+        "AMap.Geocoder",
+        "AMap.Driving",
+        "AMap.Walking",
+        "AMap.GraspRoad"
       ]);
 
       const pluginSpy = vi.fn((_plugins: string | string[], cb: () => void) => cb());
@@ -703,7 +706,38 @@ describe("quota-guardrails", () => {
         })
       ).rejects.toBeInstanceOf(PluginNotAllowedError);
 
+      for (const roadPlugin of ["AMap.Driving", "AMap.Walking", "AMap.GraspRoad"] as const) {
+        await expect(
+          loadAllowedPlugins(mockAmap, [roadPlugin], {
+            enableGeocoder: true,
+            enableZoneEdit: true,
+            isAdmin: true,
+            enableRoadSnap: false
+          })
+        ).rejects.toMatchObject({ reason: "road_snap_disabled" });
+        await expect(
+          loadAllowedPlugins(mockAmap, [roadPlugin], {
+            enableGeocoder: true,
+            enableZoneEdit: true,
+            isAdmin: true
+          })
+        ).rejects.toMatchObject({ reason: "road_snap_disabled" });
+      }
+
       expect(pluginSpy).not.toHaveBeenCalled();
+
+      await loadAllowedPlugins(
+        mockAmap,
+        ["AMap.Driving", "AMap.Walking", "AMap.GraspRoad"],
+        {
+          enableGeocoder: false,
+          enableZoneEdit: false,
+          isAdmin: false,
+          enableRoadSnap: true
+        }
+      );
+      expect(pluginSpy).toHaveBeenCalledTimes(1);
+      pluginSpy.mockClear();
 
       await loadAllowedPlugins(mockAmap, ["AMap.MarkerCluster"], {
         enableGeocoder: false,
@@ -884,8 +918,6 @@ describe("quota-guardrails", () => {
         "PlaceSearch",
         "AutoComplete",
         "Autocomplete",
-        "Driving",
-        "Walking",
         "Riding",
         "Transfer",
         "TruckDriving",
@@ -893,6 +925,12 @@ describe("quota-guardrails", () => {
         "DistrictSearch",
         "Geolocation"
       ];
+      const roadSnapOnlyTokens = ["Driving", "Walking", "GraspRoad"];
+      const roadSnapAllowedFiles = new Set([
+        "src/amap/plugin-allowlist.ts",
+        "src/amap/road-snap-service.ts",
+        "src/types/amap.d.ts"
+      ]);
 
       const pluginCallFiles: string[] = [];
 
@@ -902,6 +940,11 @@ describe("quota-guardrails", () => {
 
         for (const token of forbiddenTokens) {
           expect(content, `${relPath} must not contain ${token}`).not.toContain(token);
+        }
+        if (!roadSnapAllowedFiles.has(relPath)) {
+          for (const token of roadSnapOnlyTokens) {
+            expect(content, `${relPath} must not contain ${token}`).not.toContain(token);
+          }
         }
 
         expect(content, `${relPath} must not disable zoomEnable`).not.toMatch(
