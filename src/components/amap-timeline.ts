@@ -15,8 +15,8 @@ import {
 import { renderCardIcon } from "../icons";
 
 const HOURS = [6, 12, 24, 48] as const;
-const SPEEDS = [1, 2, 4] as const;
-const BASE_MS = 12_000;
+const SPEEDS = [0.25, 0.5, 1, 2, 4] as const;
+const basePlaybackMs = (totalDistM: number) => Math.min(36_000, Math.max(12_000, 12_000 + Math.max(0, totalDistM - 2_000) * 0.6));
 const MAX_DT = 100;
 const STEPS = 1000;
 
@@ -73,12 +73,14 @@ export class AmapTimeline extends LitElement {
     focusedActivityKey: { type: String },
     followActive: { type: Boolean },
     followPaused: { type: Boolean },
+    seekRequest: { type: Object },
+    reportedPointCount: { type: Number },
     _pl: { state: true },
     _si: { state: true },
     _pr: { state: true },
   };
 
-  static styles = css`:host{display:block;font-family:inherit;--f:var(--primary-text-color,#e1e1e1);--s:var(--secondary-text-color,#9ca3af);--b:var(--divider-color,rgba(255,255,255,.1));--g:var(--secondary-background-color,rgba(255,255,255,.04));--n:rgba(127,127,127,.14);--a:var(--primary-color,#03a9f4);--tr:rgba(0,0,0,.26);--af:#38bdf8}:host([data-theme=light]){--f:var(--primary-text-color,#212121);--s:var(--secondary-text-color,#6b7280);--b:var(--divider-color,rgba(0,0,0,.1));--g:var(--secondary-background-color,#f3f4f6);--tr:rgba(0,0,0,.06);--af:#0284c7}.card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:var(--g);color:var(--f)}.h,.c{display:flex;align-items:center;gap:6px}.h{justify-content:space-between}.t{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;white-space:nowrap;flex-shrink:0}.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:3px;border-radius:9px;background:var(--tr)}.hb{height:22px;min-width:34px;padding:0 7px;border:0;border-radius:6px;background:transparent;color:var(--s);font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background-color .14s ease,color .14s ease}.hb.on{background:var(--a);color:#fff;box-shadow:0 1px 3px #0004}.ab{border:0;border-radius:8px;background:var(--n);color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;width:28px;height:28px;flex:0 0 auto;font-size:11px;font-weight:700}.ab.w{width:auto;padding:0 8px;white-space:nowrap}.ab.on{background:#03a9f42e;color:var(--a)}.ab:disabled{opacity:.4;cursor:default}.sl{flex:1 1 auto;min-width:0;margin:0;accent-color:var(--a);touch-action:none;cursor:pointer}.sb{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;min-height:24px}.st{flex:1 1 120px;min-width:0;font-size:11.5px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.st.er{color:#ef4444}.tgs{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto;flex:0 0 auto}.tg{height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--b);background:transparent;color:var(--s);font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,border-color .14s ease,color .14s ease}.tg:hover{background:var(--n)}.tg.on{border-color:#38bdf873;background:#03a9f426;color:var(--af)}.td{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.38;flex:0 0 6px}.tg.on .td{opacity:1;box-shadow:0 0 6px currentColor}.al{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--b);padding-top:6px}.act-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:start;cursor:pointer}.act-row:hover{background:var(--n)}.act-row.on{background:#03a9f429}.ap{display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 auto}.dt{width:8px;height:8px;border-radius:50%;flex:0 0 8px;margin-top:4px}.an{font-weight:600;white-space:normal;word-break:break-word;line-height:1.3}.am{font-size:11px;color:var(--s);white-space:nowrap;flex:0 0 auto;line-height:1.3;padding-top:1px}.cf{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;padding:5px 8px;border-radius:8px;border:1px solid var(--b);background:var(--tr);font-size:11px;line-height:1.35;color:var(--s)}.cfl,.cfr,.cft{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}.cft{gap:4px;white-space:nowrap}.sw{display:inline-block;flex:0 0 auto}.sw.s{width:14px;height:3px;border-radius:999px;background:var(--af)}.sw.d{width:14px;height:0;border-top:2.5px dashed var(--af);opacity:.82}.ct{padding:1px 5px;border-radius:999px;border:1px solid #38bdf866;background:#03a9f41f;color:var(--af);font-size:10px;font-weight:600;white-space:nowrap}.cfr{margin-inline-start:auto}`;
+  static styles = css`:host{display:block;font-family:inherit;--f:var(--primary-text-color,#e1e1e1);--s:var(--secondary-text-color,#9ca3af);--b:var(--divider-color,rgba(255,255,255,.1));--g:var(--secondary-background-color,rgba(255,255,255,.04));--n:rgba(127,127,127,.14);--a:var(--primary-color,#03a9f4);--tr:rgba(0,0,0,.26);--af:#38bdf8}:host([data-theme=light]){--f:var(--primary-text-color,#212121);--s:var(--secondary-text-color,#6b7280);--b:var(--divider-color,rgba(0,0,0,.1));--g:var(--secondary-background-color,#f3f4f6);--tr:rgba(0,0,0,.06);--af:#0284c7}.card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:var(--g);color:var(--f)}.h,.c{display:flex;align-items:center;gap:6px}.h{justify-content:space-between}.t{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;white-space:nowrap;flex-shrink:0}.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:3px;border-radius:9px;background:var(--tr)}.hb{height:22px;min-width:34px;padding:0 7px;border:0;border-radius:6px;background:transparent;color:var(--s);font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background-color .14s ease,color .14s ease}.hb.on{background:var(--a);color:#fff;box-shadow:0 1px 3px #0004}.ab{border:0;border-radius:8px;background:var(--n);color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;width:28px;height:28px;flex:0 0 auto;font-size:11px;font-weight:700}.ab.w{width:auto;padding:0 8px;white-space:nowrap}.ab.on{background:#03a9f42e;color:var(--a)}.ab:disabled{opacity:.4;cursor:default}.sl{flex:1 1 auto;min-width:0;margin:0;accent-color:var(--a);touch-action:none;cursor:pointer}.sb{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;min-height:24px}.st{flex:1 1 120px;min-width:0;font-size:11.5px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.st.er{color:#ef4444}.tgs{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto;flex:0 0 auto}.tg{height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--b);background:transparent;color:var(--s);font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,border-color .14s ease,color .14s ease}.tg:hover{background:var(--n)}.tg.on{border-color:#38bdf873;background:#03a9f426;color:var(--af)}.td{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.38;flex:0 0 6px}.tg.on .td{opacity:1;box-shadow:0 0 6px currentColor}.al{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--b);padding-top:6px}.act-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:start;cursor:pointer}.act-row:hover{background:var(--n)}.act-row.on{background:#03a9f429}.ap{display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 auto}.dt{width:8px;height:8px;border-radius:50%;flex:0 0 8px;margin-top:4px}.an{font-weight:600;white-space:normal;word-break:break-word;line-height:1.3}.am{font-size:11px;color:var(--s);white-space:nowrap;flex:0 0 auto;line-height:1.3;padding-top:1px}.cf{display:flex;flex-direction:column;gap:5px;padding:7px 10px;border-radius:9px;border:1px solid var(--b);background:var(--tr);font-size:11px;line-height:1.35;color:var(--s)}.cfh{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 8px}.cfhl{display:inline-flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}.cftt{color:var(--f);font-weight:600}.cfp{color:var(--af);font-weight:600;white-space:nowrap;flex-shrink:0}.cfn{font-size:10.5px;color:var(--s);opacity:.82}.cfl{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}.cft{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.sw{display:inline-block;flex:0 0 auto}.sw.s{width:14px;height:3px;border-radius:999px;background:var(--af)}.sw.d{width:14px;height:0;border-top:2.5px dashed var(--af);opacity:.82}.sw.p{width:8px;height:8px;border-radius:50%;background:#fff;border:2px solid var(--af);box-sizing:border-box}.ct{padding:1px 5px;border-radius:999px;border:1px solid #38bdf866;background:#03a9f41f;color:var(--af);font-size:10px;font-weight:600;white-space:nowrap}`;
 
   entityId: string | null = null;
   hoursToShow = 24;
@@ -95,13 +97,17 @@ export class AmapTimeline extends LitElement {
   focusedActivityKey: string | null = null;
   followActive = true;
   followPaused = false;
+  seekRequest: { seq: number; timestampMs: number } | null = null;
+  reportedPointCount = 0;
 
   private _pl = false;
-  private _si = 0;
+  private _si = 2;
   private _pr = 0;
   private _sch: PlaybackSchedule | null = null;
   private _rf: number | null = null;
   private _lt: number | null = null;
+  private _lastSeekSeq: number | null = null;
+  private _pendingSeek: { sample: PlaybackSample; lookAhead: [number, number] | null } | null = null;
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
@@ -116,11 +122,45 @@ export class AmapTimeline extends LitElement {
       this._stop();
       this._pr = 0;
     }
+    if (changed.has("seekRequest")) {
+      if (!this.seekRequest) {
+        this._lastSeekSeq = null;
+      } else if (this.seekRequest.seq !== this._lastSeekSeq && this.points.length > 0) {
+        this._lastSeekSeq = this.seekRequest.seq;
+        this._pendingSeek = this._applySeek(this.seekRequest.timestampMs);
+      }
+    }
   }
 
   protected updated(changed: Map<string, unknown>): void {
     if (changed.has("darkMode")) {
       this.setAttribute("data-theme", this.darkMode ? "dark" : "light");
+    }
+    if (this._pendingSeek) {
+      const pending = this._pendingSeek;
+      this._pendingSeek = null;
+      this._emitS(pending.sample, pending.lookAhead);
+    }
+  }
+
+  private _applySeek(timestampMs: number): { sample: PlaybackSample; lookAhead: [number, number] | null } | null {
+    if (this.points.length === 0) {
+      return null;
+    }
+    this._stop();
+    const s = this.points[0]!.timestampMs;
+    const e = this.points[this.points.length - 1]!.timestampMs;
+    const clamped = Math.max(s, Math.min(e, timestampMs));
+    this._pr = this.points.length >= 2 ? progressForTimestamp(this.points, clamped, this._getSch()) : 0;
+    const sample = interpolateTrackAtTime(this.points, clamped);
+    return sample ? { sample, lookAhead: this._la(this._pr) } : null;
+  }
+
+  /** Stops playback and moves the slider to the specified timestamp. */
+  seekToTimestamp(timestampMs: number): void {
+    const applied = this._applySeek(timestampMs);
+    if (applied) {
+      this._emitS(applied.sample, applied.lookAhead);
     }
   }
 
@@ -156,7 +196,9 @@ export class AmapTimeline extends LitElement {
   }
 
   private _la(progress: number): [number, number] | null {
-    const s = this._at(Math.min(1, progress + 0.08));
+    const d = this._getSch().totalDistanceMeters;
+    const step = d > 1 ? Math.min(0.05, Math.max(0.008, 450 / d)) : 0.03;
+    const s = this._at(Math.min(1, progress + step));
     return s ? [s.gcjLng, s.gcjLat] : null;
   }
 
@@ -177,7 +219,7 @@ export class AmapTimeline extends LitElement {
     }
     const dt = Math.min(MAX_DT, Math.max(0, t - this._lt));
     this._lt = t;
-    const next = Math.min(1, this._pr + (dt * (SPEEDS[this._si] ?? 1)) / BASE_MS);
+    const next = Math.min(1, this._pr + (dt * (SPEEDS[this._si] ?? 1)) / basePlaybackMs(this._getSch().totalDistanceMeters));
     this._pr = next;
     this._emitS(this._at(next), this._la(next));
     if (next >= 1) {
@@ -282,8 +324,15 @@ export class AmapTimeline extends LitElement {
     if (this.points.length >= 2) {
       const s = this._at(this._pr);
       if (s) {
+        const ref = new Date(this.points[this.points.length - 1]!.timestampMs);
+        const dt = new Date(s.timestampMs);
+        const diffDay = dt.getFullYear() !== ref.getFullYear() || dt.getMonth() !== ref.getMonth() || dt.getDate() !== ref.getDate();
+        const hm = formatTimeHm(s.timestampMs);
+        const tsLabel = this.hoursToShow > 24 || diffDay
+          ? `${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")} ${hm}`
+          : hm;
         const inf = s.confidence === "inferred" ? ` · 模拟推演 (${Math.round((s.confidenceScore ?? 0.55) * 100)}%)` : "";
-        return html`<div class="st" data-timeline-status="ready">${formatTimeHm(s.timestampMs)} · ${sampleLabel(s)}${inf}</div>`;
+        return html`<div class="st" data-timeline-status="ready">${tsLabel} · ${sampleLabel(s)}${inf}</div>`;
       }
     }
     if (this.points.length === 1) {
@@ -318,12 +367,16 @@ export class AmapTimeline extends LitElement {
                 ? html`<button type="button" class=${this.roadSnapActive ? "tg on" : "tg"} data-action="timeline-road-snap" aria-pressed=${String(this.roadSnapActive)} title=${this.roadSnapActive ? "已开启高德导航贴路，点击切换为纯样条曲线" : "已关闭高德导航贴路，点击开启贴路"} @click=${() => this._em("timeline-road-snap-toggle", {})}><span class="td"></span><span>${this.roadSnapLoading ? "贴路…" : "贴路"}</span></button>`
                 : nothing}<button type="button" class=${followOn ? "tg on" : "tg"} data-action="timeline-follow" aria-pressed=${String(followOn)} title=${this.followPaused ? "已手动暂停跟随，点击恢复自动跟随" : this.followActive ? "自动跟随中，点击关闭跟随" : "开启回放自动跟随"} @click=${() => this._em("timeline-follow-toggle", {})}><span class="td"></span><span>跟随</span></button></div>`}</div>${!this.isZone && this.roadSnapAvailable && this.roadSnapActive && this.trackConfidence
           ? this.trackConfidence.fallbackReason
-            ? html`<div class="cf" data-timeline-confidence="fallback"><span class="cfl">${this.trackConfidence.fallbackReason}</span><span class="cfr">当前回退为平滑曲线</span></div>`
-            : html`<div class="cf" data-timeline-confidence=${this.trackConfidence.simulatedPct > 0 ? "simulated" : "verified"}><span class="cfl"><span class="cft"><span class="sw s" aria-hidden="true"></span><span>实测 ${this.trackConfidence.verifiedPct}%</span></span>${this.trackConfidence.simulatedPct > 0
-                  ? html`<span class="cft"><span class="sw d" aria-hidden="true"></span><span>导航模拟 ${this.trackConfidence.simulatedPct}%</span></span>`
-                  : nothing}${this.trackConfidence.historyAssisted
+            ? html`<div class="cf" data-timeline-confidence="fallback"><div class="cfh"><span class="cftt">${this.trackConfidence.fallbackReason}</span><span class="cfn">当前回退为平滑曲线</span></div></div>`
+            : html`<div class="cf" data-timeline-confidence=${this.trackConfidence.simulatedPct > 0 ? "simulated" : "verified"}><div class="cfh"><span class="cfhl"><span class="cftt">高德导航拟合</span>${this.trackConfidence.historyAssisted
                   ? html`<span class="ct">历史走廊校准</span>`
-                  : nothing}</span><span class="cfr">高德导航拟合 · 置信度 ${this.trackConfidence.overallPct}%${this.trackConfidence.simulatedPct > 0 ? "（模拟段非真实轨迹）" : ""}</span></div>`
+                  : nothing}</span><span class="cfp">置信度 ${this.trackConfidence.overallPct}%</span></div><div class="cfl"><span class="cft"><span class="sw s" aria-hidden="true"></span><span>实测 ${this.trackConfidence.verifiedPct}%</span></span>${this.trackConfidence.simulatedPct > 0
+                  ? html`<span class="cft"><span class="sw d" aria-hidden="true"></span><span>导航模拟 ${this.trackConfidence.simulatedPct}%</span></span>`
+                  : nothing}${this.reportedPointCount > 0
+                  ? html`<span class="cft"><span class="sw p" aria-hidden="true"></span><span>上报点 ${this.reportedPointCount}</span></span>`
+                  : nothing}</div>${this.trackConfidence.simulatedPct > 0
+                  ? html`<span class="cfn">虚线为路网推演 · 模拟段非真实轨迹</span>`
+                  : nothing}</div>`
           : nothing}${this.zoneActivity.length > 0
           ? html`<div class="al" role="list">${this.zoneActivity.map(
                   (it) => html`<button type="button" role="listitem" class=${this.focusedActivityKey === it.key ? "act-row on" : "act-row"} data-activity-key=${it.key} @click=${() => this._act(it)}><span class="ap"><span class="dt" style="background:${it.zoneColor}"></span><span class="an">${it.label}</span></span><span class="am">${formatTimeHm(it.startMs)}-${it.isCurrent ? "现在" : formatTimeHm(it.endMs)} · ${formatDurationZh(it.durationMs)}</span></button>`,

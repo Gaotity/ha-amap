@@ -347,14 +347,15 @@ describe("confidence summary, inferred ribbon styling, and anchor dots", () => {
     const layer = new AmapTrackLayer();
     layer.setTrack(mockAmap, mockMap, segs, anchors, true);
     expect(polyOpts.every((o) => Array.isArray(o.strokeDasharray))).toBe(true);
-    expect(markerOpts.length).toBeLessThanOrEqual(28);
+    expect(markerOpts.length).toBeLessThanOrEqual(64);
     expect(markerOpts[0]!.position).toEqual([anchors[0]!.gcjLng, anchors[0]!.gcjLat]);
     expect(markerOpts[markerOpts.length - 1]!.position).toEqual([anchors[79]!.gcjLng, anchors[79]!.gcjLat]);
-    expect(markerOpts[0]!.zIndex).toBe(78);
+    expect(markerOpts[0]!.zIndex).toBe(92);
     const el = markerOpts[0]!.content as HTMLElement;
     expect(el.getAttribute("data-track-anchor")).toBe("true");
-    expect(el.style.pointerEvents).toBe("none");
-    expect(el.style.width).toBe("7px");
+    expect(el.getAttribute("data-anchor-primary")).toBe("true");
+    expect(el.style.cursor).toBe("pointer");
+    expect(el.style.width).toBe("10px");
 
     layer.clear(mockMap);
     expect(remove).toHaveBeenCalledTimes(2);

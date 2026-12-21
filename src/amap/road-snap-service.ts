@@ -1,5 +1,5 @@
 import { DEFAULT_DAILY_ROAD_SNAP_CAP, MAX_DAILY_ROAD_SNAP_CAP } from "../config/schema";
-import { computeCorridorSupport, inferHabitualWaypoints, type CorridorSample } from "../data/corridor-memory";
+import { computeCorridorSupport, type CorridorSample } from "../data/corridor-memory";
 import type { HistoryTrackPoint, HistoryTripLeg, NormalizedHistoryEntry } from "../data/history";
 import { fitClothoidTrack } from "../geo/clothoid";
 import { haversineDistanceMeters, outOfChina } from "../geo/coord-transform";
@@ -12,8 +12,8 @@ import { loadAllowedPlugins } from "./plugin-allowlist";
 import { PersistentLruCache, SerialQuotaQueue, defaultStorage, toQuotaErrorPayload } from "./quota-cache";
 import { normalizeServiceHost } from "./sdk-loader";
 
-export const ROAD_SNAP_CACHE_STORAGE_KEY = "ha-amap-card:road-snap-cache:v3";
-export const ROAD_SNAP_BUDGET_STORAGE_KEY = "ha-amap-card:road-snap-budget:v3";
+export const ROAD_SNAP_CACHE_STORAGE_KEY = "ha-amap-card:road-snap-cache:v4";
+export const ROAD_SNAP_BUDGET_STORAGE_KEY = "ha-amap-card:road-snap-budget:v4";
 export const ROAD_SNAP_CACHE_TTL_MS = 86_400_000;
 export const ROAD_SNAP_CACHE_MAX_ENTRIES = 80;
 export const ROAD_SNAP_MIN_INTERVAL_MS = 220;
@@ -25,9 +25,6 @@ const MAX_PRISM_SPEED_MPS = 46;
 const CONFIDENCE_HIGH_THRESHOLD = 0.72;
 const HISTORY_ASSIST_MIN_SUPPORT = 0.25;
 const TRACKER_MATCH_PAD_MS = 20_000;
-const MAX_DRIVING_WAYPOINTS = 16;
-const MAX_VIRTUAL_PER_STEP = 3;
-const SPARSE_STEP_FOR_HABITUAL_M = 1500;
 const MIN_TANGENT_M = 10;
 const MIN_TURN_SEG_M = 15;
 
@@ -94,10 +91,6 @@ const isFin = (v: unknown): v is number => typeof v === "number" && Number.isFin
 const roundPts = (c: Coord[]): Coord[] => c.map(([x, y]) => [Math.round(x * 1e5) / 1e5, Math.round(y * 1e5) / 1e5]);
 const fmtCoord = (lng: number, lat: number) => `${lng.toFixed(4)},${lat.toFixed(4)}`;
 const cacheKey = (m: string, a: HistoryTrackPoint[]) => `${m}:${a.map((p) => fmtCoord(p.gcjLng, p.gcjLat)).join(";")}`;
-const driveCacheKey = (ch: HistoryTrackPoint[], virtualCoords: Coord[]) => {
-  const base = cacheKey("driving7", ch);
-  return virtualCoords.length > 0 ? `${base}|v:${virtualCoords.map(([x, y]) => fmtCoord(x, y)).join(";")}` : base;
-};
 
 function isScriptLoadFailure(st: string, res: unknown): boolean {
   if (st === "complete") {
@@ -513,6 +506,128 @@ export function passesFidelityGate(anchors: HistoryTrackPoint[], snapped: Coord[
   return sXY.every(([px, py]) => minDistToPoly(px, py, aXY) <= maxExcursion);
 }
 
+function findUnvisitedLoops(coords: Coord[], rawAnchors: HistoryTrackPoint[]): Array<[number, number]> {
+  const m = coords.length;
+  if (m < 3) {
+    return [];
+  }
+  const lng0 = coords[0]![0];
+  const lat0 = coords[0]![1];
+  const mLng = planeScale(lat0);
+  const xy: Coord[] = coords.map(([lng, lat]) => [(lng - lng0) * mLng, (lat - lat0) * M_LAT]);
+  const cum = [0];
+  for (let k = 1; k < m; k += 1) {
+    cum.push(cum[k - 1]! + Math.hypot(xy[k]![0] - xy[k - 1]![0], xy[k]![1] - xy[k - 1]![1]));
+  }
+  const anchorsXY: Coord[] = rawAnchors
+    .filter((p) => p.gpsAccuracy === null || p.gpsAccuracy === undefined || p.gpsAccuracy <= 90)
+    .map((p) => [(p.gcjLng - lng0) * mLng, (p.gcjLat - lat0) * M_LAT]);
+  const loops: Array<[number, number]> = [];
+  for (let i = 0; i < m - 2; ) {
+    let bestJ = -1;
+    const xi = xy[i]![0];
+    const yi = xy[i]![1];
+    for (let j = i + 2; j < m && cum[j]! - cum[i]! <= 8_500; j += 1) {
+      const loopLen = cum[j]! - cum[i]!;
+      const xj = xy[j]![0];
+      const yj = xy[j]![1];
+      const bridge = Math.hypot(xj - xi, yj - yi);
+      if (loopLen < 200 || bridge > 95 || loopLen < bridge * 4.5) {
+        continue;
+      }
+      const slice = xy.slice(i, j + 1);
+      const visited = anchorsXY.some(
+        ([ax, ay]) =>
+          minDistToPoly(ax, ay, slice) <= 130
+          && Math.hypot(ax - xi, ay - yi) > 200
+          && Math.hypot(ax - xj, ay - yj) > 200,
+      );
+      if (!visited) {
+        bestJ = j;
+      }
+    }
+    if (bestJ >= 0) {
+      loops.push([i, bestJ]);
+      i = bestJ;
+    } else {
+      i += 1;
+    }
+  }
+  return loops;
+}
+
+/** Removes self-loops that have no accurate raw anchor in their interior. */
+export function pruneSelfLoops(coords: Coord[], rawAnchors: HistoryTrackPoint[]): Coord[] {
+  const loops = findUnvisitedLoops(coords, rawAnchors);
+  if (loops.length === 0) {
+    return coords;
+  }
+  const out: Coord[] = [];
+  let pos = 0;
+  for (const [i, j] of loops) {
+    for (let k = pos; k <= i; k += 1) {
+      out.push(coords[k]!);
+    }
+    pos = j;
+  }
+  for (let k = pos; k < coords.length; k += 1) {
+    out.push(coords[k]!);
+  }
+  return out;
+}
+
+function selectMacroViaPoints(rawCh: HistoryTrackPoint[], directCoords: Coord[]): HistoryTrackPoint[] {
+  if (rawCh.length < 3) {
+    return [];
+  }
+  const o = rawCh[0]!;
+  const d = rawCh[rawCh.length - 1]!;
+  const lng0 = o.gcjLng;
+  const lat0 = o.gcjLat;
+  const mLng = planeScale(lat0);
+  const toXY = (lng: number, lat: number): Coord => [(lng - lng0) * mLng, (lat - lat0) * M_LAT];
+  const lineXY: Coord[] = directCoords.length >= 2 ? directCoords.map(([x, y]) => toXY(x, y)) : [[0, 0], toXY(d.gcjLng, d.gcjLat)];
+  const deviating = rawCh.slice(1, -1).filter((p) => {
+    if (p.gpsAccuracy !== null && p.gpsAccuracy !== undefined && p.gpsAccuracy > 75) {
+      return false;
+    }
+    if (ptDist(o, p) < 850 || ptDist(p, d) < 850) {
+      return false;
+    }
+    const [px, py] = toXY(p.gcjLng, p.gcjLat);
+    return minDistToPoly(px, py, lineXY) > 450;
+  });
+  if (deviating.length === 0) {
+    return [];
+  }
+  const inner = rdp([o, ...deviating, d], 320).slice(1, -1);
+  const spaced: HistoryTrackPoint[] = [];
+  for (const p of inner) {
+    if (spaced.every((prev) => ptDist(prev, p) >= 1100)) {
+      spaced.push(p);
+    }
+  }
+  return capPts(spaced, 6);
+}
+
+function chunkTrack(raw: HistoryTrackPoint[]): HistoryTrackPoint[][] {
+  if (raw.length <= 120 && pathDist(raw.map(ll)) <= 80_000) {
+    return [raw];
+  }
+  const chunks: HistoryTrackPoint[][] = [];
+  let start = 0;
+  let acc = 0;
+  for (let i = 1; i < raw.length; i += 1) {
+    acc += ptDist(raw[i - 1]!, raw[i]!);
+    if (i - start >= 119 || acc >= 80_000 || i === raw.length - 1) {
+      chunks.push(raw.slice(start, i + 1));
+      start = i;
+      acc = 0;
+    }
+  }
+  return chunks;
+}
+
 function pickBestRoute(
   rawCh: HistoryTrackPoint[],
   candidates: RouteCandidate[],
@@ -554,13 +669,14 @@ function pickBestRoute(
       ? computeCorridorSupport(cand.coords, historicalSamples, startMs, endMs)
       : 0;
     const historyBonus = -45 * historySupportRatio;
-    const score = rms + prismPenalty + headingPenalty + turnPenalty + adjBonus + timePenalty + historyBonus;
+    const loopPenalty = 260 * findUnvisitedLoops(cand.coords, rawCh).length;
+    const score = rms + prismPenalty + headingPenalty + turnPenalty + adjBonus + timePenalty + historyBonus + loopPenalty;
     if (score < bestScore) {
       bestScore = score;
       bestCoords = cand.coords;
     }
   }
-  return bestCoords;
+  return bestCoords.length >= 2 ? pruneSelfLoops(bestCoords, rawCh) : bestCoords;
 }
 
 async function runWalk(
@@ -616,33 +732,6 @@ function runGrasp(amap: AMapNamespace, pts: HistoryTrackPoint[], req: ReqFn): Pr
         })
       : done([], null),
   );
-}
-
-function buildDrivingWaypoints(
-  ch: HistoryTrackPoint[],
-  historicalSamples: CorridorSample[],
-): { waypoints: Coord[]; virtualCoords: Coord[] } {
-  const waypoints: Coord[] = [];
-  const virtualCoords: Coord[] = [];
-  let remainingBudget = MAX_DRIVING_WAYPOINTS - Math.max(0, ch.length - 2);
-  for (let i = 0; i < ch.length - 1; i += 1) {
-    const a = ch[i]!;
-    const b = ch[i + 1]!;
-    if (i > 0) {
-      waypoints.push(ll(a));
-    }
-    if (historicalSamples.length > 0 && remainingBudget > 0 && ptDist(a, b) > SPARSE_STEP_FOR_HABITUAL_M) {
-      const inferred = inferHabitualWaypoints(a, b, historicalSamples, a.timestampMs, b.timestampMs);
-      const take = Math.min(MAX_VIRTUAL_PER_STEP, remainingBudget, inferred.length);
-      for (let k = 0; k < take; k += 1) {
-        const coord = inferred[k]!;
-        waypoints.push(coord);
-        virtualCoords.push(coord);
-        remainingBudget -= 1;
-      }
-    }
-  }
-  return { waypoints, virtualCoords };
 }
 
 async function callDrivingCandidates(
@@ -743,8 +832,7 @@ async function runDrive(
   initialPrevHeadingRad: number | null,
   proxyCtx: ProxyFetchCtx | null,
 ): Promise<SubSnapResult | null> {
-  const s = capPts(rdp(raw, 40), 35);
-  if (s.length < 2) {
+  if (raw.length < 2) {
     return null;
   }
   const multiPolicy = amap.DrivingPolicy?.MULTI_POLICIES ?? 5;
@@ -753,23 +841,32 @@ async function runDrive(
   let matched = false;
   let historyAssisted = false;
   let prevEndHeadingRad = initialPrevHeadingRad;
-  for (const ch of s.length <= 18 ? [s] : [s.slice(0, 18), s.slice(17)]) {
-    const i0 = Math.max(0, raw.indexOf(ch[0]!));
-    const i1 = raw.indexOf(ch[ch.length - 1]!, i0);
-    const rawCh = i1 > i0 ? raw.slice(i0, i1 + 1) : ch;
-    const { waypoints, virtualCoords } = buildDrivingWaypoints(ch, historicalSamples);
+  for (const rawCh of chunkTrack(raw)) {
+    if (rawCh.length < 2) {
+      continue;
+    }
+    const o = rawCh[0]!;
+    const d = rawCh[rawCh.length - 1]!;
     const chunkPrevHeading = prevEndHeadingRad;
-    let c = await callDrivingCandidates(amap, req, driveCacheKey(ch, virtualCoords), rawCh, waypoints, multiPolicy, historicalSamples, chunkPrevHeading, proxyCtx);
-    const stage1Hit = c.length >= 2;
-    if (c.length < 2 && virtualCoords.length > 0) {
-      const obsWaypoints = ch.slice(1, -1).map(ll);
-      c = await callDrivingCandidates(amap, req, cacheKey("driving7", ch), rawCh, obsWaypoints, multiPolicy, historicalSamples, chunkPrevHeading, proxyCtx);
+    const cDirect = await callDrivingCandidates(amap, req, cacheKey("driving8", [o, d]), rawCh, [], multiPolicy, historicalSamples, chunkPrevHeading, proxyCtx);
+    const vias = selectMacroViaPoints(rawCh, cDirect);
+    let c = cDirect;
+    if (vias.length > 0) {
+      const cVia = await callDrivingCandidates(amap, req, cacheKey("driving8-via", [o, ...vias, d]), rawCh, vias.map(ll), multiPolicy, historicalSamples, chunkPrevHeading, proxyCtx);
+      if (
+        cVia.length >= 2
+        && (cDirect.length < 2
+          || (computeCappedRmsMeters(rawCh, cVia, 800) + 50 < computeCappedRmsMeters(rawCh, cDirect, 800)
+            && pathDist(cVia) <= Math.max(pathDist(cDirect) * 1.65, pathDist(rawCh.map(ll)) * 1.7)))
+      ) {
+        c = cVia;
+      }
     }
     if (c.length < 2) {
-      if (ch.length === 2) {
-        c = await callDrivingCandidates(amap, req, cacheKey("driving7-lt", ch), rawCh, [], leastTimePolicy, historicalSamples, chunkPrevHeading, proxyCtx);
+      if (vias.length === 0) {
+        c = await callDrivingCandidates(amap, req, cacheKey("driving8-lt", [o, d]), rawCh, [], leastTimePolicy, historicalSamples, chunkPrevHeading, proxyCtx);
       } else {
-        const stops = capPts(rdp(ch, 120), 6);
+        const stops = [o, ...vias, d];
         const pairOut: HistoryTrackPoint[] = [];
         for (let k = 0; k < stops.length - 1; k += 1) {
           const sa = stops[k]!;
@@ -777,7 +874,7 @@ async function runDrive(
           const pi0 = Math.max(0, rawCh.indexOf(sa));
           const pi1 = rawCh.indexOf(sb, pi0);
           const pairRaw = pi1 > pi0 ? rawCh.slice(pi0, pi1 + 1) : [sa, sb];
-          const pairCoords = await callDrivingCandidates(amap, req, cacheKey("driving7-pair", [sa, sb]), pairRaw, [], leastTimePolicy, historicalSamples, prevEndHeadingRad, proxyCtx);
+          const pairCoords = await callDrivingCandidates(amap, req, cacheKey("driving8-pair", [sa, sb]), pairRaw, [], leastTimePolicy, historicalSamples, prevEndHeadingRad, proxyCtx);
           let pairPts: HistoryTrackPoint[];
           if (pairCoords.length >= 2 && passesFidelityGate(pairRaw, pairCoords, 220)) {
             matched = true;
@@ -799,7 +896,7 @@ async function runDrive(
     matched ||= ok;
     let pts: HistoryTrackPoint[];
     if (ok) {
-      const seg = projectDriveSegment(rawCh, c, historicalSamples, stage1Hit && virtualCoords.length > 0);
+      const seg = projectDriveSegment(rawCh, c, historicalSamples, false);
       historyAssisted ||= seg.historyAssisted;
       pts = seg.pts;
       prevEndHeadingRad = routeEndHeadingRad(c);

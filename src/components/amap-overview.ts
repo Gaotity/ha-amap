@@ -79,6 +79,8 @@ export class AmapOverview extends LitElement {
     focusedActivityKey: { type: String },
     followActive: { type: Boolean },
     followPaused: { type: Boolean },
+    seekRequest: { type: Object },
+    reportedPointCount: { type: Number },
     geocodedAddresses: { type: Object },
     geocoderBudgetLocked: { type: Boolean },
     enableZoneEdit: { type: Boolean },
@@ -120,6 +122,8 @@ export class AmapOverview extends LitElement {
   focusedActivityKey: string | null = null;
   followActive = true;
   followPaused = false;
+  seekRequest: { seq: number; timestampMs: number } | null = null;
+  reportedPointCount = 0;
   geocodedAddresses: Record<string, string> = {};
   geocoderBudgetLocked = false;
   enableZoneEdit = false;
@@ -364,7 +368,7 @@ export class AmapOverview extends LitElement {
                   ? html`<a class="nav-btn apple" data-nav="apple" href=${targets.appleMapsUrl} target="_blank" rel="noopener noreferrer" >${renderCardIcon("pin", 16)}<span>Apple Maps</span></a>`
                   : nothing}</div>`
           : html`<div class="empty-state">暂无有效坐标位置</div>`} ${this.hoursToShow > 0
-          ? html`<amap-timeline .entityId=${entity.entityId} .hoursToShow=${this.hoursToShow} .loading=${this.historyLoading} .error=${this.historyError} .points=${this.historyPoints} .zoneActivity=${this.zoneActivity} .roadSnapAvailable=${this.roadSnapAvailable} .roadSnapActive=${this.roadSnapActive} .roadSnapLoading=${this.roadSnapLoading} .trackConfidence=${this.trackConfidence} .focusedActivityKey=${this.focusedActivityKey} .followActive=${this.followActive} .followPaused=${this.followPaused} .isZone=${entity.domain === "zone"} .darkMode=${this.darkMode} ></amap-timeline>`
+          ? html`<amap-timeline .entityId=${entity.entityId} .hoursToShow=${this.hoursToShow} .loading=${this.historyLoading} .error=${this.historyError} .points=${this.historyPoints} .zoneActivity=${this.zoneActivity} .roadSnapAvailable=${this.roadSnapAvailable} .roadSnapActive=${this.roadSnapActive} .roadSnapLoading=${this.roadSnapLoading} .trackConfidence=${this.trackConfidence} .focusedActivityKey=${this.focusedActivityKey} .followActive=${this.followActive} .followPaused=${this.followPaused} .seekRequest=${this.seekRequest} .reportedPointCount=${this.reportedPointCount} .isZone=${entity.domain === "zone"} .darkMode=${this.darkMode} ></amap-timeline>`
           : nothing}</div>`;
   }
 

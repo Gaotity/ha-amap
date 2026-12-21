@@ -6,6 +6,7 @@ import {
 } from "./amap/circuit-breaker";
 import { GeocoderService } from "./amap/geocoder-service";
 import { AmapMapRenderer, type FocusEntityParams } from "./amap/map-renderer";
+import type { TrackAnchorDot } from "./amap/track-layer";
 import type { PluginAllowlistContext } from "./amap/plugin-allowlist";
 import { RoadSnapService } from "./amap/road-snap-service";
 import { AmapShadowStyleSync, HOST_GUARD_CSS } from "./amap/shadow-style-sync";
@@ -147,6 +148,8 @@ export class HaAmapCard extends LitElement {
     _fKey: { state: true },
     _pbFl: { state: true },
     _pbPz: { state: true },
+    _skReq: { state: true },
+    _ancCnt: { state: true },
     _ga: { state: true },
     _gl: { state: true },
     _zd: { state: true },
@@ -214,6 +217,10 @@ export class HaAmapCard extends LitElement {
   private _pbFl = true;
   private _pbPz = false;
   private _pbZm = 12;
+  private _usrZm = false;
+  private _skReq: { seq: number; timestampMs: number } | null = null;
+  private _skSeq = 0;
+  private _ancCnt = 0;
   private _za: ZoneActivityItem[] = [];
   private _ga: Record<string, string> = {};
   private _gl = false;
@@ -277,8 +284,14 @@ export class HaAmapCard extends LitElement {
         onContextLost: () => {
           this._clr = true;
         },
-        onUserMapInteraction: () => {
+        onUserPan: () => {
           this._pFl();
+        },
+        onUserZoom: () => {
+          this._usrZm = true;
+        },
+        onTrackAnchorClick: (pt) => {
+          this._skReq = { seq: ++this._skSeq, timestampMs: pt.timestampMs };
         },
         onZoneDraftGeometryChange: ({ gcjLng, gcjLat, radius }) => {
           if (!this._zd) {
@@ -850,7 +863,13 @@ export class HaAmapCard extends LitElement {
 
   private _pPts(): Array<[number, number]> {
     const legs = this._aLegs();
-    const leg = this._fLeg !== null ? legs.find((l) => l.index === this._fLeg) : null;
+    let leg = this._fLeg !== null ? legs.find((l) => l.index === this._fLeg) : null;
+    if (!leg && legs.length > 0) {
+      leg =
+        this._pTs !== null
+          ? (legs.find((l) => this._pTs! >= l.startMs && this._pTs! <= l.endMs) ?? legs[legs.length - 1]!)
+          : legs[legs.length - 1]!;
+    }
     return (leg ? leg.points : this._hp).map((p) => [p.gcjLng, p.gcjLat]);
   }
 
@@ -897,16 +916,30 @@ export class HaAmapCard extends LitElement {
       : buildGradientSegments(this._hp, { isDark: this._dk });
   }
 
-  private _primaryAnchors(): HistoryTrackPoint[] {
-    const legs = this._aLegs();
-    if (legs.length === 0) {
-      return [];
+  private _visibleAnchors(): TrackAnchorDot[] {
+    if (this._fLeg !== null) {
+      const rawLeg = this._rl.find((l) => l.index === this._fLeg);
+      if (!rawLeg) {
+        return [];
+      }
+      const inLeg = this._rp.filter(
+        (p) => p.timestampMs >= rawLeg.startMs - 1000 && p.timestampMs <= rawLeg.endMs + 1000,
+      );
+      const pts = inLeg.length > 0 ? inLeg : (rawLeg.anchors ?? rawLeg.points);
+      return pts.map((point) => ({ point, primary: true }));
     }
-    const leg =
-      this._fLeg !== null
-        ? (legs.find((l) => l.index === this._fLeg) ?? legs[legs.length - 1]!)
-        : legs[legs.length - 1]!;
-    return leg.anchors ?? leg.points;
+    if (this._rl.length === 0) {
+      return this._rp.map((point) => ({ point, primary: true }));
+    }
+    const last = this._rl[this._rl.length - 1];
+    const out: TrackAnchorDot[] = [];
+    for (const leg of this._rl) {
+      const primary = leg === last;
+      for (const point of leg.anchors ?? leg.points) {
+        out.push({ point, primary });
+      }
+    }
+    return out;
   }
 
   private _updTrack(styleOnly: boolean): void {
@@ -914,7 +947,9 @@ export class HaAmapCard extends LitElement {
     if (styleOnly) {
       this._rn.updateTrackStyles(segs);
     } else {
-      this._rn.setTrack(segs, this._primaryAnchors(), this._dk);
+      const anchors = this._visibleAnchors();
+      this._ancCnt = anchors.length;
+      this._rn.setTrack(segs, anchors, this._dk);
     }
   }
 
@@ -979,6 +1014,9 @@ export class HaAmapCard extends LitElement {
     this._pPt = null;
     this._pbPl = false;
     this._pbPz = false;
+    this._usrZm = false;
+    this._skReq = null;
+    this._ancCnt = 0;
     this._za = [];
     this._rn.clearTrack();
   }
@@ -1045,7 +1083,7 @@ export class HaAmapCard extends LitElement {
     const pts = this._pPts();
     const init = sample ?? pts[0] ?? null;
     if (init) {
-      this._pbZm = this._rn.startPlaybackFollow(pts.length ? pts : [init], init, this._fO());
+      this._pbZm = this._rn.startPlaybackFollow(pts.length ? pts : [init], init, this._fO(), this._usrZm);
     }
   }
 
@@ -1104,14 +1142,16 @@ export class HaAmapCard extends LitElement {
   }
 
   private _onRstFocus(): void {
+    this._usrZm = false;
     if (this._fLeg === null && this._fKey === null && this._pTs === null) {
       return;
     }
+    const legChanged = this._fLeg !== null;
     this._fLeg = null;
     this._fKey = null;
     this._pTs = null;
     if (this._aLegs().length > 0) {
-      this._updTrack(true);
+      this._updTrack(!legChanged);
     }
   }
 
@@ -1127,7 +1167,7 @@ export class HaAmapCard extends LitElement {
         this._fLeg = null;
         this._fKey = null;
         this._pTs = null;
-        this._updTrack(true);
+        this._updTrack(false);
         return;
       }
       let best: HistoryTripLeg | null = null;
@@ -1143,7 +1183,7 @@ export class HaAmapCard extends LitElement {
         this._fLeg = best.index;
         this._fKey = item.key;
         this._pTs = null;
-        this._updTrack(true);
+        this._updTrack(false);
         this._rn.fitTrackLeg(best.index, this._fO(360));
         return;
       }
@@ -1151,7 +1191,7 @@ export class HaAmapCard extends LitElement {
     if (this._fLeg !== null || this._fKey !== null) {
       this._fLeg = null;
       this._fKey = null;
-      this._updTrack(true);
+      this._updTrack(false);
     }
     this._rn.focusEntity(
       { ...sel, hasLocation: true, gcjLng: event.detail.gcjLng, gcjLat: event.detail.gcjLat },
@@ -1469,6 +1509,7 @@ export class HaAmapCard extends LitElement {
 
   private _onFA(): void {
     this._pFl();
+    this._usrZm = false;
     this._afp = false;
     this._sel = null;
     this._clrHist();
@@ -1525,14 +1566,14 @@ export class HaAmapCard extends LitElement {
 
     return html`<div class="map-slot-wrap"><slot name="map"></slot></div><div class="overlay-root">${showControls
           ? html`<amap-controls .darkMode=${this._dk} .clusterEnabled=${this._cl} .layers=${this._ly} .viewMode=${this._vm} @zoom-in=${() => {
-                  this._pFl();
+                  this._usrZm = true;
                   this._rn.zoomIn();
                 }} @zoom-out=${() => {
-                  this._pFl();
+                  this._usrZm = true;
                   this._rn.zoomOut();
                 }} @toggle-cluster=${this._onCl} @fit-all=${this._onFA} @layers-change=${this._onLy} @view-mode-change=${this._onVm} ></amap-controls>`
           : nothing} ${showOverview
-          ? html`<amap-overview .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"} .darkMode=${this._dk} .isPanel=${this._pn} .isAdmin=${Boolean(this._hass?.user?.is_admin)} .snapshot=${this._snap} .activeTab=${this._tab} .selectedEntityId=${this._sel} .sheetDetent=${this._sd} .containerHeight=${this._ch} .navigationProvider=${this._cfg.navigation_provider} .sidebarCollapsed=${this._sbc} .hoursToShow=${this._hrs} .historyLoading=${this._hl} .historyError=${this._he} .historyPoints=${this._hp} .zoneActivity=${this._za} .roadSnapAvailable=${this._cfg.enable_road_snap} .roadSnapActive=${this._rsOn} .roadSnapLoading=${this._rsLd} .trackConfidence=${this._tCf} .focusedActivityKey=${this._fKey} .followActive=${this._pbFl} .followPaused=${this._pbPz} .geocodedAddresses=${this._ga} .geocoderBudgetLocked=${this._gl} .enableZoneEdit=${this._cfg.enable_zone_edit} .zoneDraft=${this._zd} .zoneSaving=${this._zs} .zoneError=${this._ze} .zoneConfirmDelete=${this._zcd} @tab-change=${this._onTab} @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
+          ? html`<amap-overview .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"} .darkMode=${this._dk} .isPanel=${this._pn} .isAdmin=${Boolean(this._hass?.user?.is_admin)} .snapshot=${this._snap} .activeTab=${this._tab} .selectedEntityId=${this._sel} .sheetDetent=${this._sd} .containerHeight=${this._ch} .navigationProvider=${this._cfg.navigation_provider} .sidebarCollapsed=${this._sbc} .hoursToShow=${this._hrs} .historyLoading=${this._hl} .historyError=${this._he} .historyPoints=${this._hp} .zoneActivity=${this._za} .roadSnapAvailable=${this._cfg.enable_road_snap} .roadSnapActive=${this._rsOn} .roadSnapLoading=${this._rsLd} .trackConfidence=${this._tCf} .focusedActivityKey=${this._fKey} .followActive=${this._pbFl} .followPaused=${this._pbPz} .seekRequest=${this._skReq} .reportedPointCount=${this._ancCnt} .geocodedAddresses=${this._ga} .geocoderBudgetLocked=${this._gl} .enableZoneEdit=${this._cfg.enable_zone_edit} .zoneDraft=${this._zd} .zoneSaving=${this._zs} .zoneError=${this._ze} .zoneConfirmDelete=${this._zcd} @tab-change=${this._onTab} @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
                   this._selEnt(e.detail.entityId)} @back-to-list=${this._onBack} @sheet-height-change=${this._onShH} @sheet-snap-change=${this._onShS} @sidebar-layout-change=${this._onSbL} @sidebar-collapse-toggle=${this._onSbT} @history-hours-change=${this._onHrs} @timeline-sample=${this._onSample} @timeline-play-state=${this._onPs} @timeline-follow-toggle=${this._onFt} @timeline-focus-point=${this._onFocusPt} @timeline-road-snap-toggle=${this._onRsToggle} @timeline-reset-focus=${this._onRstFocus} @zone-create-start=${this._zNew} @zone-edit-start=${(e: CustomEvent<{ entityId: string }>) =>
                   this._zEd(e.detail.entityId)} @zone-draft-change=${this._zCh} @zone-cancel=${this._zCn} @zone-save=${this._zSv} @zone-delete-prompt=${() => {
                   this._zcd = true;

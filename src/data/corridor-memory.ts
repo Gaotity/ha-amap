@@ -49,7 +49,7 @@ const EXCLUDE_PAD_MS = 120_000;
 const MIN_CHORD_M = 100;
 const MIN_U = 0.15;
 const MAX_U = 0.85;
-const MIN_HEADING_COS = 0.35;
+const MIN_HEADING_COS = 0.55;
 const SUPPORT_RADIUS_M = 140;
 const MAX_WAYPOINTS = 3;
 const MAX_SUPPORT_SAMPLES = 64;
@@ -172,7 +172,7 @@ export function inferHabitualWaypoints(
   }
   const ux = bx / chordM;
   const uy = by / chordM;
-  const maxLat = Math.min(1600, Math.max(250, 0.42 * chordM));
+  const maxLat = Math.min(900, Math.max(250, 0.35 * chordM));
   const loMs = excludeStartMs - EXCLUDE_PAD_MS;
   const hiMs = excludeEndMs + EXCLUDE_PAD_MS;
 
@@ -181,11 +181,12 @@ export function inferHabitualWaypoints(
     if (s.timestampMs >= loMs && s.timestampMs <= hiMs) {
       continue;
     }
-    if (s.headingRad !== null && Number.isFinite(s.headingRad)) {
-      const cosAlign = Math.sin(s.headingRad) * ux + Math.cos(s.headingRad) * uy;
-      if (cosAlign < MIN_HEADING_COS) {
-        continue;
-      }
+    if (s.headingRad === null || !Number.isFinite(s.headingRad)) {
+      continue;
+    }
+    const cosAlign = Math.sin(s.headingRad) * ux + Math.cos(s.headingRad) * uy;
+    if (cosAlign < MIN_HEADING_COS) {
+      continue;
     }
     const px = (s.gcjLng - a.gcjLng) * mLng;
     const py = (s.gcjLat - a.gcjLat) * M_LAT;
