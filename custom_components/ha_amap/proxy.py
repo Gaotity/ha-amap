@@ -21,6 +21,8 @@ from .const import (
 )
 
 _V3_PATH_RE = re.compile(r"^v3/[A-Za-z0-9_/-]+$")
+_JSONP_CALLBACK_KEYS = frozenset(("callback", "callback2", "cb", "cbk"))
+_JSONP_BODY_RE = re.compile(rb"^\s*[A-Za-z_$][A-Za-z0-9_$.]*\s*\(")
 _ALLOWED_CONTENT_TYPES = (
     "application/json",
     "application/javascript",
@@ -78,6 +80,21 @@ def _safe_content_type(raw_header: str) -> str:
     return "application/json; charset=utf-8"
 
 
+def resolve_proxy_content_type(
+    raw_header: str,
+    incoming_params: Iterable[tuple[str, str]],
+    payload: bytes,
+) -> str:
+    """Return JavaScript MIME type for JSONP responses so nosniff permits script execution."""
+    has_callback = any(
+        name.lower() in _JSONP_CALLBACK_KEYS and value.strip()
+        for name, value in incoming_params
+    )
+    if has_callback or _JSONP_BODY_RE.match(payload[:96]):
+        return "application/javascript; charset=utf-8"
+    return _safe_content_type(raw_header)
+
+
 class AmapServiceProxyView(HomeAssistantView):
     """Forward allowlisted /_AMapService requests with the server security code."""
 
@@ -113,8 +130,9 @@ class AmapServiceProxyView(HomeAssistantView):
 
         configured_key = str(cfg.get(CONF_AMAP_KEY, "")).strip()
         security_js_code = str(cfg.get(CONF_SECURITY_JS_CODE, "")).strip()
+        incoming_items = list(request.query.items())
         params = build_proxied_query(
-            request.query.items(),
+            incoming_items,
             configured_key=configured_key,
             security_js_code=security_js_code,
         )
@@ -139,8 +157,10 @@ class AmapServiceProxyView(HomeAssistantView):
                 timeout=ClientTimeout(total=_PROXY_TIMEOUT_SECONDS),
             ) as resp:
                 payload = await resp.read()
-                content_type = _safe_content_type(
-                    resp.headers.get("Content-Type", "application/json")
+                content_type = resolve_proxy_content_type(
+                    resp.headers.get("Content-Type", "application/json"),
+                    incoming_items,
+                    payload,
                 )
                 return web.Response(
                     status=resp.status,

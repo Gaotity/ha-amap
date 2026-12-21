@@ -10,9 +10,10 @@ import type { CoordType } from "../types/config";
 import { GeocoderDailyBudget, type GeocoderBudgetStatus, type GeocoderErrorInfo, type StorageLike } from "./geocoder-budget";
 import { loadAllowedPlugins } from "./plugin-allowlist";
 import { PersistentLruCache, SerialQuotaQueue, defaultStorage, toQuotaErrorPayload } from "./quota-cache";
+import { normalizeServiceHost } from "./sdk-loader";
 
-export const ROAD_SNAP_CACHE_STORAGE_KEY = "ha-amap-card:road-snap-cache:v2";
-export const ROAD_SNAP_BUDGET_STORAGE_KEY = "ha-amap-card:road-snap-budget:v2";
+export const ROAD_SNAP_CACHE_STORAGE_KEY = "ha-amap-card:road-snap-cache:v3";
+export const ROAD_SNAP_BUDGET_STORAGE_KEY = "ha-amap-card:road-snap-budget:v3";
 export const ROAD_SNAP_CACHE_TTL_MS = 86_400_000;
 export const ROAD_SNAP_CACHE_MAX_ENTRIES = 80;
 export const ROAD_SNAP_MIN_INTERVAL_MS = 220;
@@ -50,6 +51,14 @@ export interface SnapLegsInput {
   trackerEntries?: NormalizedHistoryEntry[];
   historicalSamples?: CorridorSample[];
   coordType?: CoordType;
+  amapKey?: string;
+  serviceHost?: string;
+}
+
+interface ProxyFetchCtx {
+  host: string;
+  key: string;
+  timeoutMs: number;
 }
 
 type Coord = [number, number];
@@ -89,8 +98,58 @@ const driveCacheKey = (ch: HistoryTrackPoint[], virtualCoords: Coord[]) => {
   const base = cacheKey("driving7", ch);
   return virtualCoords.length > 0 ? `${base}|v:${virtualCoords.map(([x, y]) => fmtCoord(x, y)).join(";")}` : base;
 };
-const routeCb = (done: DoneFn) => (st: string, res: unknown) =>
-  done(st === "complete" ? extractRoute(res) : [], st === "complete" ? null : toQuotaErrorPayload(st, res));
+
+function isScriptLoadFailure(st: string, res: unknown): boolean {
+  if (st === "complete") {
+    return false;
+  }
+  const raw = String(res);
+  const info = String((res as { info?: unknown } | null)?.info ?? "");
+  return (
+    raw.includes("[object Event]") ||
+    raw.includes("Request Error") ||
+    info.includes("[object Event]") ||
+    info.includes("Request Error")
+  );
+}
+
+async function fetchProxyDirection(
+  ctx: ProxyFetchCtx,
+  subpath: "v3/direction/driving" | "v3/direction/walking",
+  query: Record<string, string>,
+): Promise<{ ok: true; data: unknown } | { ok: false; err: GeocoderErrorInfo | string }> {
+  if (typeof globalThis.fetch !== "function") {
+    return { ok: false, err: "[object Event]" };
+  }
+  const qs = new URLSearchParams({
+    platform: "JS",
+    s: "rsv3",
+    logversion: "2.0",
+    sdkversion: "2.0",
+    key: ctx.key,
+    ...query,
+  });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ctx.timeoutMs);
+  try {
+    const resp = await globalThis.fetch(`${ctx.host}/${subpath}?${qs.toString()}`, {
+      method: "GET",
+      credentials: "same-origin",
+      signal: ctrl.signal,
+    });
+    if (!resp.ok) {
+      return { ok: false, err: `HTTP_${resp.status}` };
+    }
+    const data = (await resp.json()) as Record<string, unknown>;
+    return String(data?.status) === "1"
+      ? { ok: true, data }
+      : { ok: false, err: toQuotaErrorPayload("error", data) };
+  } catch (err) {
+    return { ok: false, err: toQuotaErrorPayload("error", err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function rdp(pts: HistoryTrackPoint[], eps: number): HistoryTrackPoint[] {
   if (pts.length <= 2) {
@@ -155,7 +214,20 @@ function extractStepPath(steps: Array<{ path?: unknown[]; polyline?: unknown }> 
 }
 
 function extractCandidates(res: unknown): RouteCandidate[] {
-  const routes = (res as { routes?: Array<{ distance?: unknown; time?: unknown; steps?: Array<{ path?: unknown[]; polyline?: unknown }> }> } | null)?.routes ?? [];
+  type RawRoute = {
+    distance?: unknown;
+    time?: unknown;
+    duration?: unknown;
+    steps?: Array<{ path?: unknown[]; polyline?: unknown }>;
+  };
+  const rec = res as { routes?: unknown[]; route?: { paths?: unknown[] } } | null;
+  const routes = (
+    Array.isArray(rec?.routes)
+      ? rec.routes
+      : Array.isArray(rec?.route?.paths)
+        ? rec.route.paths
+        : []
+  ) as RawRoute[];
   const out: RouteCandidate[] = [];
   for (const route of routes) {
     const coords = extractStepPath(route.steps);
@@ -163,7 +235,7 @@ function extractCandidates(res: unknown): RouteCandidate[] {
       continue;
     }
     const rawDist = Number(route.distance);
-    const rawTime = Number(route.time);
+    const rawTime = Number(route.time ?? route.duration);
     out.push({
       coords,
       distanceM: Number.isFinite(rawDist) && rawDist > 0 ? rawDist : pathDist(coords),
@@ -406,7 +478,7 @@ function minDistToPoly(px: number, py: number, poly: Coord[]): number {
   return minD;
 }
 
-/** Rejects corrupt or degenerate navigation routes and keeps real urban detours. */
+/** Rejects invalid navigation routes and keeps valid urban detours. */
 export function passesFidelityGate(anchors: HistoryTrackPoint[], snapped: Coord[], maxCrossM = 220): boolean {
   if (anchors.length < 2 || snapped.length < 2) {
     return false;
@@ -491,14 +563,32 @@ function pickBestRoute(
   return bestCoords;
 }
 
-async function runWalk(amap: AMapNamespace, anchors: HistoryTrackPoint[], req: ReqFn): Promise<Coord[]> {
+async function runWalk(
+  amap: AMapNamespace,
+  anchors: HistoryTrackPoint[],
+  req: ReqFn,
+  proxyCtx: ProxyFetchCtx | null,
+): Promise<Coord[]> {
   const out: Coord[] = [];
   for (let i = 0; i < anchors.length - 1; i += 1) {
     const a = anchors[i]!;
     const b = anchors[i + 1]!;
+    const a6 = ll6(a);
+    const b6 = ll6(b);
     const c = await req(cacheKey("walking", [a, b]), "AMap.Walking", (done) =>
       typeof amap.Walking === "function"
-        ? new amap.Walking({ hideMarkers: true }).search(ll6(a), ll6(b), routeCb(done))
+        ? new amap.Walking({ hideMarkers: true }).search(a6, b6, (st, res) => {
+            if (st === "complete") {
+              done(extractRoute(res), null);
+            } else if (proxyCtx && isScriptLoadFailure(st, res)) {
+              void fetchProxyDirection(proxyCtx, "v3/direction/walking", {
+                origin: `${a6[0]},${a6[1]}`,
+                destination: `${b6[0]},${b6[1]}`,
+              }).then((fb) => (fb.ok ? done(extractRoute(fb.data), null) : done([], fb.err)));
+            } else {
+              done([], toQuotaErrorPayload(st, res));
+            }
+          })
         : done([], null),
     );
     if (c.length < 2) {
@@ -564,21 +654,38 @@ async function callDrivingCandidates(
   policy: number,
   historicalSamples: CorridorSample[],
   chunkPrevHeading: number | null,
+  proxyCtx: ProxyFetchCtx | null,
 ): Promise<Coord[]> {
   const origin = ll6(rawCh[0]!);
   const dest = ll6(rawCh[rawCh.length - 1]!);
-  const opts = waypoints.length > 0 ? { waypoints: waypoints.map(coord6) } : {};
+  const wp6 = waypoints.map(coord6);
+  const opts = wp6.length > 0 ? { waypoints: wp6 } : {};
   return req(key, "AMap.Driving", (done) =>
     typeof amap.Driving === "function"
       ? new amap.Driving({ policy, hideMarkers: true }).search(
           origin,
           dest,
           opts,
-          (st, res) =>
-            done(
-              st === "complete" ? pickBestRoute(rawCh, extractCandidates(res), 220, historicalSamples, chunkPrevHeading) : [],
-              st === "complete" ? null : toQuotaErrorPayload(st, res),
-            ),
+          (st, res) => {
+            if (st === "complete") {
+              done(pickBestRoute(rawCh, extractCandidates(res), 220, historicalSamples, chunkPrevHeading), null);
+            } else if (proxyCtx && isScriptLoadFailure(st, res)) {
+              const query: Record<string, string> = {
+                origin: `${origin[0]},${origin[1]}`,
+                destination: `${dest[0]},${dest[1]}`,
+                strategy: String(policy),
+                ferry: "0",
+                ...(wp6.length > 0 ? { waypoints: wp6.map(([x, y]) => `${x},${y}`).join(";") } : {}),
+              };
+              void fetchProxyDirection(proxyCtx, "v3/direction/driving", query).then((fb) =>
+                fb.ok
+                  ? done(pickBestRoute(rawCh, extractCandidates(fb.data), 220, historicalSamples, chunkPrevHeading), null)
+                  : done([], fb.err),
+              );
+            } else {
+              done([], toQuotaErrorPayload(st, res));
+            }
+          },
         )
       : done([], null),
   );
@@ -634,6 +741,7 @@ async function runDrive(
   req: ReqFn,
   historicalSamples: CorridorSample[],
   initialPrevHeadingRad: number | null,
+  proxyCtx: ProxyFetchCtx | null,
 ): Promise<SubSnapResult | null> {
   const s = capPts(rdp(raw, 40), 35);
   if (s.length < 2) {
@@ -651,15 +759,15 @@ async function runDrive(
     const rawCh = i1 > i0 ? raw.slice(i0, i1 + 1) : ch;
     const { waypoints, virtualCoords } = buildDrivingWaypoints(ch, historicalSamples);
     const chunkPrevHeading = prevEndHeadingRad;
-    let c = await callDrivingCandidates(amap, req, driveCacheKey(ch, virtualCoords), rawCh, waypoints, multiPolicy, historicalSamples, chunkPrevHeading);
+    let c = await callDrivingCandidates(amap, req, driveCacheKey(ch, virtualCoords), rawCh, waypoints, multiPolicy, historicalSamples, chunkPrevHeading, proxyCtx);
     const stage1Hit = c.length >= 2;
     if (c.length < 2 && virtualCoords.length > 0) {
       const obsWaypoints = ch.slice(1, -1).map(ll);
-      c = await callDrivingCandidates(amap, req, cacheKey("driving7", ch), rawCh, obsWaypoints, multiPolicy, historicalSamples, chunkPrevHeading);
+      c = await callDrivingCandidates(amap, req, cacheKey("driving7", ch), rawCh, obsWaypoints, multiPolicy, historicalSamples, chunkPrevHeading, proxyCtx);
     }
     if (c.length < 2) {
       if (ch.length === 2) {
-        c = await callDrivingCandidates(amap, req, cacheKey("driving7-lt", ch), rawCh, [], leastTimePolicy, historicalSamples, chunkPrevHeading);
+        c = await callDrivingCandidates(amap, req, cacheKey("driving7-lt", ch), rawCh, [], leastTimePolicy, historicalSamples, chunkPrevHeading, proxyCtx);
       } else {
         const stops = capPts(rdp(ch, 120), 6);
         const pairOut: HistoryTrackPoint[] = [];
@@ -669,7 +777,7 @@ async function runDrive(
           const pi0 = Math.max(0, rawCh.indexOf(sa));
           const pi1 = rawCh.indexOf(sb, pi0);
           const pairRaw = pi1 > pi0 ? rawCh.slice(pi0, pi1 + 1) : [sa, sb];
-          const pairCoords = await callDrivingCandidates(amap, req, cacheKey("driving7-pair", [sa, sb]), pairRaw, [], leastTimePolicy, historicalSamples, prevEndHeadingRad);
+          const pairCoords = await callDrivingCandidates(amap, req, cacheKey("driving7-pair", [sa, sb]), pairRaw, [], leastTimePolicy, historicalSamples, prevEndHeadingRad, proxyCtx);
           let pairPts: HistoryTrackPoint[];
           if (pairCoords.length >= 2 && passesFidelityGate(pairRaw, pairCoords, 220)) {
             matched = true;
@@ -710,6 +818,7 @@ async function snapLeg(
   active: () => boolean,
   req: ReqFn,
   historicalSamples: CorridorSample[],
+  proxyCtx: ProxyFetchCtx | null,
 ): Promise<SnapLegResult | null> {
   const anchors = leg.anchors ?? leg.points;
   const n = anchors.length;
@@ -729,7 +838,7 @@ async function snapLeg(
   }
   if (mode === "walking") {
     const wa = capPts(rdp(workAnchors, 25), 5);
-    const wc = wa.length >= 2 ? await runWalk(amap, wa, req) : [];
+    const wc = wa.length >= 2 ? await runWalk(amap, wa, req, proxyCtx) : [];
     if (passesFidelityGate(workAnchors, wc, 120)) {
       const rms = computeCappedRmsMeters(workAnchors, wc, 600);
       const pts = projectPts(workAnchors, wc, (l, r) => {
@@ -745,7 +854,7 @@ async function snapLeg(
     if (!active()) {
       return null;
     }
-    const driveRes = await runDrive(amap, workAnchors, req, historicalSamples, null);
+    const driveRes = await runDrive(amap, workAnchors, req, historicalSamples, null, proxyCtx);
     return driveRes ? { points: driveRes.points, historyAssisted: driveRes.historyAssisted } : null;
   }
   const gc = isDenseGrasp(workAnchors) ? await runGrasp(amap, workAnchors, req) : [];
@@ -762,7 +871,7 @@ async function snapLeg(
   if (!active()) {
     return null;
   }
-  const driveRes = await runDrive(amap, workAnchors, req, historicalSamples, null);
+  const driveRes = await runDrive(amap, workAnchors, req, historicalSamples, null, proxyCtx);
   return driveRes ? { points: driveRes.points, historyAssisted: driveRes.historyAssisted } : null;
 }
 
@@ -770,6 +879,9 @@ function formatDiagError(err: GeocoderErrorInfo | string): string | null {
   const code = typeof err === "string" ? err.trim() : String(err.infocode || err.info || err.message || "").trim();
   if (!code || code === "no_data" || code === "NO_DATA") {
     return null;
+  }
+  if (code.includes("[object Event]")) {
+    return "高德算路脚本被浏览器拦截（请重启 HA 更新代理）";
   }
   return `高德算路异常 (${code})`;
 }
@@ -828,11 +940,31 @@ export class RoadSnapService {
   }
 
   async snapLegs(input: SnapLegsInput): Promise<HistoryTripLeg[]> {
-    const { amap, enableRoadSnap, legs, trackerEntries, historicalSamples = [], coordType = "wgs84" } = input;
+    const {
+      amap,
+      enableRoadSnap,
+      legs,
+      trackerEntries,
+      historicalSamples = [],
+      coordType = "wgs84",
+      amapKey,
+      serviceHost,
+    } = input;
     this._diag = null;
     if (!enableRoadSnap || !amap || legs.length === 0) {
       return legs;
     }
+    const rawHost =
+      serviceHost ||
+      (typeof window !== "undefined" ? window._AMapSecurityConfig?.serviceHost : "") ||
+      "";
+    const host = normalizeServiceHost(rawHost);
+    const key = (
+      amapKey ||
+      (amap as { getConfig?: () => { key?: string } }).getConfig?.().key ||
+      ""
+    ).trim();
+    const proxyCtx = host && key ? { host, key, timeoutMs: Math.max(1000, this._tm - 500) } : null;
     const epoch = this._q.epoch;
     const req: ReqFn = async (key, plugin, exec) => {
       const hit = this._c.get(key, this._n());
@@ -860,7 +992,7 @@ export class RoadSnapService {
         const enriched = smoothTrackRts(mergeTrackerTelemetry(baseAnchors, legEntries, coordType));
         inputLeg = { ...leg, anchors: enriched, points: fitClothoidTrack(enriched) };
       }
-      const res = await snapLeg(amap, inputLeg, () => epoch === this._q.epoch, req, historicalSamples);
+      const res = await snapLeg(amap, inputLeg, () => epoch === this._q.epoch, req, historicalSamples, proxyCtx);
       if (epoch !== this._q.epoch) {
         return legs;
       }

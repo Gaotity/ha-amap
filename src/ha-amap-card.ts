@@ -939,6 +939,8 @@ export class HaAmapCard extends LitElement {
         trackerEntries: prior?.trackerEntries,
         historicalSamples: prior?.historicalSamples,
         coordType: entity?.coordType,
+        amapKey: this._cfg.amap_key,
+        serviceHost: this._cfg.service_host,
       });
       if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
         return;
