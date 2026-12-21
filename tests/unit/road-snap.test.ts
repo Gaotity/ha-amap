@@ -6,7 +6,14 @@ import {
   ROAD_SNAP_CACHE_STORAGE_KEY,
   RoadSnapService,
 } from "../../src/amap/road-snap-service";
+import {
+  buildCorridorSamples,
+  computeCorridorSupport,
+  CorridorMemoryCache,
+  inferHabitualWaypoints,
+} from "../../src/data/corridor-memory";
 import { cleanTrackPoints, splitTrackIntoLegs, type HistoryTrackPoint, type HistoryTripLeg } from "../../src/data/history";
+import type { ParsedMapEntity } from "../../src/data/entities";
 import { haversineDistanceMeters } from "../../src/geo/coord-transform";
 import { fitCentripetalTrack, isBlackoutGap } from "../../src/geo/spline";
 import type { AMapNamespace } from "../../src/types/amap";
@@ -311,7 +318,7 @@ describe("RoadSnapService", () => {
     expect(mockFail.graspCalls).toHaveLength(1);
     expect(mockFail.drivingCalls).toHaveLength(1);
 
-    // 4. High-speed leg (>130 km/h) bypasses AMap APIs.
+    // 4. High-speed leg (>165 km/h) bypasses AMap APIs.
     const fastLeg: HistoryTripLeg = {
       index: 0,
       startMs: t0,
@@ -325,7 +332,7 @@ describe("RoadSnapService", () => {
     expect(mockFast.walkingCalls).toHaveLength(0);
     expect(resFast[0]!.points).toEqual(fastLeg.points);
 
-    // 5. Sparse 5 km / 25 min gaps make 0 AMap calls and keep the spline.
+    // 5. Sparse 5 km / 25 min urban gaps snap through AMap.Driving with inferred confidence.
     const sparseGapPts = [
       pt(t0, 116.3, 39.9),
       pt(t0 + 25 * 60_000, 116.3585, 39.9),
@@ -341,19 +348,21 @@ describe("RoadSnapService", () => {
     };
     const mockSparse = createRoadMock();
     const resSparse = await svc2.snapLegs({ legs: [sparseGapLeg], enableRoadSnap: true, amap: mockSparse.amap });
-    expect(mockSparse.drivingCalls).toHaveLength(0);
+    expect(mockSparse.drivingCalls).toHaveLength(1);
     expect(mockSparse.walkingCalls).toHaveLength(0);
     expect(mockSparse.graspCalls).toHaveLength(0);
-    expect(resSparse[0]!.points).toBe(sparseGapLeg.points);
+    expect(resSparse[0]!.points.some((p) => Math.abs(p.gcjLat - 39.9004) < 1e-4)).toBe(true);
+    expect(resSparse[0]!.points.every((p) => p.confidence === "inferred")).toBe(true);
+    expect(resSparse[0]!.points.every((p) => (p.confidenceScore ?? 1) < 0.72)).toBe(true);
   });
 
-  it("splices eligible corridors around sparse blackout gaps without spanning the gap", async () => {
+  it("snaps mixed dense and 25 min sparse corridors in one call with per-span confidence", async () => {
     const t0 = 1_700_000_000_000;
     const raw = [
       pt(t0, 116.3, 39.9),
-      pt(t0 + 120_000, 116.312, 39.9),
+      pt(t0 + 120_000, 116.312, 39.9012),
       // 5 km / 25 min unobserved gap.
-      pt(t0 + 27 * 60_000, 116.3705, 39.9),
+      pt(t0 + 27 * 60_000, 116.3705, 39.9012),
       pt(t0 + 29 * 60_000, 116.3825, 39.9),
     ];
     const leg: HistoryTripLeg = {
@@ -367,9 +376,14 @@ describe("RoadSnapService", () => {
     const mock = createRoadMock();
     const svc = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
     const [res] = await svc.snapLegs({ legs: [leg], enableRoadSnap: true, amap: mock.amap });
-    expect(mock.drivingCalls).toHaveLength(2);
+    expect(mock.drivingCalls).toHaveLength(1);
     expect(res!.anchors).toEqual(raw);
     expect(res!.points.length).toBeGreaterThan(raw.length);
+    const gapMid = res!.points.find((p) => p.timestampMs > raw[1]!.timestampMs && p.timestampMs < raw[2]!.timestampMs);
+    expect(gapMid?.confidence).toBe("inferred");
+    expect((gapMid?.confidenceScore ?? 1) < 0.72).toBe(true);
+    const denseStart = res!.points.find((p) => p.timestampMs < raw[1]!.timestampMs);
+    expect(denseStart?.confidence).toBe("high");
   });
 
   it("caps Driving waypoints to <= 16, enforces fidelity gates, reuses LRU cache, and locks on 10003", async () => {
@@ -473,7 +487,7 @@ describe("RoadSnapService", () => {
     expect(lockMock.drivingCalls).toHaveLength(1);
   });
 
-  it("picks the best candidate route from MULTI_POLICIES in one call and uses driving5 cache keys", async () => {
+  it("picks the best candidate route from MULTI_POLICIES in one call and uses driving6 cache keys", async () => {
     const t0 = 1_700_000_000_000;
     const anchors = [
       pt(t0, 116.3, 39.9),
@@ -530,10 +544,10 @@ describe("RoadSnapService", () => {
     expect(mock.drivingCalls[0]!.policy).toBe(5);
     expect(res!.points.some((p) => Math.abs(p.gcjLat - 39.9001) < 1e-4)).toBe(true);
     expect(res!.points.every((p) => p.gcjLat < 39.9005)).toBe(true);
-    expect(storage.data.get(ROAD_SNAP_CACHE_STORAGE_KEY)).toContain("driving5:");
+    expect(storage.data.get(ROAD_SNAP_CACHE_STORAGE_KEY)).toContain("driving6:");
   });
 
-  it("accepts orthogonal grid drives with 4 km / 7 min steps and still skips 25 min gaps", async () => {
+  it("accepts orthogonal grid drives with 4 km / 7 min steps and snaps 25 min gaps as inferred", async () => {
     const t0 = 1_700_000_000_000;
     const mLat = 111_320;
     const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
@@ -585,7 +599,7 @@ describe("RoadSnapService", () => {
     expect(mock.drivingCalls[0]!.policy).toBe(5);
     expect(res!.points.length).toBe(gridPath.length);
 
-    // Sparse 25 min gaps still bypass all AMap requests.
+    // Sparse 25 min gaps now snap through AMap.Driving with inferred confidence.
     const sparsePts = [
       fromM(t0, 0, 0),
       fromM(t0 + 25 * 60_000, 4000, 0),
@@ -600,9 +614,135 @@ describe("RoadSnapService", () => {
     };
     const mockSparse = createRoadMock();
     const resSparse = await svc.snapLegs({ legs: [sparseLeg], enableRoadSnap: true, amap: mockSparse.amap });
-    expect(mockSparse.drivingCalls).toHaveLength(0);
+    expect(mockSparse.drivingCalls).toHaveLength(1);
     expect(mockSparse.walkingCalls).toHaveLength(0);
     expect(mockSparse.graspCalls).toHaveLength(0);
-    expect(resSparse[0]!.points).toBe(sparseLeg.points);
+    expect(resSparse[0]!.points.every((p) => p.confidence === "inferred")).toBe(true);
+    expect(resSparse[0]!.points.every((p) => (p.confidenceScore ?? 1) < 0.72)).toBe(true);
+  });
+
+  it("uses historical corridor memory to select the habitual road and raise confidence to high", async () => {
+    const t0 = 1_700_000_000_000;
+    const histTs = t0 - 2 * 86_400_000;
+    const a = pt(t0, 116.3, 39.9);
+    const b = pt(t0 + 25 * 60_000, 116.3585, 39.9);
+    const leg: HistoryTripLeg = {
+      index: 0,
+      startMs: a.timestampMs,
+      endMs: b.timestampMs,
+      distanceMeters: 5000,
+      anchors: [a, b],
+      points: [a, b],
+    };
+
+    const historicalSamples = buildCorridorSamples(
+      [
+        { timestampMs: histTs, state: "not_home", attributes: { longitude: 116.3, latitude: 39.9, gps_accuracy: 12, course: 90 } },
+        { timestampMs: histTs + 120_000, state: "not_home", attributes: { longitude: 116.3146, latitude: 39.904, gps_accuracy: 12, course: 90 } },
+        { timestampMs: histTs + 240_000, state: "not_home", attributes: { longitude: 116.3292, latitude: 39.904, gps_accuracy: 12, course: 90 } },
+        { timestampMs: histTs + 360_000, state: "not_home", attributes: { longitude: 116.3439, latitude: 39.904, gps_accuracy: 12, course: 90 } },
+        { timestampMs: histTs + 480_000, state: "not_home", attributes: { longitude: 116.3585, latitude: 39.9, gps_accuracy: 12, course: 90 } },
+        // Exclude entries inside the current trip window and coarse fixes (> 100 m).
+        { timestampMs: t0 + 60_000, state: "not_home", attributes: { longitude: 116.3292, latitude: 39.896, gps_accuracy: 10, course: 90 } },
+        { timestampMs: histTs + 600_000, state: "not_home", attributes: { longitude: 116.3292, latitude: 39.89, gps_accuracy: 180, course: 90 } },
+      ],
+      "gcj02",
+    );
+
+    const waypoints = inferHabitualWaypoints(a, b, historicalSamples, a.timestampMs, b.timestampMs);
+    expect(waypoints).toHaveLength(3);
+    expect(waypoints[0]![0]).toBeLessThan(waypoints[1]![0]);
+    expect(waypoints[1]![0]).toBeLessThan(waypoints[2]![0]);
+    expect(waypoints.every(([, lat]) => Math.abs(lat - 39.904) < 1e-4)).toBe(true);
+
+    const directPath: [number, number][] = [
+      [116.3, 39.9],
+      [116.3146, 39.896],
+      [116.3292, 39.896],
+      [116.3439, 39.896],
+      [116.3585, 39.9],
+    ];
+    const habitualPath: [number, number][] = [
+      [116.3, 39.9],
+      [116.3146, 39.904],
+      [116.3292, 39.904],
+      [116.3439, 39.904],
+      [116.3585, 39.9],
+    ];
+    expect(computeCorridorSupport(habitualPath, historicalSamples, a.timestampMs, b.timestampMs)).toBe(1);
+    expect(computeCorridorSupport(directPath, historicalSamples, a.timestampMs, b.timestampMs)).toBeLessThan(0.5);
+
+    const mock = createRoadMock({
+      drivingRoutes: () => [
+        { distance: 5050, time: 1500, path: directPath },
+        { distance: 5250, time: 1500, path: habitualPath },
+      ],
+    });
+    const storage = memStorage();
+    const svc = new RoadSnapService({ storage, minIntervalMs: 0, now: () => t0 });
+    const [res] = await svc.snapLegs({
+      legs: [leg],
+      enableRoadSnap: true,
+      amap: mock.amap,
+      historicalSamples,
+    });
+    expect(mock.drivingCalls).toHaveLength(1);
+    expect(mock.drivingCalls[0]!.waypoints).toHaveLength(3);
+    expect(storage.data.get(ROAD_SNAP_CACHE_STORAGE_KEY)).toContain("|v:");
+    expect(res!.historyAssisted).toBe(true);
+    expect(res!.points.some((p) => Math.abs(p.gcjLat - 39.904) < 1e-4)).toBe(true);
+    expect(res!.points.every((p) => p.confidence === "high")).toBe(true);
+    expect(res!.points.every((p) => (p.confidenceScore ?? 0) >= 0.72)).toBe(true);
+
+    // CorridorMemoryCache returns empty arrays when the WebSocket query causes an error.
+    const callWS = vi.fn().mockRejectedValue(new Error("ws unavailable"));
+    const memCache = new CorridorMemoryCache({ now: () => t0 });
+    const fallbackCtx = await memCache.getPriorContext({
+      hass: { callWS } as unknown as Parameters<CorridorMemoryCache["getPriorContext"]>[0]["hass"],
+      entity: { entityId: "person.demo", sourceEntityId: "device_tracker.demo", coordType: "wgs84" } as ParsedMapEntity,
+      nowMs: t0,
+    });
+    expect(fallbackCtx).toEqual({ trackerEntries: [], historicalSamples: [] });
+  });
+
+  it("prefers a heading-aligned arterial over a wrong-heading route with sharp turns", async () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const toCoord = (x: number, y: number): [number, number] => [116.3 + x / mLng, 39.9 + y / mLat];
+    const startPt = pt(t0, 116.3, 39.9, { headingRad: Math.PI / 2 });
+    const [endLng, endLat] = toCoord(2000, 0);
+    const endPt = pt(t0 + 200_000, endLng, endLat, { headingRad: Math.PI / 2 });
+    const leg: HistoryTripLeg = {
+      index: 0,
+      startMs: startPt.timestampMs,
+      endMs: endPt.timestampMs,
+      distanceMeters: 2000,
+      anchors: [startPt, endPt],
+      points: [startPt, endPt],
+    };
+
+    const arterialPath: [number, number][] = [toCoord(0, 0), toCoord(1000, 0), toCoord(2000, 0)];
+    const ratRunPath: [number, number][] = [
+      toCoord(0, 0),
+      toCoord(0, 180),
+      toCoord(600, 180),
+      toCoord(600, 0),
+      toCoord(1200, 0),
+      toCoord(1200, 180),
+      toCoord(2000, 180),
+      toCoord(2000, 0),
+    ];
+    const mock = createRoadMock({
+      drivingRoutes: () => [
+        { distance: 2600, time: 200, path: ratRunPath },
+        { distance: 2000, time: 200, path: arterialPath },
+      ],
+    });
+    const svc = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [res] = await svc.snapLegs({ legs: [leg], enableRoadSnap: true, amap: mock.amap });
+    expect(mock.drivingCalls).toHaveLength(1);
+    expect(res!.points).toHaveLength(arterialPath.length);
+    expect(res!.points.every((p) => Math.abs(p.gcjLat - 39.9) < 1e-5)).toBe(true);
   });
 });

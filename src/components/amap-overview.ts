@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing, type TemplateResult } from "lit";
 import { formatCoordinateFallback } from "../amap/geocoder-service";
 import type { ParsedEntitiesSnapshot, ParsedMapEntity } from "../data/entities";
-import type { HistoryTrackPoint, ZoneActivityItem } from "../data/history";
+import type { HistoryTrackPoint, TrackConfidenceSummary, ZoneActivityItem } from "../data/history";
 import { computeDraftWgs84, type ZoneEditorDraft } from "../data/zones";
 import { buildNavigationTargets } from "../geo/navigation";
 import type { SheetDetent } from "../gesture/sheet-gesture";
@@ -75,6 +75,7 @@ export class AmapOverview extends LitElement {
     roadSnapAvailable: { type: Boolean },
     roadSnapActive: { type: Boolean },
     roadSnapLoading: { type: Boolean },
+    trackConfidence: { type: Object },
     focusedActivityKey: { type: String },
     followActive: { type: Boolean },
     followPaused: { type: Boolean },
@@ -115,6 +116,7 @@ export class AmapOverview extends LitElement {
   roadSnapAvailable = false;
   roadSnapActive = true;
   roadSnapLoading = false;
+  trackConfidence: TrackConfidenceSummary | null = null;
   focusedActivityKey: string | null = null;
   followActive = true;
   followPaused = false;
@@ -362,7 +364,7 @@ export class AmapOverview extends LitElement {
                   ? html`<a class="nav-btn apple" data-nav="apple" href=${targets.appleMapsUrl} target="_blank" rel="noopener noreferrer" >${renderCardIcon("pin", 16)}<span>Apple Maps</span></a>`
                   : nothing}</div>`
           : html`<div class="empty-state">暂无有效坐标位置</div>`} ${this.hoursToShow > 0
-          ? html`<amap-timeline .entityId=${entity.entityId} .hoursToShow=${this.hoursToShow} .loading=${this.historyLoading} .error=${this.historyError} .points=${this.historyPoints} .zoneActivity=${this.zoneActivity} .roadSnapAvailable=${this.roadSnapAvailable} .roadSnapActive=${this.roadSnapActive} .roadSnapLoading=${this.roadSnapLoading} .focusedActivityKey=${this.focusedActivityKey} .followActive=${this.followActive} .followPaused=${this.followPaused} .isZone=${entity.domain === "zone"} .darkMode=${this.darkMode} ></amap-timeline>`
+          ? html`<amap-timeline .entityId=${entity.entityId} .hoursToShow=${this.hoursToShow} .loading=${this.historyLoading} .error=${this.historyError} .points=${this.historyPoints} .zoneActivity=${this.zoneActivity} .roadSnapAvailable=${this.roadSnapAvailable} .roadSnapActive=${this.roadSnapActive} .roadSnapLoading=${this.roadSnapLoading} .trackConfidence=${this.trackConfidence} .focusedActivityKey=${this.focusedActivityKey} .followActive=${this.followActive} .followPaused=${this.followPaused} .isZone=${entity.domain === "zone"} .darkMode=${this.darkMode} ></amap-timeline>`
           : nothing}</div>`;
   }
 

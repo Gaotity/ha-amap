@@ -138,14 +138,14 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     expect(guards.pageErrors).toEqual([]);
   });
 
-  test("sparse 24h history skips road matching while dense corridor uses MockDriving, cache toggle, and leg solo", async ({
+  test("sparse 24h history routes onto roads with dashed disclosure while dense corridor uses MockDriving, cache toggle, and leg solo", async ({
     page,
   }) => {
     const guards = await setupPageGuards(page);
     await openHarness(page, "layout=panel&theme=dark&enableRoadSnap=1");
     await waitForMapReady(page);
 
-    // Sparse 24h history (~75 min spacing) must render spline curves and make zero AMap.Driving calls.
+    // Sparse 24h history must route onto roads, show dashed lines, anchor dots, and a simulated strip.
     await page.locator('amap-overview button.entity-row[data-entity-id="person.suqing"]').click();
     const timeline = page.locator("amap-timeline");
     const snapBtn = timeline.locator('button[data-action="timeline-road-snap"]');
@@ -161,13 +161,30 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     await expect(snapBtn).toHaveText("贴路");
     await expect(snapBtn).toHaveAttribute("aria-pressed", "true");
     await expect(snapBtn).toHaveClass(/\bon\b/);
-    await page.waitForTimeout(160);
+    await page.waitForFunction(() => {
+      const win = window as unknown as { __AMAP_TELEMETRY__: MockAmapTelemetry };
+      return win.__AMAP_TELEMETRY__.drivingCalls.length > 0;
+    });
+    const simStrip = timeline.locator('[data-timeline-confidence="simulated"]');
+    await expect(simStrip).toBeVisible();
+    await expect(simStrip).toContainText("置信度");
+    await expect(simStrip).toContainText("稀疏段为算法模拟");
     const sparseTelemetry = await getTelemetry(page);
     expect(sparseTelemetry.polylineCount).toBeGreaterThanOrEqual(16);
-    expect(sparseTelemetry.drivingCalls).toHaveLength(0);
-    expect(sparseTelemetry.walkingCalls).toHaveLength(0);
+    expect(sparseTelemetry.drivingCalls.length).toBeGreaterThan(0);
+    expect(sparseTelemetry.loadedPlugins).toContain("AMap.Driving");
+    expect(
+      sparseTelemetry.polylineSegments.some(
+        (seg) =>
+          seg.strokeStyle === "dashed" &&
+          Array.isArray(seg.strokeDasharray) &&
+          seg.strokeDasharray.length > 0,
+      ),
+    ).toBe(true);
+    expect(await page.locator('ha-amap-card [data-track-anchor="true"]').count()).toBeGreaterThanOrEqual(2);
+    const sparseDriveCount = sparseTelemetry.drivingCalls.length;
 
-    // Inject dense vehicle corridors (<=90 s and ~512 m per step) to test confidence-gated Driving.
+    // Put dense vehicle history (<=90 s and ~512 m per step) in the mock for Driving checks.
     await page.evaluate(() => {
       const win = window as unknown as {
         __HARNESS__: {
@@ -213,29 +230,35 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     await page.locator('amap-overview button[data-action="back"]').click();
     await page.locator('amap-overview button.entity-row[data-entity-id="person.suqing"]').click();
     await expect(snapBtn).toHaveText("贴路");
-    await page.waitForFunction(() => {
-      const win = window as unknown as { __AMAP_TELEMETRY__: MockAmapTelemetry };
-      return win.__AMAP_TELEMETRY__.drivingCalls.length > 0;
-    });
+    await page.waitForFunction(
+      (prevCount) => {
+        const win = window as unknown as { __AMAP_TELEMETRY__: MockAmapTelemetry };
+        return win.__AMAP_TELEMETRY__.drivingCalls.length > prevCount;
+      },
+      sparseDriveCount,
+    );
+    await expect(timeline.locator("[data-timeline-confidence]")).toBeVisible();
 
     const snappedTelemetry = await getTelemetry(page);
     const callCountAfterSnap = snappedTelemetry.drivingCalls.length;
-    expect(callCountAfterSnap).toBeGreaterThanOrEqual(1);
+    expect(callCountAfterSnap).toBeGreaterThan(sparseDriveCount);
     expect(snappedTelemetry.loadedPlugins).toContain("AMap.Driving");
 
-    // Toggle off -> raw track, then toggle back on -> cache hit with 0 extra drivingCalls.
+    // Set the switch off for the raw track, then on for a cache hit with zero new calls.
     await snapBtn.click();
     await expect(snapBtn).toHaveText("贴路");
     await expect(snapBtn).toHaveAttribute("aria-pressed", "false");
     await expect(snapBtn).not.toHaveClass(/\bon\b/);
+    await expect(timeline.locator("[data-timeline-confidence]")).toHaveCount(0);
     await snapBtn.click();
     await expect(snapBtn).toHaveText("贴路");
     await expect(snapBtn).toHaveAttribute("aria-pressed", "true");
     await expect(snapBtn).toHaveClass(/\bon\b/);
+    await expect(timeline.locator("[data-timeline-confidence]")).toBeVisible();
     await page.waitForTimeout(80);
     expect((await getTelemetry(page)).drivingCalls.length).toBe(callCountAfterSnap);
 
-    // Click an away ("离家") activity row to solo that trip leg and fit the camera.
+    // Select an away ("离家") activity row to solo that trip leg and fit the view.
     const fitsBefore = (await getTelemetry(page)).fitViewCalls.length;
     const awayRow = timeline.locator(".act-row", { hasText: "离家" }).first();
     await awayRow.click();

@@ -9,6 +9,7 @@ import {
   type HistoryTrackPoint,
   type PlaybackSample,
   type PlaybackSchedule,
+  type TrackConfidenceSummary,
   type ZoneActivityItem,
 } from "../data/history";
 import { renderCardIcon } from "../icons";
@@ -68,6 +69,7 @@ export class AmapTimeline extends LitElement {
     roadSnapAvailable: { type: Boolean },
     roadSnapActive: { type: Boolean },
     roadSnapLoading: { type: Boolean },
+    trackConfidence: { type: Object },
     focusedActivityKey: { type: String },
     followActive: { type: Boolean },
     followPaused: { type: Boolean },
@@ -76,7 +78,7 @@ export class AmapTimeline extends LitElement {
     _pr: { state: true },
   };
 
-  static styles = css`:host{display:block;font-family:inherit;--f:var(--primary-text-color,#e1e1e1);--s:var(--secondary-text-color,#9ca3af);--b:var(--divider-color,rgba(255,255,255,.1));--g:var(--secondary-background-color,rgba(255,255,255,.04));--n:rgba(127,127,127,.14);--a:var(--primary-color,#03a9f4);--tr:rgba(0,0,0,.26);--af:#38bdf8}:host([data-theme=light]){--f:var(--primary-text-color,#212121);--s:var(--secondary-text-color,#6b7280);--b:var(--divider-color,rgba(0,0,0,.1));--g:var(--secondary-background-color,#f3f4f6);--tr:rgba(0,0,0,.06);--af:#0284c7}.card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:var(--g);color:var(--f)}.h,.c{display:flex;align-items:center;gap:6px}.h{justify-content:space-between}.t{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;white-space:nowrap;flex-shrink:0}.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:3px;border-radius:9px;background:var(--tr)}.hb{height:22px;min-width:34px;padding:0 7px;border:0;border-radius:6px;background:transparent;color:var(--s);font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background-color .14s ease,color .14s ease}.hb.on{background:var(--a);color:#fff;box-shadow:0 1px 3px #0004}.ab{border:0;border-radius:8px;background:var(--n);color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;width:28px;height:28px;flex:0 0 auto;font-size:11px;font-weight:700}.ab.w{width:auto;padding:0 8px;white-space:nowrap}.ab.on{background:#03a9f42e;color:var(--a)}.ab:disabled{opacity:.4;cursor:default}.sl{flex:1 1 auto;min-width:0;margin:0;accent-color:var(--a);touch-action:none;cursor:pointer}.sb{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;min-height:24px}.st{flex:1 1 120px;min-width:0;font-size:11.5px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.st.er{color:#ef4444}.tgs{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto;flex:0 0 auto}.tg{height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--b);background:transparent;color:var(--s);font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,border-color .14s ease,color .14s ease}.tg:hover{background:var(--n)}.tg.on{border-color:#38bdf873;background:#03a9f426;color:var(--af)}.td{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.38;flex:0 0 6px}.tg.on .td{opacity:1;box-shadow:0 0 6px currentColor}.al{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--b);padding-top:6px}.act-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:start;cursor:pointer}.act-row:hover{background:var(--n)}.act-row.on{background:#03a9f429}.ap{display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 auto}.dt{width:8px;height:8px;border-radius:50%;flex:0 0 8px;margin-top:4px}.an{font-weight:600;white-space:normal;word-break:break-word;line-height:1.3}.am{font-size:11px;color:var(--s);white-space:nowrap;flex:0 0 auto;line-height:1.3;padding-top:1px}`;
+  static styles = css`:host{display:block;font-family:inherit;--f:var(--primary-text-color,#e1e1e1);--s:var(--secondary-text-color,#9ca3af);--b:var(--divider-color,rgba(255,255,255,.1));--g:var(--secondary-background-color,rgba(255,255,255,.04));--n:rgba(127,127,127,.14);--a:var(--primary-color,#03a9f4);--tr:rgba(0,0,0,.26);--af:#38bdf8}:host([data-theme=light]){--f:var(--primary-text-color,#212121);--s:var(--secondary-text-color,#6b7280);--b:var(--divider-color,rgba(0,0,0,.1));--g:var(--secondary-background-color,#f3f4f6);--tr:rgba(0,0,0,.06);--af:#0284c7}.card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:var(--g);color:var(--f)}.h,.c{display:flex;align-items:center;gap:6px}.h{justify-content:space-between}.t{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;white-space:nowrap;flex-shrink:0}.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:3px;border-radius:9px;background:var(--tr)}.hb{height:22px;min-width:34px;padding:0 7px;border:0;border-radius:6px;background:transparent;color:var(--s);font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background-color .14s ease,color .14s ease}.hb.on{background:var(--a);color:#fff;box-shadow:0 1px 3px #0004}.ab{border:0;border-radius:8px;background:var(--n);color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;width:28px;height:28px;flex:0 0 auto;font-size:11px;font-weight:700}.ab.w{width:auto;padding:0 8px;white-space:nowrap}.ab.on{background:#03a9f42e;color:var(--a)}.ab:disabled{opacity:.4;cursor:default}.sl{flex:1 1 auto;min-width:0;margin:0;accent-color:var(--a);touch-action:none;cursor:pointer}.sb{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;min-height:24px}.st{flex:1 1 120px;min-width:0;font-size:11.5px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.st.er{color:#ef4444}.tgs{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto;flex:0 0 auto}.tg{height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--b);background:transparent;color:var(--s);font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,border-color .14s ease,color .14s ease}.tg:hover{background:var(--n)}.tg.on{border-color:#38bdf873;background:#03a9f426;color:var(--af)}.td{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.38;flex:0 0 6px}.tg.on .td{opacity:1;box-shadow:0 0 6px currentColor}.al{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--b);padding-top:6px}.act-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:start;cursor:pointer}.act-row:hover{background:var(--n)}.act-row.on{background:#03a9f429}.ap{display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 auto}.dt{width:8px;height:8px;border-radius:50%;flex:0 0 8px;margin-top:4px}.an{font-weight:600;white-space:normal;word-break:break-word;line-height:1.3}.am{font-size:11px;color:var(--s);white-space:nowrap;flex:0 0 auto;line-height:1.3;padding-top:1px}.cf{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;padding:5px 8px;border-radius:8px;border:1px solid var(--b);background:var(--tr);font-size:11px;line-height:1.35;color:var(--s)}.cfl,.cfr,.cft{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}.cft{gap:4px;white-space:nowrap}.sw{display:inline-block;flex:0 0 auto}.sw.s{width:14px;height:3px;border-radius:999px;background:var(--af)}.sw.d{width:14px;height:0;border-top:2.5px dashed var(--af);opacity:.82}.ct{padding:1px 5px;border-radius:999px;border:1px solid #38bdf866;background:#03a9f41f;color:var(--af);font-size:10px;font-weight:600;white-space:nowrap}.cfr{margin-inline-start:auto}`;
 
   entityId: string | null = null;
   hoursToShow = 24;
@@ -89,6 +91,7 @@ export class AmapTimeline extends LitElement {
   roadSnapAvailable = false;
   roadSnapActive = true;
   roadSnapLoading = false;
+  trackConfidence: TrackConfidenceSummary | null = null;
   focusedActivityKey: string | null = null;
   followActive = true;
   followPaused = false;
@@ -279,13 +282,15 @@ export class AmapTimeline extends LitElement {
     if (this.points.length >= 2) {
       const s = this._at(this._pr);
       if (s) {
-        return html`<div class="st" data-timeline-status="ready">${formatTimeHm(s.timestampMs)} · ${sampleLabel(s)}</div>`;
+        const inf = s.confidence === "inferred" ? ` · 模拟推演 (${Math.round((s.confidenceScore ?? 0.55) * 100)}%)` : "";
+        return html`<div class="st" data-timeline-status="ready">${formatTimeHm(s.timestampMs)} · ${sampleLabel(s)}${inf}</div>`;
       }
     }
     if (this.points.length === 1) {
       const s = this._at(0);
       if (s) {
-        return html`<div class="st" data-timeline-status="stationary">${formatTimeHm(s.timestampMs)} · ${sampleLabel(s)} · 该时段位置未移动，暂无可回放轨迹</div>`;
+        const inf = s.confidence === "inferred" ? ` · 模拟推演 (${Math.round((s.confidenceScore ?? 0.55) * 100)}%)` : "";
+        return html`<div class="st" data-timeline-status="stationary">${formatTimeHm(s.timestampMs)} · ${sampleLabel(s)}${inf} · 该时段位置未移动，暂无可回放轨迹</div>`;
       }
     }
     if (this.zoneActivity.length > 0) {
@@ -311,7 +316,13 @@ export class AmapTimeline extends LitElement {
           ? nothing
           : html`<div class="tgs" role="group" aria-label="轨迹开关">${this.roadSnapAvailable
                 ? html`<button type="button" class=${this.roadSnapActive ? "tg on" : "tg"} data-action="timeline-road-snap" aria-pressed=${String(this.roadSnapActive)} title=${this.roadSnapActive ? "已开启高德导航贴路，点击切换为纯样条曲线" : "已关闭高德导航贴路，点击开启贴路"} @click=${() => this._em("timeline-road-snap-toggle", {})}><span class="td"></span><span>${this.roadSnapLoading ? "贴路…" : "贴路"}</span></button>`
-                : nothing}<button type="button" class=${followOn ? "tg on" : "tg"} data-action="timeline-follow" aria-pressed=${String(followOn)} title=${this.followPaused ? "已手动暂停跟随，点击恢复自动跟随" : this.followActive ? "自动跟随中，点击关闭跟随" : "开启回放自动跟随"} @click=${() => this._em("timeline-follow-toggle", {})}><span class="td"></span><span>跟随</span></button></div>`}</div>${this.zoneActivity.length > 0
+                : nothing}<button type="button" class=${followOn ? "tg on" : "tg"} data-action="timeline-follow" aria-pressed=${String(followOn)} title=${this.followPaused ? "已手动暂停跟随，点击恢复自动跟随" : this.followActive ? "自动跟随中，点击关闭跟随" : "开启回放自动跟随"} @click=${() => this._em("timeline-follow-toggle", {})}><span class="td"></span><span>跟随</span></button></div>`}</div>${!this.isZone && this.roadSnapAvailable && this.roadSnapActive && this.trackConfidence
+          ? html`<div class="cf" data-timeline-confidence=${this.trackConfidence.simulatedPct > 0 ? "simulated" : "verified"}><span class="cfl"><span class="cft"><span class="sw s" aria-hidden="true"></span><span>实测 ${this.trackConfidence.verifiedPct}%</span></span>${this.trackConfidence.simulatedPct > 0
+                ? html`<span class="cft"><span class="sw d" aria-hidden="true"></span><span>模拟 ${this.trackConfidence.simulatedPct}%</span></span>`
+                : nothing}${this.trackConfidence.historyAssisted
+                ? html`<span class="ct">历史走廊校准</span>`
+                : nothing}</span><span class="cfr">置信度 ${this.trackConfidence.overallPct}% · ${this.trackConfidence.simulatedPct > 0 ? "稀疏段为算法模拟" : "高密度实测贴路"}</span></div>`
+          : nothing}${this.zoneActivity.length > 0
           ? html`<div class="al" role="list">${this.zoneActivity.map(
                   (it) => html`<button type="button" role="listitem" class=${this.focusedActivityKey === it.key ? "act-row on" : "act-row"} data-activity-key=${it.key} @click=${() => this._act(it)}><span class="ap"><span class="dt" style="background:${it.zoneColor}"></span><span class="an">${it.label}</span></span><span class="am">${formatTimeHm(it.startMs)}-${it.isCurrent ? "现在" : formatTimeHm(it.endMs)} · ${formatDurationZh(it.durationMs)}</span></button>`,
                 )}</div>`

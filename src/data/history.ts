@@ -1,5 +1,7 @@
+import { fitClothoidTrack } from "../geo/clothoid";
 import { haversineDistanceMeters, toGcj02, toWgs84 } from "../geo/coord-transform";
-import { fitCentripetalTrack, isBlackoutGap, ptDist } from "../geo/spline";
+import { extractMotionAttrs, smoothTrackRts } from "../geo/kinematics";
+import { isBlackoutGap, ptDist } from "../geo/spline";
 import type { HomeAssistant } from "../types/config";
 import type { ParsedMapEntity } from "./entities";
 
@@ -16,6 +18,11 @@ export interface HistoryTrackPoint {
   zoneId: string | null;
   zoneLabel: string | null;
   uncertainGap?: boolean;
+  courseDeg?: number | null;
+  speedMps?: number | null;
+  headingRad?: number;
+  confidence?: "high" | "inferred" | "gap";
+  confidenceScore?: number;
 }
 
 export interface HistoryTripLeg {
@@ -25,6 +32,14 @@ export interface HistoryTripLeg {
   distanceMeters: number;
   points: HistoryTrackPoint[];
   anchors?: HistoryTrackPoint[];
+  historyAssisted?: boolean;
+}
+
+export interface TrackConfidenceSummary {
+  overallPct: number;
+  verifiedPct: number;
+  simulatedPct: number;
+  historyAssisted: boolean;
 }
 
 export interface TrackSegment {
@@ -38,6 +53,9 @@ export interface TrackSegment {
   strokeWeight?: number;
   strokeOpacity?: number;
   strokeStyle?: "solid" | "dashed";
+  strokeDasharray?: number[];
+  confidence?: "high" | "inferred" | "gap";
+  confidenceScore?: number;
   showDir?: boolean;
   isOutline?: boolean;
   outlineColor?: string;
@@ -65,6 +83,8 @@ export interface PlaybackSample {
   state: string;
   zoneId: string | null;
   zoneLabel: string | null;
+  confidence?: "high" | "inferred" | "gap";
+  confidenceScore?: number;
 }
 
 export interface PlaybackSchedule {
@@ -367,14 +387,17 @@ export function splitTrackIntoLegs(points: HistoryTrackPoint[]): HistoryTripLeg[
   }
   const legs: HistoryTripLeg[] = [];
   let cur: HistoryTrackPoint[] = [];
-  const mkLeg = (index: number, raw: HistoryTrackPoint[], distanceMeters: number): HistoryTripLeg => ({
-    index,
-    startMs: raw[0]!.timestampMs,
-    endMs: raw[raw.length - 1]!.timestampMs,
-    distanceMeters,
-    anchors: raw,
-    points: fitCentripetalTrack(raw),
-  });
+  const mkLeg = (index: number, raw: HistoryTrackPoint[], distanceMeters: number): HistoryTripLeg => {
+    const sm = smoothTrackRts(raw);
+    return {
+      index,
+      startMs: sm[0]!.timestampMs,
+      endMs: sm[sm.length - 1]!.timestampMs,
+      distanceMeters,
+      anchors: sm,
+      points: fitClothoidTrack(sm),
+    };
+  };
   const flush = () => {
     if (cur.length >= 2) {
       const distanceMeters = legDist(cur);
@@ -498,6 +521,7 @@ function styleSeg(
   strokeColor: string,
   outlineColor: string,
   zBase: number,
+  extra?: Pick<TrackSegment, "strokeDasharray" | "confidence" | "confidenceScore" | "isOutline" | "borderWeight" | "showDir">,
 ): TrackSegment {
   return {
     ...s,
@@ -508,11 +532,116 @@ function styleSeg(
     strokeWeight,
     strokeOpacity,
     strokeStyle,
-    showDir: solid,
-    isOutline: solid,
+    showDir: extra?.showDir ?? solid,
+    isOutline: extra?.isOutline ?? solid,
     outlineColor,
-    borderWeight: solid ? 1.5 : 0,
+    borderWeight: extra?.borderWeight ?? (solid ? 1.5 : 0),
     zIndex: zBase + index,
+    ...(extra?.strokeDasharray ? { strokeDasharray: extra.strokeDasharray } : {}),
+    ...(extra?.confidence !== undefined ? { confidence: extra.confidence } : {}),
+    ...(extra?.confidenceScore !== undefined ? { confidenceScore: extra.confidenceScore } : {}),
+  };
+}
+
+function summarizeSpanConfidence(
+  points: HistoryTrackPoint[],
+  startMs: number,
+  endMs: number,
+): { confidence?: "high" | "inferred" | "gap"; confidenceScore?: number } {
+  const weights: Record<"high" | "inferred" | "gap", number> = { high: 0, inferred: 0, gap: 0 };
+  let scoreSum = 0;
+  let scoreWeight = 0;
+  let hasConf = false;
+  let lastIdx = 0;
+  for (let i = 0; i < points.length; i += 1) {
+    if (points[i]!.timestampMs <= startMs) {
+      lastIdx = i;
+    } else {
+      break;
+    }
+  }
+  let endIdx = lastIdx;
+  while (endIdx + 1 < points.length && points[endIdx]!.timestampMs < endMs) {
+    endIdx += 1;
+  }
+  for (let i = lastIdx; i < endIdx; i += 1) {
+    const a = points[i]!;
+    const b = points[i + 1]!;
+    if (b.timestampMs <= startMs || a.timestampMs >= endMs) {
+      continue;
+    }
+    const overlap = Math.max(0, Math.min(endMs, b.timestampMs) - Math.max(startMs, a.timestampMs));
+    const span = Math.max(1, b.timestampMs - a.timestampMs);
+    const w = Math.max(1e-3, ptDist(a, b) * (overlap / span));
+    if (a.confidence) {
+      weights[a.confidence] += w;
+      hasConf = true;
+    } else if (b.confidence) {
+      weights[b.confidence] += w;
+      hasConf = true;
+    }
+    const sa = isFin(a.confidenceScore) ? a.confidenceScore : null;
+    const sb = isFin(b.confidenceScore) ? b.confidenceScore : null;
+    if (sa !== null || sb !== null) {
+      const sVal = sa !== null && sb !== null ? (sa + sb) * 0.5 : (sa ?? sb)!;
+      scoreSum += w * clamp(sVal);
+      scoreWeight += w;
+    }
+  }
+  const confidenceScore = scoreWeight > 0 ? scoreSum / scoreWeight : undefined;
+  let confidence: "high" | "inferred" | "gap" | undefined;
+  if (hasConf) {
+    if (weights.gap >= weights.high && weights.gap >= weights.inferred && weights.gap > 0) {
+      confidence = "gap";
+    } else if (weights.inferred > weights.high) {
+      confidence = "inferred";
+    } else {
+      confidence = "high";
+    }
+  }
+  return { confidence, confidenceScore };
+}
+
+/** Computes distance-weighted confidence percentages across legs with confidence scores. */
+export function computeTrackConfidenceSummary(legs: HistoryTripLeg[]): TrackConfidenceSummary | null {
+  let totalWeight = 0;
+  let scoredWeight = 0;
+  let scoreSum = 0;
+  let verifiedWeight = 0;
+  let simulatedWeight = 0;
+  for (const leg of legs) {
+    const pts = leg.points;
+    for (let i = 1; i < pts.length; i += 1) {
+      const a = pts[i - 1]!;
+      const b = pts[i]!;
+      const d = ptDist(a, b);
+      if (d <= 0) {
+        continue;
+      }
+      totalWeight += d;
+      const sa = isFin(a.confidenceScore) ? a.confidenceScore : null;
+      const sb = isFin(b.confidenceScore) ? b.confidenceScore : null;
+      if (sa !== null || sb !== null) {
+        const val = sa !== null && sb !== null ? (sa + sb) * 0.5 : (sa ?? sb)!;
+        scoreSum += d * clamp(val);
+        scoredWeight += d;
+      }
+      const conf = a.confidence ?? b.confidence;
+      if (conf === "high") {
+        verifiedWeight += d;
+      } else if (conf === "inferred") {
+        simulatedWeight += d;
+      }
+    }
+  }
+  if (scoredWeight <= 0 || totalWeight <= 0) {
+    return null;
+  }
+  return {
+    overallPct: Math.round(clamp(scoreSum / scoredWeight) * 100),
+    verifiedPct: Math.round(clamp(verifiedWeight / totalWeight) * 100),
+    simulatedPct: Math.round(clamp(simulatedWeight / totalWeight) * 100),
+    historyAssisted: legs.some((l) => Boolean(l.historyAssisted)),
   };
 }
 
@@ -616,22 +745,59 @@ export function buildLegTrackSegments(
     for (const s of rawSegs) {
       const idx = segIndex++;
       const mid = (s.startMs + s.endMs) * 0.5;
-      const isGap = gaps.some(([g0, g1]) => s.startMs < g1 && s.endMs > g0 && ((mid >= g0 && mid <= g1) || (g0 >= s.startMs && g1 <= s.endMs)));
+      const matchedGap = gaps.find(
+        ([g0, g1]) => s.startMs < g1 && s.endMs > g0 && ((mid >= g0 && mid <= g1) || (g0 >= s.startMs && g1 <= s.endMs)),
+      );
+      let isGap = false;
+      if (matchedGap) {
+        const [g0, g1] = matchedGap;
+        const spanPts = leg.points.filter((p) => p.timestampMs >= g0 && p.timestampMs <= g1);
+        const roadSnapped = spanPts.length > 2 && spanPts.some((p) => p.confidence !== "gap");
+        isGap = !roadSnapped;
+      }
+      const spanConf = summarizeSpanConfidence(leg.points, s.startMs, s.endMs);
+      const segConf = isGap ? "gap" : spanConf.confidence;
       const upcoming = isPrimary && activeTs !== null && s.startMs > activeTs;
-      const solid = isPrimary && !upcoming && !isGap;
+      const inferredPrimary = isPrimary && !upcoming && !isGap && segConf === "inferred";
+      const solid = isPrimary && !upcoming && !isGap && !inferredPrimary;
       out.push(
         styleSeg(
           s,
           idx,
           leg.index,
           legs.length,
-          isPrimary ? (upcoming ? 3.8 : 5) : dimOthers ? 3 : 3.2,
-          isPrimary ? (upcoming ? 0.32 : isGap ? 0.55 : activeTs !== null ? 0.9 : 0.86) : dimOthers ? 0.15 : 0.28,
-          isGap ? "dashed" : "solid",
+          isPrimary ? (upcoming ? 3.8 : inferredPrimary ? 4.2 : 5) : dimOthers ? 3 : 3.2,
+          isPrimary
+            ? upcoming
+              ? 0.32
+              : isGap
+                ? 0.55
+                : inferredPrimary
+                  ? 0.74
+                  : activeTs !== null
+                    ? 0.9
+                    : 0.86
+            : dimOthers
+              ? 0.15
+              : 0.28,
+          isGap || inferredPrimary ? "dashed" : "solid",
           solid,
           isPrimary ? s.strokeColor : mutedColor,
           outlineColor,
           isPrimary ? (upcoming ? 45 : 55) : dimOthers ? 25 : 30,
+          inferredPrimary
+            ? {
+                strokeDasharray: [10, 6],
+                isOutline: true,
+                borderWeight: 1.2,
+                showDir: false,
+                confidence: segConf,
+                confidenceScore: spanConf.confidenceScore,
+              }
+            : {
+                confidence: segConf,
+                confidenceScore: spanConf.confidenceScore,
+              },
         ),
       );
     }
@@ -713,8 +879,24 @@ export function buildPlaybackSchedule(points: HistoryTrackPoint[]): PlaybackSche
   };
 }
 
-function mkSample(p: HistoryTrackPoint, ts = p.timestampMs, gcjLng = p.gcjLng, gcjLat = p.gcjLat): PlaybackSample {
-  return { timestampMs: ts, gcjLng, gcjLat, state: p.state, zoneId: p.zoneId, zoneLabel: p.zoneLabel };
+function mkSample(
+  p: HistoryTrackPoint,
+  ts = p.timestampMs,
+  gcjLng = p.gcjLng,
+  gcjLat = p.gcjLat,
+  confidence = p.confidence,
+  confidenceScore = p.confidenceScore,
+): PlaybackSample {
+  return {
+    timestampMs: ts,
+    gcjLng,
+    gcjLat,
+    state: p.state,
+    zoneId: p.zoneId,
+    zoneLabel: p.zoneLabel,
+    ...(confidence !== undefined ? { confidence } : {}),
+    ...(confidenceScore !== undefined ? { confidenceScore } : {}),
+  };
 }
 
 function bsearch(len: number, target: number, at: (i: number) => number): number {
@@ -738,8 +920,13 @@ const spanAt = (len: number, target: number, at: (i: number) => number): [number
   const d = at(lo + 1) - a;
   return [lo, d > 0 ? (target - a) / d : 0];
 };
-const lerpPt = (l: HistoryTrackPoint, r: HistoryTrackPoint, f: number, ts = Math.round(l.timestampMs + (r.timestampMs - l.timestampMs) * f), base = l): PlaybackSample =>
-  mkSample(base, ts, l.gcjLng + (r.gcjLng - l.gcjLng) * f, l.gcjLat + (r.gcjLat - l.gcjLat) * f);
+const lerpPt = (l: HistoryTrackPoint, r: HistoryTrackPoint, f: number, ts = Math.round(l.timestampMs + (r.timestampMs - l.timestampMs) * f), base = l): PlaybackSample => {
+  const score =
+    isFin(l.confidenceScore) && isFin(r.confidenceScore)
+      ? l.confidenceScore + (r.confidenceScore - l.confidenceScore) * f
+      : base.confidenceScore;
+  return mkSample(base, ts, l.gcjLng + (r.gcjLng - l.gcjLng) * f, l.gcjLat + (r.gcjLat - l.gcjLat) * f, base.confidence, score);
+};
 
 /** Finds and linearly interpolates a track sample for normalized playback progress in [0, 1]. */
 export function interpolateTrackAtProgress(points: HistoryTrackPoint[], progress: number, schedule?: PlaybackSchedule): PlaybackSample | null {
@@ -842,6 +1029,7 @@ export async function fetchEntityHistory(params: FetchEntityHistoryParams): Prom
         const [gcjLng, gcjLat] = toGcj02(rawLng, rawLat, entity.coordType);
         const [wgsLng, wgsLat] = toWgs84(rawLng, rawLat, entity.coordType);
         const place = resolvePlace(entry.state, [gcjLng, gcjLat], zones);
+        const motion = extractMotionAttrs(entry.attributes);
         points.push({
           timestampMs: entry.timestampMs,
           rawLng,
@@ -854,6 +1042,8 @@ export async function fetchEntityHistory(params: FetchEntityHistoryParams): Prom
           state: entry.state,
           zoneId: place.zoneId,
           zoneLabel: place.zoneLabel,
+          courseDeg: motion.courseDeg,
+          speedMps: motion.speedMps,
         });
       }
     }

@@ -25,8 +25,11 @@
 - The card opens navigation links in AMap or Apple Maps from entity views.
 - The card gets entity history from Home Assistant, shows gradient tracks on the map, and shows when entities stay in zones.
 - The card moves a marker at steady distance speed along the history track with 6h, 12h, 24h, and 48h ranges.
-- The card fits history tracks with Centripetal Catmull-Rom curves, separates trips by brightness, and shows long data gaps as dashed lines.
-- When `enable_road_snap` is `true`, the card aligns dense track parts to roads and keeps sparse parts on fitted curves.
+- The card filters track positions and heading with an RTS smoother, and it uses G1 Clothoid curves as a fallback.
+- The card keeps 7 days of local entity history in a cache to find usual waypoints and adjust sparse route scores.
+- When `enable_road_snap` is `true`, the card scores each candidate route with GPS anchors, heading, turn count, travel time, and history.
+- The card shows high-confidence roads as solid lines and simulated roads as dashed lines, with GPS anchor dots and a confidence strip.
+- The card separates trips by brightness and shows long data gaps without road matches as dashed lines.
 - History playback pulls out to a cruise zoom, keeps the marker inside a central viewport box, and pauses follow on user input.
 - When `enable_geocoder` is `true`, the card uses zones, grid cells, a 24-hour local cache, and daily browser limits.
 - The visual editor gives a standard fallback form, per-entity `coord_type` settings, and a check for AMap key connection.
