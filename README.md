@@ -24,7 +24,7 @@
 - The card changes `wgs84`, `gcj02`, and `bd09` coordinates locally with zero AMap API requests.
 - The card opens navigation links in AMap or Apple Maps from entity views.
 - The card gets entity history from Home Assistant, shows gradient tracks on the map, and shows when entities stay in zones.
-- The card moves a marker along the history track on the map with 6h, 12h, 24h, and 48h ranges and speed controls.
+- The card moves a marker at steady distance speed along the history track with 6h, 12h, 24h, and 48h ranges.
 - When `enable_geocoder` is `true`, the card uses zones, grid cells, a 24-hour local cache, and daily browser limits.
 - The visual editor gives a standard fallback form, per-entity `coord_type` settings, and a check for AMap key connection.
 - When `enable_zone_edit` is `true`, administrators can add, move, change the radius of, and delete zones on the map.

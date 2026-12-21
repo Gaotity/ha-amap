@@ -10,12 +10,15 @@ import type {
 import { parseEntities, type ParsedMapEntity } from "../../src/data/entities";
 import {
   buildGradientSegments,
+  buildPlaybackSchedule,
   compressZoneActivity,
   fetchEntityHistory,
   formatDurationZh,
   formatTimeHm,
+  interpolateTrackAtProgress,
   interpolateTrackAtTime,
   normalizeHistoryEntries,
+  progressForTimestamp,
   type HistoryTrackPoint,
 } from "../../src/data/history";
 import { gcj02ToBd09, wgs84ToGcj02 } from "../../src/geo/coord-transform";
@@ -384,6 +387,96 @@ describe("history data and trajectory helpers", () => {
     expect(formatDurationZh(2 * 3_600_000)).toBe("2小时");
     expect(formatDurationZh(26 * 3_600_000)).toBe("1天2小时");
   });
+
+  it("paces playback by moving distance, compresses long stationary dwells, and slices gradient segments by distance", () => {
+    const startMs = Date.parse("2026-12-20T00:00:00Z");
+    const homeLng = 116.39;
+    const homeLat = 39.9;
+    const officeLng = 116.484; // ~8.0 km east of home at 39.9N
+    const officeLat = 39.9;
+
+    const pts: HistoryTrackPoint[] = [];
+    // 10 points stationary at home over 10 hours (<5m jitter).
+    for (let i = 0; i < 10; i += 1) {
+      const jitter = (i % 2 === 0 ? 1 : -1) * 0.00001;
+      pts.push({
+        timestampMs: startMs + i * 3_600_000,
+        rawLng: homeLng + jitter,
+        rawLat: homeLat,
+        gcjLng: homeLng + jitter,
+        gcjLat: homeLat,
+        wgsLng: homeLng + jitter,
+        wgsLat: homeLat,
+        state: "home",
+        zoneId: "zone.home",
+        zoneLabel: "Home",
+      });
+    }
+    // 6 points moving ~8 km east over 15 minutes.
+    const tripStartMs = startMs + 10 * 3_600_000;
+    for (let i = 1; i <= 6; i += 1) {
+      const ratio = i / 6;
+      const lng = homeLng + (officeLng - homeLng) * ratio;
+      pts.push({
+        timestampMs: tripStartMs + i * 150_000,
+        rawLng: lng,
+        rawLat: officeLat,
+        gcjLng: lng,
+        gcjLat: officeLat,
+        wgsLng: lng,
+        wgsLat: officeLat,
+        state: i === 6 ? "Office" : "not_home",
+        zoneId: i === 6 ? "zone.work" : null,
+        zoneLabel: i === 6 ? "Office" : null,
+      });
+    }
+    // 8 points stationary at office over 8 hours (<5m jitter).
+    const officeStartMs = tripStartMs + 6 * 150_000;
+    for (let i = 1; i <= 8; i += 1) {
+      const jitter = (i % 2 === 0 ? 1 : -1) * 0.00001;
+      pts.push({
+        timestampMs: officeStartMs + i * 3_600_000,
+        rawLng: officeLng + jitter,
+        rawLat: officeLat,
+        gcjLng: officeLng + jitter,
+        gcjLat: officeLat,
+        wgsLng: officeLng + jitter,
+        wgsLat: officeLat,
+        state: "Office",
+        zoneId: "zone.work",
+        zoneLabel: "Office",
+      });
+    }
+
+    const schedule = buildPlaybackSchedule(pts);
+    const homeEndProgress = schedule.cumProgress[9]!;
+    const tripEndProgress = schedule.cumProgress[15]!;
+    const movingShare = tripEndProgress - homeEndProgress;
+    const dwellShare = homeEndProgress + (1 - tripEndProgress);
+
+    expect(schedule.totalDistanceMeters).toBeGreaterThan(7500);
+    expect(dwellShare).toBeLessThan(0.12);
+    expect(movingShare).toBeGreaterThan(0.88);
+
+    // Round-trip progressForTimestamp <-> interpolateTrackAtProgress on trip start, midpoint, and end.
+    for (const ts of [tripStartMs, tripStartMs + 450_000, officeStartMs]) {
+      const p = progressForTimestamp(pts, ts, schedule);
+      const sample = interpolateTrackAtProgress(pts, p, schedule)!;
+      expect(Math.abs(sample.timestampMs - ts)).toBeLessThan(1000);
+    }
+    const midTrip = interpolateTrackAtProgress(pts, (homeEndProgress + tripEndProgress) / 2, schedule)!;
+    expect(midTrip.gcjLng).toBeGreaterThan(homeLng + 0.04);
+    expect(midTrip.gcjLng).toBeLessThan(officeLng - 0.04);
+
+    // Gradient segments spread across the 8 km path instead of bunching at home.
+    const segments = buildGradientSegments(pts);
+    expect(segments.length).toBeGreaterThanOrEqual(16);
+    expect(segments.length).toBeLessThanOrEqual(24);
+    const midSeg = segments[Math.floor(segments.length / 2)]!;
+    const midSegLng = midSeg.path[0]![0];
+    expect(midSegLng).toBeGreaterThan(homeLng + 0.035);
+    expect(midSegLng).toBeLessThan(officeLng - 0.035);
+  });
 });
 
 describe("AmapTrackLayer", () => {
@@ -575,9 +668,12 @@ describe("<amap-timeline>", () => {
     slider.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     await el.updateComplete;
     expect(scrubSamples).toHaveLength(1);
+    const expectedMidMs =
+      points[0]!.timestampMs + (points[9]!.timestampMs - points[0]!.timestampMs) * 0.5;
     expect(scrubSamples[0]!.sample?.timestampMs).toBe(
-      points[0]!.timestampMs + (points[9]!.timestampMs - points[0]!.timestampMs) * 0.5,
+      interpolateTrackAtProgress(points, 0.5)?.timestampMs,
     );
+    expect(Math.abs((scrubSamples[0]!.sample?.timestampMs ?? 0) - expectedMidMs)).toBeLessThan(20);
     el.removeEventListener("timeline-sample", onScrub);
 
     // Light theme sets data-theme attribute

@@ -1,10 +1,14 @@
 import { LitElement, css, html, nothing } from "lit";
 import {
+  buildPlaybackSchedule,
   formatDurationZh,
   formatTimeHm,
+  interpolateTrackAtProgress,
   interpolateTrackAtTime,
+  progressForTimestamp,
   type HistoryTrackPoint,
   type PlaybackSample,
+  type PlaybackSchedule,
   type ZoneActivityItem,
 } from "../data/history";
 import { renderCardIcon } from "../icons";
@@ -97,6 +101,7 @@ export class AmapTimeline extends LitElement {
   private _pl = false;
   private _si = 0;
   private _pr = 0;
+  private _sch: PlaybackSchedule | null = null;
   private _rf: number | null = null;
   private _lt: number | null = null;
 
@@ -106,6 +111,9 @@ export class AmapTimeline extends LitElement {
   }
 
   protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has("points")) {
+      this._sch = buildPlaybackSchedule(this.points);
+    }
     if (changed.has("entityId") || changed.has("points") || (changed.has("hoursToShow") && this.hoursToShow <= 0)) {
       this._stop();
       this._pr = 0;
@@ -131,10 +139,10 @@ export class AmapTimeline extends LitElement {
     if (this.points.length === 0) {
       return null;
     }
-    const clamped = Math.max(0, Math.min(1, progress));
-    const s = this.points[0]!.timestampMs;
-    const e = this.points[this.points.length - 1]!.timestampMs;
-    return interpolateTrackAtTime(this.points, s + (e - s) * clamped);
+    if (!this._sch || this._sch.cumProgress.length !== this.points.length) {
+      this._sch = buildPlaybackSchedule(this.points);
+    }
+    return interpolateTrackAtProgress(this.points, progress, this._sch);
   }
 
   private _em(name: string, detail: unknown): void {
@@ -221,7 +229,10 @@ export class AmapTimeline extends LitElement {
       const s = this.points[0]!.timestampMs;
       const e = this.points[this.points.length - 1]!.timestampMs;
       const c = Math.max(s, Math.min(e, item.startMs));
-      this._pr = e > s ? (c - s) / (e - s) : 0;
+      if (!this._sch || this._sch.cumProgress.length !== this.points.length) {
+        this._sch = buildPlaybackSchedule(this.points);
+      }
+      this._pr = progressForTimestamp(this.points, c, this._sch);
       sample =
         (item.startMs < s || item.startMs > e) && item.gcjLng !== null && item.gcjLat !== null
           ? mkDirect(item.gcjLng, item.gcjLat)
