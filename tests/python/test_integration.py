@@ -306,6 +306,40 @@ class ProxyHelperTests(unittest.TestCase):
             )
         )
 
+    def test_resolve_proxy_content_type_for_jsonp(self) -> None:
+        self.assertEqual(
+            proxy.resolve_proxy_content_type(
+                "application/json",
+                [("callback", "jsonp_123_")],
+                b'jsonp_123_({"status":"1"})',
+            ),
+            "application/javascript; charset=utf-8",
+        )
+        self.assertEqual(
+            proxy.resolve_proxy_content_type(
+                "application/json; charset=utf-8",
+                [("callback2", "__amap_jsonp2_callback__")],
+                b'{"status":"1"}',
+            ),
+            "application/javascript; charset=utf-8",
+        )
+        self.assertEqual(
+            proxy.resolve_proxy_content_type(
+                "application/json",
+                [],
+                b'jsonp_99_({"status":"1"})',
+            ),
+            "application/javascript; charset=utf-8",
+        )
+        self.assertEqual(
+            proxy.resolve_proxy_content_type(
+                "application/json",
+                [],
+                b'{"status":"1"}',
+            ),
+            "application/json",
+        )
+
 
 class WebsocketPayloadTests(unittest.TestCase):
     def test_payload_redacts_scode_in_proxy_mode(self) -> None:

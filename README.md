@@ -118,7 +118,7 @@ show_all: true
 | `geocoder_grid_meters` | `number` | `100` | Grid dimension in meters for geocoder cache keys. |
 | `geocoder_daily_cap` | `number` | `100` | Daily browser limit for `AMap.Geocoder` with a maximum of `200`. |
 | `enable_road_snap` | `boolean` | `false` | Aligns dense history track parts to AMap roads. The panel enables this option by default. |
-| `road_snap_daily_cap` | `number` | `60` | Daily browser limit for AMap road alignment calls with a maximum of `150`. |
+| `road_snap_daily_cap` | `number` | `150` | Daily browser limit for AMap road alignment calls with a maximum of `300`. |
 | `enable_zone_edit` | `boolean` | `false` | Enables the administrator zone editor on the map. The panel enables this option by default. |
 | `navigation_provider` | `amap \| apple \| both` | `both` | Navigation buttons on entity views. |
 

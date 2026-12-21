@@ -881,4 +881,161 @@ describe("RoadSnapService", () => {
     expect(mockWalkFail.drivingCalls).toHaveLength(1);
     expect(resWalk!.points.some((p) => Math.abs(p.gcjLat - 39.9004) < 1e-4)).toBe(true);
   });
+
+  it("uses v3 storage keys and recovers from JSONP script-block events through direct proxy fetch", async () => {
+    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v3");
+    expect(ROAD_SNAP_BUDGET_STORAGE_KEY).toBe("ha-amap-card:road-snap-budget:v3");
+
+    const t0 = 1_700_000_000_000;
+    const driveLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: t0,
+      endMs: t0 + 180_000,
+      distanceMeters: 2000,
+      points: [pt(t0, 116.3, 39.9), pt(t0 + 180_000, 116.3234, 39.9)],
+    };
+    const walkLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: t0,
+      endMs: t0 + 600_000,
+      distanceMeters: 740,
+      points: [pt(t0, 116.39, 39.9), pt(t0 + 600_000, 116.3986, 39.9)],
+    };
+
+    const makeBlockedAmap = () =>
+      ({
+        Driving: class {
+          search(
+            _origin: [number, number],
+            _dest: [number, number],
+            _opts: Record<string, unknown>,
+            cb: (st: string, res: unknown) => void,
+          ) {
+            cb("error", "[object Event]");
+          }
+        },
+        Walking: class {
+          search(
+            _origin: [number, number],
+            _dest: [number, number],
+            cb: (st: string, res: unknown) => void,
+          ) {
+            cb("error", "[object Event]");
+          }
+        },
+        plugin: vi.fn((_p: string | string[], cb: () => void) => cb()),
+      }) as unknown as AMapNamespace;
+
+    const prevSec = typeof window !== "undefined" ? window._AMapSecurityConfig : undefined;
+    try {
+      // 1. Driving script block recovers through direct JSON fetch, uses 1 budget unit, and caches the result.
+      const fetchDrive = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          status: "1",
+          route: {
+            paths: [
+              {
+                distance: "2050",
+                duration: "180",
+                steps: [{ polyline: "116.3,39.9;116.3117,39.9006;116.3234,39.9" }],
+              },
+            ],
+          },
+        }),
+      });
+      vi.stubGlobal("fetch", fetchDrive);
+
+      const driveStorage = memStorage();
+      const driveSvc = new RoadSnapService({ storage: driveStorage, minIntervalMs: 0, now: () => t0 });
+      const [driveRes] = await driveSvc.snapLegs({
+        legs: [driveLeg],
+        enableRoadSnap: true,
+        amap: makeBlockedAmap(),
+        amapKey: "test-js-key",
+        serviceHost: "http://ha.local:8123/_AMapService",
+      });
+      expect(fetchDrive).toHaveBeenCalledTimes(1);
+      const driveUrl = new URL(String(fetchDrive.mock.calls[0]![0]));
+      expect(driveUrl.origin + driveUrl.pathname).toBe("http://ha.local:8123/_AMapService/v3/direction/driving");
+      expect(driveUrl.searchParams.has("callback")).toBe(false);
+      expect(driveUrl.searchParams.get("key")).toBe("test-js-key");
+      expect(driveSvc.getBudgetStatus().count).toBe(1);
+      expect(driveStorage.data.has(ROAD_SNAP_CACHE_STORAGE_KEY)).toBe(true);
+      expect(driveSvc.getLastDiagnostic()).toBeNull();
+      expect(driveRes!.points.some((p) => Math.abs(p.gcjLat - 39.9006) < 1e-4)).toBe(true);
+
+      // 2. Walking script block recovers through /_AMapService/v3/direction/walking.
+      const fetchWalk = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          status: "1",
+          route: {
+            paths: [
+              {
+                distance: "780",
+                duration: "600",
+                steps: [{ polyline: "116.39,39.9;116.3943,39.9004;116.3986,39.9" }],
+              },
+            ],
+          },
+        }),
+      });
+      vi.stubGlobal("fetch", fetchWalk);
+
+      const walkStorage = memStorage();
+      const walkSvc = new RoadSnapService({ storage: walkStorage, minIntervalMs: 0, now: () => t0 });
+      const [walkRes] = await walkSvc.snapLegs({
+        legs: [walkLeg],
+        enableRoadSnap: true,
+        amap: makeBlockedAmap(),
+        amapKey: "test-js-key",
+        serviceHost: "http://ha.local:8123/_AMapService",
+      });
+      expect(fetchWalk).toHaveBeenCalledTimes(1);
+      const walkUrl = new URL(String(fetchWalk.mock.calls[0]![0]));
+      expect(walkUrl.origin + walkUrl.pathname).toBe("http://ha.local:8123/_AMapService/v3/direction/walking");
+      expect(walkUrl.searchParams.has("callback")).toBe(false);
+      expect(walkSvc.getBudgetStatus().count).toBe(1);
+      expect(walkStorage.data.has(ROAD_SNAP_CACHE_STORAGE_KEY)).toBe(true);
+      expect(walkSvc.getLastDiagnostic()).toBeNull();
+      expect(walkRes!.points.some((p) => Math.abs(p.gcjLat - 39.9004) < 1e-4)).toBe(true);
+
+      // 3. Proxy fetch API error exposes the real infocode instead of [object Event].
+      const fetchErr = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ status: "0", info: "USERKEY_PLAT_NOMATCH", infocode: "10009" }),
+      });
+      vi.stubGlobal("fetch", fetchErr);
+
+      const errSvc = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+      await errSvc.snapLegs({
+        legs: [driveLeg],
+        enableRoadSnap: true,
+        amap: makeBlockedAmap(),
+        amapKey: "test-js-key",
+        serviceHost: "http://ha.local:8123/_AMapService",
+      });
+      const errDiag = errSvc.getLastDiagnostic();
+      expect(errDiag).toContain("10009");
+      expect(errDiag).not.toContain("[object Event]");
+
+      // 4. Without a proxy fallback, [object Event] reports the Chinese restart hint.
+      if (typeof window !== "undefined") {
+        window._AMapSecurityConfig = undefined;
+      }
+      const noProxySvc = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+      await noProxySvc.snapLegs({
+        legs: [driveLeg],
+        enableRoadSnap: true,
+        amap: makeBlockedAmap(),
+      });
+      expect(noProxySvc.getLastDiagnostic()).toBe("高德算路脚本被浏览器拦截（请重启 HA 更新代理）");
+    } finally {
+      vi.unstubAllGlobals();
+      if (typeof window !== "undefined") {
+        window._AMapSecurityConfig = prevSec;
+      }
+    }
+  });
 });
