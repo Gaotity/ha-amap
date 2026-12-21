@@ -11,8 +11,8 @@ import { GeocoderDailyBudget, type GeocoderBudgetStatus, type GeocoderErrorInfo,
 import { loadAllowedPlugins } from "./plugin-allowlist";
 import { PersistentLruCache, SerialQuotaQueue, defaultStorage, toQuotaErrorPayload } from "./quota-cache";
 
-export const ROAD_SNAP_CACHE_STORAGE_KEY = "ha-amap-card:road-snap-cache:v1";
-export const ROAD_SNAP_BUDGET_STORAGE_KEY = "ha-amap-card:road-snap-budget:v1";
+export const ROAD_SNAP_CACHE_STORAGE_KEY = "ha-amap-card:road-snap-cache:v2";
+export const ROAD_SNAP_BUDGET_STORAGE_KEY = "ha-amap-card:road-snap-budget:v2";
 export const ROAD_SNAP_CACHE_TTL_MS = 86_400_000;
 export const ROAD_SNAP_CACHE_MAX_ENTRIES = 80;
 export const ROAD_SNAP_MIN_INTERVAL_MS = 220;
@@ -75,6 +75,9 @@ interface SnapLegResult {
 }
 
 const ll = (p: HistoryTrackPoint): Coord => [p.gcjLng, p.gcjLat];
+const round6 = (v: number) => Math.round(v * 1e6) / 1e6;
+const coord6 = ([x, y]: Coord): Coord => [round6(x), round6(y)];
+const ll6 = (p: HistoryTrackPoint): Coord => [round6(p.gcjLng), round6(p.gcjLat)];
 const pDist = (a: Coord, b: Coord) => haversineDistanceMeters(a[0], a[1], b[0], b[1]);
 const pathDist = (c: Coord[]) => c.reduce((s, p, i) => (i ? s + pDist(c[i - 1]!, p) : 0), 0);
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -83,7 +86,7 @@ const roundPts = (c: Coord[]): Coord[] => c.map(([x, y]) => [Math.round(x * 1e5)
 const fmtCoord = (lng: number, lat: number) => `${lng.toFixed(4)},${lat.toFixed(4)}`;
 const cacheKey = (m: string, a: HistoryTrackPoint[]) => `${m}:${a.map((p) => fmtCoord(p.gcjLng, p.gcjLat)).join(";")}`;
 const driveCacheKey = (ch: HistoryTrackPoint[], virtualCoords: Coord[]) => {
-  const base = cacheKey("driving6", ch);
+  const base = cacheKey("driving7", ch);
   return virtualCoords.length > 0 ? `${base}|v:${virtualCoords.map(([x, y]) => fmtCoord(x, y)).join(";")}` : base;
 };
 const routeCb = (done: DoneFn) => (st: string, res: unknown) =>
@@ -122,14 +125,29 @@ function toCoord(raw: unknown): Coord | null {
   return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null;
 }
 
-function extractStepPath(steps: Array<{ path?: unknown[] }> | undefined): Coord[] {
+function extractStepPath(steps: Array<{ path?: unknown[]; polyline?: unknown }> | undefined): Coord[] {
   const out: Coord[] = [];
+  const push = (pt: Coord | null) => {
+    const prev = out[out.length - 1];
+    if (pt && (!prev || Math.abs(prev[0] - pt[0]) > 1e-6 || Math.abs(prev[1] - pt[1]) > 1e-6)) {
+      out.push(pt);
+    }
+  };
   for (const s of steps ?? []) {
-    for (const item of s.path ?? []) {
-      const pt = toCoord(item);
-      const prev = out[out.length - 1];
-      if (pt && (!prev || Math.abs(prev[0] - pt[0]) > 1e-6 || Math.abs(prev[1] - pt[1]) > 1e-6)) {
-        out.push(pt);
+    if (Array.isArray(s.path) && s.path.length > 0) {
+      for (const item of s.path) {
+        push(toCoord(item));
+      }
+    } else if (typeof s.polyline === "string" && s.polyline.length > 0) {
+      for (const pair of s.polyline.split(";")) {
+        const parts = pair.split(",");
+        if (parts.length >= 2 && parts[0] && parts[1]) {
+          const x = Number(parts[0]);
+          const y = Number(parts[1]);
+          if (Number.isFinite(x) && Number.isFinite(y)) {
+            push([x, y]);
+          }
+        }
       }
     }
   }
@@ -137,7 +155,7 @@ function extractStepPath(steps: Array<{ path?: unknown[] }> | undefined): Coord[
 }
 
 function extractCandidates(res: unknown): RouteCandidate[] {
-  const routes = (res as { routes?: Array<{ distance?: unknown; time?: unknown; steps?: Array<{ path?: unknown[] }> }> } | null)?.routes ?? [];
+  const routes = (res as { routes?: Array<{ distance?: unknown; time?: unknown; steps?: Array<{ path?: unknown[]; polyline?: unknown }> }> } | null)?.routes ?? [];
   const out: RouteCandidate[] = [];
   for (const route of routes) {
     const coords = extractStepPath(route.steps);
@@ -194,14 +212,14 @@ function routeEndHeadingRad(coords: Coord[]): number | null {
   return null;
 }
 
-function computeRmsMeters(anchors: HistoryTrackPoint[], coords: Coord[]): number {
+function computeCappedRmsMeters(anchors: HistoryTrackPoint[], coords: Coord[], capM = 600): number {
   const lng0 = anchors[0]!.gcjLng;
   const lat0 = anchors[0]!.gcjLat;
   const mLng = planeScale(lat0);
   const sXY: Coord[] = coords.map(([lng, lat]) => [(lng - lng0) * mLng, (lat - lat0) * M_LAT]);
   let sumSq = 0;
   for (const p of anchors) {
-    const d = minDistToPoly((p.gcjLng - lng0) * mLng, (p.gcjLat - lat0) * M_LAT, sXY);
+    const d = Math.min(capM, minDistToPoly((p.gcjLng - lng0) * mLng, (p.gcjLat - lat0) * M_LAT, sXY));
     sumSq += d * d;
   }
   return Math.sqrt(sumSq / anchors.length);
@@ -284,7 +302,7 @@ function headingAlignmentCos(anchors: HistoryTrackPoint[], coords: Coord[]): num
 }
 
 function computeFitHeadingPrismBonus(anchors: HistoryTrackPoint[], coords: Coord[]): number {
-  const rms = computeRmsMeters(anchors, coords);
+  const rms = computeCappedRmsMeters(anchors, coords, 600);
   let bonus = rms <= 20 ? 0.04 : rms <= 60 ? 0.02 : rms > 140 ? -0.04 : 0;
   const align = headingAlignmentCos(anchors, coords);
   if (align !== null) {
@@ -334,23 +352,39 @@ function projectPts(anchors: HistoryTrackPoint[], coords: Coord[], scoreSpan: Sc
   });
 }
 
-function stepMode(a: HistoryTrackPoint, b: HistoryTrackPoint): "walking" | "driving" | null {
-  if (outOfChina(a.gcjLng, a.gcjLat) && outOfChina(b.gcjLng, b.gcjLat)) {
+function maxAdjacentCoordDist(coords: Coord[]): number {
+  let maxD = 0;
+  for (let i = 1; i < coords.length; i += 1) {
+    maxD = Math.max(maxD, pDist(coords[i - 1]!, coords[i]!));
+  }
+  return maxD;
+}
+
+function classifyLegMode(pts: HistoryTrackPoint[]): "walking" | "driving" | null {
+  if (pts.length < 2 || pts.every((p) => outOfChina(p.gcjLng, p.gcjLat))) {
     return null;
   }
-  const dt = b.timestampMs - a.timestampMs;
-  if (dt < 1000) {
+  let totalD = 0;
+  let maxStep = 0;
+  let maxWalkSpeedKmh = 0;
+  for (let i = 1; i < pts.length; i += 1) {
+    const d = ptDist(pts[i - 1]!, pts[i]!);
+    const dt = Math.max(0, pts[i]!.timestampMs - pts[i - 1]!.timestampMs);
+    totalD += d;
+    maxStep = Math.max(maxStep, d);
+    if (d >= 45 && dt >= 10_000) {
+      maxWalkSpeedKmh = Math.max(maxWalkSpeedKmh, (d * 3.6) / (dt / 1000));
+    }
+  }
+  if (totalD < 45 || maxStep > 120_000) {
     return null;
   }
-  const d = ptDist(a, b);
-  if (d < 60 || d > 60_000) {
+  const totalDt = pts[pts.length - 1]!.timestampMs - pts[0]!.timestampMs;
+  const overallKmh = totalDt >= 1000 ? (totalD * 3.6) / (totalDt / 1000) : 0;
+  if (totalDt >= 1000 && overallKmh > 220) {
     return null;
   }
-  const kmh = (d * 3.6) / (dt / 1000);
-  if (kmh > 165) {
-    return null;
-  }
-  if (d <= 1200 && kmh < 7.5 && dt <= 900_000) {
+  if (totalD <= 2_200 && maxStep <= 1_200 && maxWalkSpeedKmh < 9.0 && (totalDt < 1000 || overallKmh < 7.0)) {
     return "walking";
   }
   return "driving";
@@ -364,9 +398,6 @@ function isDenseGrasp(pts: HistoryTrackPoint[]): boolean {
   );
 }
 
-const samePt = (a: HistoryTrackPoint, b: HistoryTrackPoint) =>
-  a === b || (a.timestampMs === b.timestampMs && Math.abs(a.gcjLng - b.gcjLng) < 1e-6 && Math.abs(a.gcjLat - b.gcjLat) < 1e-6);
-
 function minDistToPoly(px: number, py: number, poly: Coord[]): number {
   let minD = Infinity;
   for (let i = 1; i < poly.length; i += 1) {
@@ -375,22 +406,29 @@ function minDistToPoly(px: number, py: number, poly: Coord[]): number {
   return minD;
 }
 
-/** Compares snapped route length and lateral distance with observed anchors. */
-export function passesFidelityGate(anchors: HistoryTrackPoint[], snapped: Coord[], maxCrossM: number): boolean {
+/** Rejects corrupt or degenerate navigation routes and keeps real urban detours. */
+export function passesFidelityGate(anchors: HistoryTrackPoint[], snapped: Coord[], maxCrossM = 220): boolean {
   if (anchors.length < 2 || snapped.length < 2) {
     return false;
   }
-  const rawD = pathDist(anchors.map(ll));
-  const ratio = rawD > 1 ? pathDist(snapped) / rawD : 0;
-  let maxStep = 0;
-  let maxDt = 0;
-  for (let i = 1; i < anchors.length; i += 1) {
-    maxStep = Math.max(maxStep, pDist(ll(anchors[i - 1]!), ll(anchors[i]!)));
-    maxDt = Math.max(maxDt, Math.max(0, anchors[i]!.timestampMs - anchors[i - 1]!.timestampMs));
+  if (snapped.some(([lng, lat]) => !isFin(lng) || !isFin(lat))) {
+    return false;
   }
-  // Keep dense walking gates (<= 120 m) strict up to 480 s to match dense walking confidence.
-  const sparse = maxStep > 1800 || maxDt > (maxCrossM <= 120 ? 480_000 : 240_000);
-  if (sparse ? ratio < 0.72 || ratio > 3.2 : ratio < 0.8 || ratio > 1.38) {
+  const rawD = pathDist(anchors.map(ll));
+  const snapD = pathDist(snapped);
+  if (rawD > 1 && snapD < Math.max(15, rawD * 0.45)) {
+    return false;
+  }
+  const isWalk = maxCrossM <= 120;
+  const maxLen = isWalk ? Math.max(rawD * 3.6, rawD + 900) : Math.max(rawD * 8, rawD + 15_000);
+  const maxEndOff = isWalk ? 600 : 2_500;
+  if (snapD > maxLen) {
+    return false;
+  }
+  if (
+    pDist(ll(anchors[0]!), snapped[0]!) > maxEndOff ||
+    pDist(ll(anchors[anchors.length - 1]!), snapped[snapped.length - 1]!) > maxEndOff
+  ) {
     return false;
   }
   const lng0 = anchors[0]!.gcjLng;
@@ -399,12 +437,8 @@ export function passesFidelityGate(anchors: HistoryTrackPoint[], snapped: Coord[
   const xy = (x: number, y: number): Coord => [(x - lng0) * mLng, (y - lat0) * M_LAT];
   const aXY = anchors.map((p) => xy(p.gcjLng, p.gcjLat));
   const sXY = snapped.map(([lng, lat]) => xy(lng, lat));
-  const maxAnchorToSnap = sparse ? Math.max(maxCrossM, 260) : maxCrossM;
-  const maxSnapToAnchor = sparse ? Math.max(2200, maxStep * 0.85) : maxCrossM;
-  return (
-    sXY.every(([px, py]) => minDistToPoly(px, py, aXY) <= maxSnapToAnchor) &&
-    aXY.every(([px, py]) => minDistToPoly(px, py, sXY) <= maxAnchorToSnap)
-  );
+  const maxExcursion = Math.max(6_000, rawD * 2.5);
+  return sXY.every(([px, py]) => minDistToPoly(px, py, aXY) <= maxExcursion);
 }
 
 function pickBestRoute(
@@ -428,10 +462,10 @@ function pickBestRoute(
 
   for (const cand of valid) {
     const impliedRoadSpeed = obsDurationS > 0 ? cand.distanceM / obsDurationS : 0;
-    if (obsDurationS > 0 && impliedRoadSpeed > MAX_PRISM_SPEED_MPS) {
-      continue;
-    }
-    const rms = computeRmsMeters(rawCh, cand.coords);
+    const prismPenalty = obsDurationS > 0 && impliedRoadSpeed > MAX_PRISM_SPEED_MPS
+      ? 220 + (impliedRoadSpeed - MAX_PRISM_SPEED_MPS) * 8
+      : 0;
+    const rms = computeCappedRmsMeters(rawCh, cand.coords, 600);
     const startAz = routeStartHeadingRad(cand.coords);
     const endAz = routeEndHeadingRad(cand.coords);
     let headingPenalty = 0;
@@ -448,7 +482,7 @@ function pickBestRoute(
       ? computeCorridorSupport(cand.coords, historicalSamples, startMs, endMs)
       : 0;
     const historyBonus = -45 * historySupportRatio;
-    const score = rms + headingPenalty + turnPenalty + adjBonus + timePenalty + historyBonus;
+    const score = rms + prismPenalty + headingPenalty + turnPenalty + adjBonus + timePenalty + historyBonus;
     if (score < bestScore) {
       bestScore = score;
       bestCoords = cand.coords;
@@ -464,7 +498,7 @@ async function runWalk(amap: AMapNamespace, anchors: HistoryTrackPoint[], req: R
     const b = anchors[i + 1]!;
     const c = await req(cacheKey("walking", [a, b]), "AMap.Walking", (done) =>
       typeof amap.Walking === "function"
-        ? new amap.Walking({ hideMarkers: true }).search(ll(a), ll(b), routeCb(done))
+        ? new amap.Walking({ hideMarkers: true }).search(ll6(a), ll6(b), routeCb(done))
         : done([], null),
     );
     if (c.length < 2) {
@@ -521,6 +555,79 @@ function buildDrivingWaypoints(
   return { waypoints, virtualCoords };
 }
 
+async function callDrivingCandidates(
+  amap: AMapNamespace,
+  req: ReqFn,
+  key: string,
+  rawCh: HistoryTrackPoint[],
+  waypoints: Coord[],
+  policy: number,
+  historicalSamples: CorridorSample[],
+  chunkPrevHeading: number | null,
+): Promise<Coord[]> {
+  const origin = ll6(rawCh[0]!);
+  const dest = ll6(rawCh[rawCh.length - 1]!);
+  const opts = waypoints.length > 0 ? { waypoints: waypoints.map(coord6) } : {};
+  return req(key, "AMap.Driving", (done) =>
+    typeof amap.Driving === "function"
+      ? new amap.Driving({ policy, hideMarkers: true }).search(
+          origin,
+          dest,
+          opts,
+          (st, res) =>
+            done(
+              st === "complete" ? pickBestRoute(rawCh, extractCandidates(res), 220, historicalSamples, chunkPrevHeading) : [],
+              st === "complete" ? null : toQuotaErrorPayload(st, res),
+            ),
+        )
+      : done([], null),
+  );
+}
+
+function projectDriveSegment(
+  rawCh: HistoryTrackPoint[],
+  c: Coord[],
+  historicalSamples: CorridorSample[],
+  usedVirtual: boolean,
+): { pts: HistoryTrackPoint[]; historyAssisted: boolean } {
+  const historySupportRatio = historicalSamples.length > 0
+    ? computeCorridorSupport(c, historicalSamples, rawCh[0]!.timestampMs, rawCh[rawCh.length - 1]!.timestampMs)
+    : 0;
+  const historyAssisted = historySupportRatio >= HISTORY_ASSIST_MIN_SUPPORT || usedVirtual;
+  const bonus = computeFitHeadingPrismBonus(rawCh, c);
+  const rawD = pathDist(rawCh.map(ll));
+  const snapD = pathDist(c);
+  const detourRatio = rawD > 1 ? snapD / rawD : 1;
+  const obsDurationS = (rawCh[rawCh.length - 1]!.timestampMs - rawCh[0]!.timestampMs) / 1000;
+  const impliedRoadSpeed = obsDurationS > 0 ? snapD / obsDurationS : 0;
+  const lng0 = rawCh[0]!.gcjLng;
+  const lat0 = rawCh[0]!.gcjLat;
+  const mLng = planeScale(lat0);
+  const sXY: Coord[] = c.map(([lng, lat]) => [(lng - lng0) * mLng, (lat - lat0) * M_LAT]);
+  const anchorDist = new Map<HistoryTrackPoint, number>();
+  for (const p of rawCh) {
+    anchorDist.set(p, minDistToPoly((p.gcjLng - lng0) * mLng, (p.gcjLat - lat0) * M_LAT, sXY));
+  }
+  const pts = projectPts(rawCh, c, (l, r) => {
+    const stepM = ptDist(l, r);
+    const stepDt = Math.max(0, r.timestampMs - l.timestampMs);
+    let sc = drivingBaseScore(stepM, stepDt) + 0.35 * historySupportRatio + bonus;
+    if ((anchorDist.get(l) ?? 0) > 260 || (anchorDist.get(r) ?? 0) > 260) {
+      sc -= 0.14;
+    }
+    if (stepM > 1200 && detourRatio > 2.6) {
+      sc -= 0.24;
+    } else if (stepM > 1200 && detourRatio > 1.85) {
+      sc -= 0.16;
+    }
+    if (impliedRoadSpeed > MAX_PRISM_SPEED_MPS) {
+      sc -= 0.18;
+    }
+    return sc;
+  });
+  return { pts, historyAssisted };
+}
+
 async function runDrive(
   amap: AMapNamespace,
   raw: HistoryTrackPoint[],
@@ -532,6 +639,8 @@ async function runDrive(
   if (s.length < 2) {
     return null;
   }
+  const multiPolicy = amap.DrivingPolicy?.MULTI_POLICIES ?? 5;
+  const leastTimePolicy = amap.DrivingPolicy?.LEAST_TIME ?? 0;
   const out: HistoryTrackPoint[] = [];
   let matched = false;
   let historyAssisted = false;
@@ -542,34 +651,49 @@ async function runDrive(
     const rawCh = i1 > i0 ? raw.slice(i0, i1 + 1) : ch;
     const { waypoints, virtualCoords } = buildDrivingWaypoints(ch, historicalSamples);
     const chunkPrevHeading = prevEndHeadingRad;
-    const c = await req(driveCacheKey(ch, virtualCoords), "AMap.Driving", (done) =>
-      typeof amap.Driving === "function"
-        ? new amap.Driving({ policy: amap.DrivingPolicy?.MULTI_POLICIES ?? 5, hideMarkers: true }).search(
-            ll(ch[0]!),
-            ll(ch[ch.length - 1]!),
-            { waypoints },
-            (st, res) =>
-              done(
-                st === "complete" ? pickBestRoute(rawCh, extractCandidates(res), 220, historicalSamples, chunkPrevHeading) : [],
-                st === "complete" ? null : toQuotaErrorPayload(st, res),
-              ),
-          )
-        : done([], null),
-    );
+    let c = await callDrivingCandidates(amap, req, driveCacheKey(ch, virtualCoords), rawCh, waypoints, multiPolicy, historicalSamples, chunkPrevHeading);
+    const stage1Hit = c.length >= 2;
+    if (c.length < 2 && virtualCoords.length > 0) {
+      const obsWaypoints = ch.slice(1, -1).map(ll);
+      c = await callDrivingCandidates(amap, req, cacheKey("driving7", ch), rawCh, obsWaypoints, multiPolicy, historicalSamples, chunkPrevHeading);
+    }
+    if (c.length < 2) {
+      if (ch.length === 2) {
+        c = await callDrivingCandidates(amap, req, cacheKey("driving7-lt", ch), rawCh, [], leastTimePolicy, historicalSamples, chunkPrevHeading);
+      } else {
+        const stops = capPts(rdp(ch, 120), 6);
+        const pairOut: HistoryTrackPoint[] = [];
+        for (let k = 0; k < stops.length - 1; k += 1) {
+          const sa = stops[k]!;
+          const sb = stops[k + 1]!;
+          const pi0 = Math.max(0, rawCh.indexOf(sa));
+          const pi1 = rawCh.indexOf(sb, pi0);
+          const pairRaw = pi1 > pi0 ? rawCh.slice(pi0, pi1 + 1) : [sa, sb];
+          const pairCoords = await callDrivingCandidates(amap, req, cacheKey("driving7-pair", [sa, sb]), pairRaw, [], leastTimePolicy, historicalSamples, prevEndHeadingRad);
+          let pairPts: HistoryTrackPoint[];
+          if (pairCoords.length >= 2 && passesFidelityGate(pairRaw, pairCoords, 220)) {
+            matched = true;
+            const seg = projectDriveSegment(pairRaw, pairCoords, historicalSamples, false);
+            historyAssisted ||= seg.historyAssisted;
+            pairPts = seg.pts;
+            prevEndHeadingRad = routeEndHeadingRad(pairCoords);
+          } else {
+            pairPts = fitClothoidTrack(pairRaw);
+            prevEndHeadingRad = null;
+          }
+          pairOut.push(...(pairOut.length ? pairPts.slice(1) : pairPts));
+        }
+        out.push(...(out.length ? pairOut.slice(1) : pairOut));
+        continue;
+      }
+    }
     const ok = passesFidelityGate(rawCh, c, 220);
     matched ||= ok;
     let pts: HistoryTrackPoint[];
     if (ok) {
-      const historySupportRatio = historicalSamples.length > 0
-        ? computeCorridorSupport(c, historicalSamples, rawCh[0]!.timestampMs, rawCh[rawCh.length - 1]!.timestampMs)
-        : 0;
-      if (historySupportRatio >= HISTORY_ASSIST_MIN_SUPPORT || virtualCoords.length > 0) {
-        historyAssisted = true;
-      }
-      const bonus = computeFitHeadingPrismBonus(rawCh, c);
-      pts = projectPts(rawCh, c, (l, r) =>
-        drivingBaseScore(ptDist(l, r), Math.max(0, r.timestampMs - l.timestampMs)) + 0.35 * historySupportRatio + bonus,
-      );
+      const seg = projectDriveSegment(rawCh, c, historicalSamples, stage1Hit && virtualCoords.length > 0);
+      historyAssisted ||= seg.historyAssisted;
+      pts = seg.pts;
       prevEndHeadingRad = routeEndHeadingRad(c);
     } else {
       pts = fitClothoidTrack(rawCh);
@@ -592,79 +716,62 @@ async function snapLeg(
   if (n < 2) {
     return null;
   }
-  const spline = leg.anchors ? leg.points : fitClothoidTrack(anchors);
-  // Record each raw anchor index inside the spline array.
-  let scan = 0;
-  const idx = anchors.map((a) => {
-    let f = scan;
-    while (f < spline.length && !samePt(spline[f]!, a)) {
-      f += 1;
+  const workAnchors: HistoryTrackPoint[] = [anchors[0]!];
+  for (let i = 1; i < n - 1; i += 1) {
+    if (ptDist(workAnchors[workAnchors.length - 1]!, anchors[i]!) >= 35) {
+      workAnchors.push(anchors[i]!);
     }
-    return f < spline.length ? (scan = f) : Math.min(scan, spline.length - 1);
-  });
-  const out: HistoryTrackPoint[] = [];
-  let changed = false;
-  let historyAssisted = false;
-  let prevEndHeadingRad: number | null = null;
-  for (let s = 0, e = 0; s < n - 1; s = e) {
+  }
+  workAnchors.push(anchors[n - 1]!);
+  const mode = classifyLegMode(workAnchors);
+  if (!mode || !active()) {
+    return null;
+  }
+  if (mode === "walking") {
+    const wa = capPts(rdp(workAnchors, 25), 5);
+    const wc = wa.length >= 2 ? await runWalk(amap, wa, req) : [];
+    if (passesFidelityGate(workAnchors, wc, 120)) {
+      const rms = computeCappedRmsMeters(workAnchors, wc, 600);
+      const pts = projectPts(workAnchors, wc, (l, r) => {
+        const stepDt = Math.max(0, r.timestampMs - l.timestampMs);
+        const stepM = ptDist(l, r);
+        if (stepDt <= 480_000 && stepM <= 800) {
+          return clamp(0.86 + (rms <= 15 ? 0.06 : rms <= 40 ? 0.02 : -0.04), 0.8, 0.92);
+        }
+        return clamp(0.62 + (rms <= 20 ? 0.04 : rms <= 60 ? 0.01 : -0.04), 0.3, 0.98);
+      });
+      return { points: pts, historyAssisted: false };
+    }
     if (!active()) {
       return null;
     }
-    const m = stepMode(anchors[s]!, anchors[s + 1]!);
-    e = s + 1;
-    while (e < n - 1 && stepMode(anchors[e]!, anchors[e + 1]!) === m) {
-      e += 1;
-    }
-    const sub = anchors.slice(s, e + 1);
-    let fitted: HistoryTrackPoint[] | null = null;
-    if (m && pathDist(sub.map(ll)) >= 80) {
-      if (m === "walking") {
-        const wa = capPts(rdp(sub, 25), 4);
-        const wc = wa.length >= 2 ? await runWalk(amap, wa, req) : [];
-        if (passesFidelityGate(sub, wc, 120)) {
-          const rms = computeRmsMeters(sub, wc);
-          fitted = projectPts(sub, wc, (l, r) => {
-            const stepDt = Math.max(0, r.timestampMs - l.timestampMs);
-            const stepM = ptDist(l, r);
-            if (stepDt <= 480_000 && stepM <= 800) {
-              return clamp(0.86 + (rms <= 15 ? 0.06 : rms <= 40 ? 0.02 : -0.04), 0.8, 0.92);
-            }
-            return clamp(0.62 + (rms <= 20 ? 0.04 : rms <= 60 ? 0.01 : -0.04), 0.3, 0.98);
-          });
-          prevEndHeadingRad = routeEndHeadingRad(wc);
-        } else {
-          prevEndHeadingRad = null;
-        }
-      } else {
-        const gc = isDenseGrasp(sub) ? await runGrasp(amap, sub, req) : [];
-        if (passesFidelityGate(sub, gc, 220)) {
-          const rms = computeRmsMeters(sub, gc);
-          const graspScore = clamp(0.94 + (rms <= 15 ? 0.04 : rms <= 40 ? 0.01 : rms <= 100 ? -0.02 : -0.04), 0.9, 0.98);
-          fitted = projectPts(sub, gc, () => graspScore);
-          prevEndHeadingRad = routeEndHeadingRad(gc);
-        } else {
-          const driveRes = await runDrive(amap, sub, req, historicalSamples, prevEndHeadingRad);
-          if (driveRes) {
-            fitted = driveRes.points;
-            historyAssisted ||= driveRes.historyAssisted;
-            prevEndHeadingRad = driveRes.endHeadingRad;
-          } else {
-            prevEndHeadingRad = null;
-          }
-        }
-      }
-    } else {
-      prevEndHeadingRad = null;
-    }
-    changed ||= fitted !== null;
-    const fallback = fitted ?? (leg.anchors ? spline.slice(idx[s]!, idx[e]! + 1) : fitClothoidTrack(sub));
-    for (const p of fallback) {
-      if (!out.length || !samePt(out[out.length - 1]!, p)) {
-        out.push(p);
-      }
-    }
+    const driveRes = await runDrive(amap, workAnchors, req, historicalSamples, null);
+    return driveRes ? { points: driveRes.points, historyAssisted: driveRes.historyAssisted } : null;
   }
-  return changed ? { points: out, historyAssisted } : null;
+  const gc = isDenseGrasp(workAnchors) ? await runGrasp(amap, workAnchors, req) : [];
+  if (
+    gc.length >= 2 &&
+    maxAdjacentCoordDist(gc) <= 180 &&
+    computeCappedRmsMeters(workAnchors, gc, 600) <= 120 &&
+    passesFidelityGate(workAnchors, gc, 220)
+  ) {
+    const rms = computeCappedRmsMeters(workAnchors, gc, 600);
+    const graspScore = clamp(0.94 + (rms <= 15 ? 0.04 : rms <= 40 ? 0.01 : rms <= 100 ? -0.02 : -0.04), 0.9, 0.98);
+    return { points: projectPts(workAnchors, gc, () => graspScore), historyAssisted: false };
+  }
+  if (!active()) {
+    return null;
+  }
+  const driveRes = await runDrive(amap, workAnchors, req, historicalSamples, null);
+  return driveRes ? { points: driveRes.points, historyAssisted: driveRes.historyAssisted } : null;
+}
+
+function formatDiagError(err: GeocoderErrorInfo | string): string | null {
+  const code = typeof err === "string" ? err.trim() : String(err.infocode || err.info || err.message || "").trim();
+  if (!code || code === "no_data" || code === "NO_DATA") {
+    return null;
+  }
+  return `高德算路异常 (${code})`;
 }
 
 /** Matches trip legs to AMap roads with telemetry, history, and confidence scores. */
@@ -674,6 +781,7 @@ export class RoadSnapService {
   private readonly _q: SerialQuotaQueue;
   private readonly _n: () => number;
   private readonly _tm: number;
+  private _diag: string | null = null;
 
   constructor(opts: RoadSnapServiceOptions = {}) {
     const storage = opts.storage === undefined ? defaultStorage() : opts.storage;
@@ -705,6 +813,10 @@ export class RoadSnapService {
     return this._b.getStatus();
   }
 
+  getLastDiagnostic(): string | null {
+    return this._diag;
+  }
+
   configure(options: { dailyCap?: number }): void {
     if ("dailyCap" in options) {
       this._b.setDailyCap(options.dailyCap);
@@ -717,6 +829,7 @@ export class RoadSnapService {
 
   async snapLegs(input: SnapLegsInput): Promise<HistoryTripLeg[]> {
     const { amap, enableRoadSnap, legs, trackerEntries, historicalSamples = [], coordType = "wgs84" } = input;
+    this._diag = null;
     if (!enableRoadSnap || !amap || legs.length === 0) {
       return legs;
     }
@@ -733,6 +846,7 @@ export class RoadSnapService {
       return c;
     };
     const out: HistoryTripLeg[] = [];
+    let anySnapped = false;
     for (const leg of legs) {
       if (epoch !== this._q.epoch) {
         return legs;
@@ -751,6 +865,7 @@ export class RoadSnapService {
         return legs;
       }
       if (res) {
+        anySnapped = true;
         out.push({
           ...leg,
           anchors: inputLeg.anchors ?? leg.points,
@@ -760,6 +875,9 @@ export class RoadSnapService {
       } else {
         out.push(leg);
       }
+    }
+    if (anySnapped) {
+      this._diag = null;
     }
     return out;
   }
@@ -775,17 +893,36 @@ export class RoadSnapService {
         }
       };
       const alive = () => !settled && epoch === q.epoch;
+      const recordLimitDiag = () => {
+        this._diag = b.getStatus().locked ? "高德算路配额保护已触发" : "今日浏览器贴路次数已达上限";
+      };
       q.enqueue(
         epoch,
         async () => {
-          if (!alive() || !b.canConsume() || !(await q.waitRateLimit(epoch)) || !alive() || !b.canConsume()) return cancel();
+          if (!alive()) return cancel();
+          if (!b.canConsume()) {
+            recordLimitDiag();
+            return cancel();
+          }
+          if (!(await q.waitRateLimit(epoch)) || !alive()) return cancel();
+          if (!b.canConsume()) {
+            recordLimitDiag();
+            return cancel();
+          }
           try {
             await loadAllowedPlugins(amap, [plugin], { enableGeocoder: false, enableZoneEdit: false, isAdmin: false, enableRoadSnap: true }, tm);
           } catch (err) {
-            b.recordRemoteError(toQuotaErrorPayload("error", err));
+            const payload = toQuotaErrorPayload("error", err);
+            const msg = formatDiagError(payload);
+            if (msg) this._diag = msg;
+            b.recordRemoteError(payload);
             return cancel();
           }
-          if (!alive() || !b.consume()) return cancel();
+          if (!alive()) return cancel();
+          if (!b.consume()) {
+            recordLimitDiag();
+            return cancel();
+          }
           q.markInvoked();
           let timer: ReturnType<typeof setTimeout> | undefined;
           const done: DoneFn = (c, err) => {
@@ -793,7 +930,11 @@ export class RoadSnapService {
             settled = true;
             clearTimeout(timer);
             q.unregisterCancel(cancel);
-            if (err) b.recordRemoteError(err);
+            if (err) {
+              b.recordRemoteError(err);
+              const msg = formatDiagError(err);
+              if (msg) this._diag = msg;
+            }
             resolve(c);
           };
           q.registerCancel(cancel);

@@ -40,6 +40,7 @@ export interface TrackConfidenceSummary {
   verifiedPct: number;
   simulatedPct: number;
   historyAssisted: boolean;
+  fallbackReason?: string | null;
 }
 
 export interface TrackSegment {
@@ -629,7 +630,7 @@ export function computeTrackConfidenceSummary(legs: HistoryTripLeg[]): TrackConf
       const conf = a.confidence ?? b.confidence;
       if (conf === "high") {
         verifiedWeight += d;
-      } else if (conf === "inferred") {
+      } else {
         simulatedWeight += d;
       }
     }
@@ -637,10 +638,12 @@ export function computeTrackConfidenceSummary(legs: HistoryTripLeg[]): TrackConf
   if (scoredWeight <= 0 || totalWeight <= 0) {
     return null;
   }
+  const verifiedPct = Math.round(clamp(verifiedWeight / totalWeight) * 100);
+  const simulatedPct = simulatedWeight > 0 ? Math.max(0, 100 - verifiedPct) : 0;
   return {
     overallPct: Math.round(clamp(scoreSum / scoredWeight) * 100),
-    verifiedPct: Math.round(clamp(verifiedWeight / totalWeight) * 100),
-    simulatedPct: Math.round(clamp(simulatedWeight / totalWeight) * 100),
+    verifiedPct,
+    simulatedPct,
     historyAssisted: legs.some((l) => Boolean(l.historyAssisted)),
   };
 }
@@ -766,20 +769,20 @@ export function buildLegTrackSegments(
           idx,
           leg.index,
           legs.length,
-          isPrimary ? (upcoming ? 3.8 : inferredPrimary ? 4.2 : 5) : dimOthers ? 3 : 3.2,
+          isPrimary ? (upcoming ? 3.8 : inferredPrimary ? 4.5 : 5) : dimOthers ? 3 : 3.2,
           isPrimary
             ? upcoming
               ? 0.32
               : isGap
                 ? 0.55
                 : inferredPrimary
-                  ? 0.74
+                  ? 0.82
                   : activeTs !== null
                     ? 0.9
                     : 0.86
             : dimOthers
               ? 0.15
-              : 0.28,
+              : 0.4,
           isGap || inferredPrimary ? "dashed" : "solid",
           solid,
           isPrimary ? s.strokeColor : mutedColor,
@@ -789,7 +792,7 @@ export function buildLegTrackSegments(
             ? {
                 strokeDasharray: [10, 6],
                 isOutline: true,
-                borderWeight: 1.2,
+                borderWeight: 1.3,
                 showDir: false,
                 confidence: segConf,
                 confidenceScore: spanConf.confidenceScore,

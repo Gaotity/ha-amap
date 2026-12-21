@@ -317,11 +317,13 @@ export class AmapTimeline extends LitElement {
           : html`<div class="tgs" role="group" aria-label="轨迹开关">${this.roadSnapAvailable
                 ? html`<button type="button" class=${this.roadSnapActive ? "tg on" : "tg"} data-action="timeline-road-snap" aria-pressed=${String(this.roadSnapActive)} title=${this.roadSnapActive ? "已开启高德导航贴路，点击切换为纯样条曲线" : "已关闭高德导航贴路，点击开启贴路"} @click=${() => this._em("timeline-road-snap-toggle", {})}><span class="td"></span><span>${this.roadSnapLoading ? "贴路…" : "贴路"}</span></button>`
                 : nothing}<button type="button" class=${followOn ? "tg on" : "tg"} data-action="timeline-follow" aria-pressed=${String(followOn)} title=${this.followPaused ? "已手动暂停跟随，点击恢复自动跟随" : this.followActive ? "自动跟随中，点击关闭跟随" : "开启回放自动跟随"} @click=${() => this._em("timeline-follow-toggle", {})}><span class="td"></span><span>跟随</span></button></div>`}</div>${!this.isZone && this.roadSnapAvailable && this.roadSnapActive && this.trackConfidence
-          ? html`<div class="cf" data-timeline-confidence=${this.trackConfidence.simulatedPct > 0 ? "simulated" : "verified"}><span class="cfl"><span class="cft"><span class="sw s" aria-hidden="true"></span><span>实测 ${this.trackConfidence.verifiedPct}%</span></span>${this.trackConfidence.simulatedPct > 0
-                ? html`<span class="cft"><span class="sw d" aria-hidden="true"></span><span>模拟 ${this.trackConfidence.simulatedPct}%</span></span>`
-                : nothing}${this.trackConfidence.historyAssisted
-                ? html`<span class="ct">历史走廊校准</span>`
-                : nothing}</span><span class="cfr">置信度 ${this.trackConfidence.overallPct}% · ${this.trackConfidence.simulatedPct > 0 ? "稀疏段为算法模拟" : "高密度实测贴路"}</span></div>`
+          ? this.trackConfidence.fallbackReason
+            ? html`<div class="cf" data-timeline-confidence="fallback"><span class="cfl">${this.trackConfidence.fallbackReason}</span><span class="cfr">当前回退为平滑曲线</span></div>`
+            : html`<div class="cf" data-timeline-confidence=${this.trackConfidence.simulatedPct > 0 ? "simulated" : "verified"}><span class="cfl"><span class="cft"><span class="sw s" aria-hidden="true"></span><span>实测 ${this.trackConfidence.verifiedPct}%</span></span>${this.trackConfidence.simulatedPct > 0
+                  ? html`<span class="cft"><span class="sw d" aria-hidden="true"></span><span>导航模拟 ${this.trackConfidence.simulatedPct}%</span></span>`
+                  : nothing}${this.trackConfidence.historyAssisted
+                  ? html`<span class="ct">历史走廊校准</span>`
+                  : nothing}</span><span class="cfr">高德导航拟合 · 置信度 ${this.trackConfidence.overallPct}%${this.trackConfidence.simulatedPct > 0 ? "（模拟段非真实轨迹）" : ""}</span></div>`
           : nothing}${this.zoneActivity.length > 0
           ? html`<div class="al" role="list">${this.zoneActivity.map(
                   (it) => html`<button type="button" role="listitem" class=${this.focusedActivityKey === it.key ? "act-row on" : "act-row"} data-activity-key=${it.key} @click=${() => this._act(it)}><span class="ap"><span class="dt" style="background:${it.zoneColor}"></span><span class="an">${it.label}</span></span><span class="am">${formatTimeHm(it.startMs)}-${it.isCurrent ? "现在" : formatTimeHm(it.endMs)} · ${formatDurationZh(it.durationMs)}</span></button>`,

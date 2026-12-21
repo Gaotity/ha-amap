@@ -55,10 +55,12 @@ function createRoadMock(
     detour?: boolean;
     errCode?: string;
     drivingPolicyValue?: number;
+    drivingNoRoadsWithWaypoints?: boolean;
+    walkingEmpty?: boolean;
     drivingPath?: (pts: [number, number][]) => [number, number][];
     drivingRoutes?: (
       pts: [number, number][],
-    ) => Array<{ distance?: number; time?: number; path: [number, number][] }>;
+    ) => Array<{ distance?: number; time?: number; path: [number, number][]; polyline?: string }>;
     walkingPath?: (a: [number, number], b: [number, number]) => [number, number][];
   } = {},
 ) {
@@ -66,6 +68,7 @@ function createRoadMock(
     origin: unknown;
     dest: unknown;
     waypoints: unknown[];
+    searchOpts: Record<string, unknown>;
     policy: number | undefined;
   }> = [];
   const walkingCalls: Array<{ origin: unknown; dest: unknown }> = [];
@@ -86,13 +89,26 @@ function createRoadMock(
     search(
       origin: [number, number],
       dest: [number, number],
-      searchOpts: { waypoints?: [number, number][] },
-      cb: (s: string, r: unknown) => void,
+      searchOptsOrCb: { waypoints?: [number, number][] } | ((s: string, r: unknown) => void),
+      maybeCb?: (s: string, r: unknown) => void,
     ) {
+      const isCb = typeof searchOptsOrCb === "function";
+      const searchOpts = isCb ? {} : searchOptsOrCb;
+      const cb = isCb ? searchOptsOrCb : maybeCb!;
       const waypoints = searchOpts.waypoints ?? [];
-      drivingCalls.push({ origin, dest, waypoints, policy: this._policy });
+      drivingCalls.push({
+        origin,
+        dest,
+        waypoints,
+        searchOpts: searchOpts as Record<string, unknown>,
+        policy: this._policy,
+      });
       if (opts.errCode) {
         cb("error", { infocode: opts.errCode, info: "DAILY_QUERY_OVER_LIMIT" });
+        return;
+      }
+      if (opts.drivingNoRoadsWithWaypoints && waypoints.length > 0) {
+        cb("no_data", "NO_ROADS_NEARBY");
         return;
       }
       if (opts.drivingRoutes) {
@@ -100,7 +116,7 @@ function createRoadMock(
           routes: opts.drivingRoutes([origin, ...waypoints, dest]).map((r) => ({
             distance: r.distance,
             time: r.time,
-            steps: [{ path: r.path }],
+            steps: [r.polyline ? { polyline: r.polyline } : { path: r.path }],
           })),
         });
         return;
@@ -126,6 +142,10 @@ function createRoadMock(
   class Walking {
     search(origin: [number, number], dest: [number, number], cb: (s: string, r: unknown) => void) {
       walkingCalls.push({ origin, dest });
+      if (opts.walkingEmpty) {
+        cb("no_data", "NO_DATA");
+        return;
+      }
       if (opts.walkingPath) {
         cb("complete", { routes: [{ steps: [{ path: opts.walkingPath(origin, dest) }] }] });
         return;
@@ -147,7 +167,7 @@ function createRoadMock(
   const amap = {
     Driving,
     ...(opts.drivingPolicyValue !== undefined
-      ? { DrivingPolicy: { MULTI_POLICIES: opts.drivingPolicyValue } }
+      ? { DrivingPolicy: { MULTI_POLICIES: opts.drivingPolicyValue, LEAST_TIME: 0 } }
       : {}),
     Walking,
     GraspRoad,
@@ -318,7 +338,7 @@ describe("RoadSnapService", () => {
     expect(mockFail.graspCalls).toHaveLength(1);
     expect(mockFail.drivingCalls).toHaveLength(1);
 
-    // 4. High-speed leg (>165 km/h) bypasses AMap APIs.
+    // 4. High-speed leg (>220 km/h) bypasses AMap APIs.
     const fastLeg: HistoryTripLeg = {
       index: 0,
       startMs: t0,
@@ -417,7 +437,7 @@ describe("RoadSnapService", () => {
     await svcReload.snapLegs({ legs: [drivingLeg], enableRoadSnap: true, amap: mock.amap });
     expect(mock.drivingCalls).toHaveLength(callsBefore);
 
-    // Fidelity gate rejects cross-track > 220 m even when ratio is <= 1.38.
+    // Navigation sanity gate accepts 400 m off-road endpoints and 2.5x-4x urban detours as inferred.
     const twoStepPts = [
       pt(t0, 116.3, 39.9),
       pt(t0 + 120_000, 116.314, 39.9),
@@ -431,45 +451,61 @@ describe("RoadSnapService", () => {
       anchors: twoStepPts,
       points: fitCentripetalTrack(twoStepPts),
     };
-    const crossTrackMock = createRoadMock({
+    const offRoadMock = createRoadMock({
       drivingPath: () => [
-        [116.3, 39.9],
-        [116.3, 39.9024],
-        [116.328, 39.9024],
-        [116.328, 39.9],
+        [116.3, 39.9036],
+        [116.314, 39.9036],
+        [116.328, 39.9036],
       ],
     });
-    const svcCross = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
-    const resCross = await svcCross.snapLegs({ legs: [twoStepLeg], enableRoadSnap: true, amap: crossTrackMock.amap });
-    expect(crossTrackMock.drivingCalls).toHaveLength(1);
-    expect(resCross[0]!.points).toBe(twoStepLeg.points);
+    const svcOffRoad = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const resOffRoad = await svcOffRoad.snapLegs({ legs: [twoStepLeg], enableRoadSnap: true, amap: offRoadMock.amap });
+    expect(offRoadMock.drivingCalls).toHaveLength(1);
+    expect(resOffRoad[0]!.points.some((p) => Math.abs(p.gcjLat - 39.9036) < 1e-4)).toBe(true);
+    expect(resOffRoad[0]!.points.every((p) => p.confidence === "inferred")).toBe(true);
+    expect(resOffRoad[0]!.points.every((p) => (p.confidenceScore ?? 1) < 0.72)).toBe(true);
 
-    // Fidelity gate rejects detourRatio > 1.38 even when cross-track <= 220 m.
-    const zigzagMock = createRoadMock({
-      drivingPath: () => {
-        const out: [number, number][] = [];
-        for (let i = 0; i <= 16; i += 1) {
-          out.push([116.3 + (0.028 * i) / 16, 39.9 + (i % 2 === 0 ? 0 : 0.0014)]);
-        }
-        return out;
-      },
+    const bridgeDetourPts = [
+      pt(t0, 116.3, 39.9),
+      pt(t0 + 300_000, 116.3234, 39.9),
+    ];
+    const bridgeDetourLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: bridgeDetourPts[0]!.timestampMs,
+      endMs: bridgeDetourPts[1]!.timestampMs,
+      distanceMeters: 2000,
+      anchors: bridgeDetourPts,
+      points: fitCentripetalTrack(bridgeDetourPts),
+    };
+    // Bridge detour path is ~3x the 2 km chord.
+    const bridgeMock = createRoadMock({
+      drivingPath: () => [
+        [116.3, 39.9],
+        [116.3, 39.918],
+        [116.3234, 39.918],
+        [116.3234, 39.9],
+      ],
     });
-    const svcDetour = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
-    const resDetour = await svcDetour.snapLegs({ legs: [twoStepLeg], enableRoadSnap: true, amap: zigzagMock.amap });
-    expect(resDetour[0]!.points).toBe(twoStepLeg.points);
+    const svcBridge = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const resBridge = await svcBridge.snapLegs({ legs: [bridgeDetourLeg], enableRoadSnap: true, amap: bridgeMock.amap });
+    expect(bridgeMock.drivingCalls).toHaveLength(1);
+    expect(resBridge[0]!.points.some((p) => Math.abs(p.gcjLat - 39.918) < 1e-4)).toBe(true);
+    expect(resBridge[0]!.points.every((p) => p.confidence === "inferred")).toBe(true);
+    expect(resBridge[0]!.points.every((p) => (p.confidenceScore ?? 1) < 0.72)).toBe(true);
 
-    // Fidelity gate rejects ratio < 0.80 and walking cross-track > 120 m.
-    const dogleg = [pt(t0, 116.3, 39.9), pt(t0 + 60_000, 116.305, 39.9), pt(t0 + 120_000, 116.305, 39.904)];
-    expect(passesFidelityGate(dogleg, [[116.3, 39.9], [116.305, 39.904]], 220)).toBe(false);
-    expect(
-      passesFidelityGate(
-        [pt(t0, 116.3, 39.9), pt(t0 + 300_000, 116.308, 39.9)],
-        [[116.3, 39.9], [116.3, 39.9013], [116.308, 39.9013], [116.308, 39.9]],
-        120,
-      ),
-    ).toBe(false);
+    // Fidelity gate rejects collapsed shortcuts (ratio < 0.45) and +0.5 deg cross-city excursions.
+    const hairpin = [
+      pt(t0, 116.3, 39.9),
+      pt(t0 + 60_000, 116.32, 39.9),
+      pt(t0 + 120_000, 116.302, 39.9),
+    ];
+    expect(passesFidelityGate(hairpin, [[116.3, 39.9], [116.302, 39.9]], 220)).toBe(false);
+    const excursionMock = createRoadMock({ detour: true });
+    const svcExcursion = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const resExcursion = await svcExcursion.snapLegs({ legs: [bridgeDetourLeg], enableRoadSnap: true, amap: excursionMock.amap });
+    expect(resExcursion[0]!.points).toBe(bridgeDetourLeg.points);
 
-    // Remote 10003 error locks the daily budget.
+    // Remote 10003 error locks the daily budget and records a Chinese diagnostic string.
     const shortLeg: HistoryTripLeg = {
       index: 0,
       startMs: t0,
@@ -478,16 +514,18 @@ describe("RoadSnapService", () => {
       points: [pt(t0, 116.3, 39.9), pt(t0 + 180_000, 116.315, 39.9)],
     };
     const lockStorage = memStorage();
-    const budget = new GeocoderDailyBudget({ storage: lockStorage, storageKey: ROAD_SNAP_BUDGET_STORAGE_KEY, dailyCap: 60, defaultCap: 60, maxCap: 150 });
+    const budget = new GeocoderDailyBudget({ storage: lockStorage, storageKey: ROAD_SNAP_BUDGET_STORAGE_KEY, dailyCap: 150, defaultCap: 150, maxCap: 300 });
     const lockMock = createRoadMock({ errCode: "10003" });
     const svcLock = new RoadSnapService({ storage: lockStorage, budget, minIntervalMs: 0, now: () => t0 });
     await svcLock.snapLegs({ legs: [shortLeg], enableRoadSnap: true, amap: lockMock.amap });
     expect(svcLock.getBudgetStatus().locked).toBe(true);
+    expect(svcLock.getLastDiagnostic()).toMatch(/[\u4e00-\u9fff]/);
     await svcLock.snapLegs({ legs: [shortLeg], enableRoadSnap: true, amap: lockMock.amap });
     expect(lockMock.drivingCalls).toHaveLength(1);
+    expect(svcLock.getLastDiagnostic()).toBe("高德算路配额保护已触发");
   });
 
-  it("picks the best candidate route from MULTI_POLICIES in one call and uses driving6 cache keys", async () => {
+  it("picks the best candidate route from MULTI_POLICIES in one call and uses driving7 cache keys", async () => {
     const t0 = 1_700_000_000_000;
     const anchors = [
       pt(t0, 116.3, 39.9),
@@ -544,7 +582,7 @@ describe("RoadSnapService", () => {
     expect(mock.drivingCalls[0]!.policy).toBe(5);
     expect(res!.points.some((p) => Math.abs(p.gcjLat - 39.9001) < 1e-4)).toBe(true);
     expect(res!.points.every((p) => p.gcjLat < 39.9005)).toBe(true);
-    expect(storage.data.get(ROAD_SNAP_CACHE_STORAGE_KEY)).toContain("driving6:");
+    expect(storage.data.get(ROAD_SNAP_CACHE_STORAGE_KEY)).toContain("driving7:");
   });
 
   it("accepts orthogonal grid drives with 4 km / 7 min steps and snaps 25 min gaps as inferred", async () => {
@@ -744,5 +782,103 @@ describe("RoadSnapService", () => {
     expect(mock.drivingCalls).toHaveLength(1);
     expect(res!.points).toHaveLength(arterialPath.length);
     expect(res!.points.every((p) => Math.abs(p.gcjLat - 39.9) < 1e-5)).toBe(true);
+  });
+
+  it("keeps congestion slowdowns in driving mode, omits empty waypoints with 6-decimal coords, falls back pairwise on NO_ROADS_NEARBY, and falls back from empty walking", async () => {
+    const t0 = 1_700_000_000_000;
+
+    // 1. Congestion slowdown (5 km/h middle step) inside a multi-km drive stays in driving mode.
+    const drivePts = [
+      pt(t0, 116.3, 39.9),
+      pt(t0 + 180_000, 116.318, 39.9),
+      pt(t0 + 432_000, 116.3221, 39.9), // ~350 m in 252 s => ~5 km/h
+      pt(t0 + 612_000, 116.3401, 39.9),
+    ];
+    const driveLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: drivePts[0]!.timestampMs,
+      endMs: drivePts[3]!.timestampMs,
+      distanceMeters: 3420,
+      anchors: drivePts,
+      points: fitCentripetalTrack(drivePts),
+    };
+    const mockDrive = createRoadMock();
+    const svcDrive = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    await svcDrive.snapLegs({ legs: [driveLeg], enableRoadSnap: true, amap: mockDrive.amap });
+    expect(mockDrive.drivingCalls).toHaveLength(1);
+    expect(mockDrive.walkingCalls).toHaveLength(0);
+
+    // 2. Two-point leg passes {} (no waypoints property) and 6-decimal rounded coordinates.
+    const twoPtLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: t0,
+      endMs: t0 + 180_000,
+      distanceMeters: 1500,
+      points: [pt(t0, 116.30012345, 39.90098765), pt(t0 + 180_000, 116.31876543, 39.90123456)],
+    };
+    const mockTwoPt = createRoadMock({
+      drivingRoutes: ([a, b]) => [
+        {
+          distance: 1550,
+          time: 180,
+          path: [],
+          polyline: `${a![0]},${a![1]};${(a![0] + b![0]) / 2},${(a![1] + b![1]) / 2 + 0.0004};${b![0]},${b![1]}`,
+        },
+      ],
+    });
+    const svcTwoPt = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [resTwoPt] = await svcTwoPt.snapLegs({ legs: [twoPtLeg], enableRoadSnap: true, amap: mockTwoPt.amap });
+    expect(mockTwoPt.drivingCalls).toHaveLength(1);
+    expect("waypoints" in mockTwoPt.drivingCalls[0]!.searchOpts).toBe(false);
+    expect(mockTwoPt.drivingCalls[0]!.origin).toEqual([116.300123, 39.900988]);
+    expect(mockTwoPt.drivingCalls[0]!.dest).toEqual([116.318765, 39.901235]);
+    expect(resTwoPt!.points.some((p) => Math.abs(p.gcjLat - 39.901511) < 1e-4)).toBe(true);
+
+    // 3. NO_ROADS_NEARBY with waypoints falls back to pairwise LEAST_TIME (policy 0) calls.
+    const bendPts = [
+      pt(t0, 116.3, 39.9),
+      pt(t0 + 120_000, 116.315, 39.908),
+      pt(t0 + 240_000, 116.33, 39.9),
+    ];
+    const bendLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: bendPts[0]!.timestampMs,
+      endMs: bendPts[2]!.timestampMs,
+      distanceMeters: 3100,
+      anchors: bendPts,
+      points: fitCentripetalTrack(bendPts),
+    };
+    const mockPair = createRoadMock({ drivingPolicyValue: 5, drivingNoRoadsWithWaypoints: true });
+    const svcPair = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [resPair] = await svcPair.snapLegs({ legs: [bendLeg], enableRoadSnap: true, amap: mockPair.amap });
+    expect(mockPair.drivingCalls).toHaveLength(3);
+    expect(mockPair.drivingCalls[0]!.waypoints).toHaveLength(1);
+    expect(mockPair.drivingCalls[1]!.policy).toBe(0);
+    expect(mockPair.drivingCalls[2]!.policy).toBe(0);
+    expect("waypoints" in mockPair.drivingCalls[1]!.searchOpts).toBe(false);
+    expect("waypoints" in mockPair.drivingCalls[2]!.searchOpts).toBe(false);
+    expect(resPair!.points.length).toBeGreaterThan(bendPts.length);
+    expect(svcPair.getLastDiagnostic()).toBeNull();
+
+    // 4. Empty Walking response falls back to Driving.
+    const walkPts = [
+      pt(t0, 116.39, 39.9),
+      pt(t0 + 5 * 60_000, 116.3943, 39.9),
+      pt(t0 + 10 * 60_000, 116.3986, 39.9),
+    ];
+    const walkLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: walkPts[0]!.timestampMs,
+      endMs: walkPts[2]!.timestampMs,
+      distanceMeters: haversineDistanceMeters(116.39, 39.9, 116.3986, 39.9),
+      anchors: walkPts,
+      points: fitCentripetalTrack(walkPts),
+    };
+    const mockWalkFail = createRoadMock({ walkingEmpty: true });
+    const svcWalk = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [resWalk] = await svcWalk.snapLegs({ legs: [walkLeg], enableRoadSnap: true, amap: mockWalkFail.amap });
+    expect(mockWalkFail.walkingCalls.length).toBeGreaterThanOrEqual(1);
+    expect(mockWalkFail.drivingCalls).toHaveLength(1);
+    expect(resWalk!.points.some((p) => Math.abs(p.gcjLat - 39.9004) < 1e-4)).toBe(true);
   });
 });

@@ -323,7 +323,7 @@ class WebsocketPayloadTests(unittest.TestCase):
         self.assertEqual(payload[const.CONF_SECURITY_JS_CODE], "")
         self.assertEqual(payload["service_host"], "/_AMapService")
         self.assertEqual(payload[const.CONF_GEOCODER_DAILY_CAP], 200)
-        self.assertEqual(payload[const.CONF_ROAD_SNAP_DAILY_CAP], 150)
+        self.assertEqual(payload[const.CONF_ROAD_SNAP_DAILY_CAP], 300)
         self.assertTrue(payload[const.CONF_ENABLE_ROAD_SNAP])
         self.assertTrue(payload[const.CONF_ENABLE_ZONE_EDIT])
 
@@ -341,7 +341,7 @@ class WebsocketPayloadTests(unittest.TestCase):
         self.assertEqual(payload[const.CONF_SECURITY_JS_CODE], "test-scode")
         self.assertEqual(payload["service_host"], "")
         self.assertFalse(payload[const.CONF_ENABLE_ROAD_SNAP])
-        self.assertEqual(payload[const.CONF_ROAD_SNAP_DAILY_CAP], 60)
+        self.assertEqual(payload[const.CONF_ROAD_SNAP_DAILY_CAP], 150)
         self.assertFalse(payload[const.CONF_ENABLE_ZONE_EDIT])
 
     def test_payload_unconfigured(self) -> None:
