@@ -1,5 +1,5 @@
 import type { ParsedEntitiesSnapshot, ParsedMapEntity } from "../data/entities";
-import type { PlaybackSample, TrackSegment } from "../data/history";
+import type { HistoryTrackPoint, PlaybackSample, TrackSegment } from "../data/history";
 import {
   clampFocusZoom,
   computeCompensatedCenter,
@@ -390,8 +390,8 @@ export class AmapMapRenderer {
     return this._mp !== null;
   }
 
-  setTrack(segments: TrackSegment[]): void {
-    this._tl.setTrack(this._am, this._mp, segments);
+  setTrack(segments: TrackSegment[], anchors?: HistoryTrackPoint[], isDark?: boolean): void {
+    this._tl.setTrack(this._am, this._mp, segments, anchors, isDark);
   }
 
   updateTrackStyles(segments: TrackSegment[]): void {

@@ -56,6 +56,8 @@ export interface MockAmapTelemetry {
     strokeColor?: string;
     strokeWeight?: number;
     strokeOpacity?: number;
+    strokeStyle?: "solid" | "dashed";
+    strokeDasharray?: number[];
     isOutline?: boolean;
     showDir?: boolean;
     zIndex?: number;
@@ -1298,6 +1300,8 @@ class MockMap extends MockEventEmitter implements AMapMap {
       strokeColor: poly.getStyleOptions().strokeColor,
       strokeWeight: poly.getStyleOptions().strokeWeight,
       strokeOpacity: poly.getStyleOptions().strokeOpacity,
+      strokeStyle: poly.getStyleOptions().strokeStyle,
+      strokeDasharray: poly.getStyleOptions().strokeDasharray,
       isOutline: poly.getStyleOptions().isOutline,
       showDir: poly.getStyleOptions().showDir,
       zIndex: poly.getStyleOptions().zIndex,

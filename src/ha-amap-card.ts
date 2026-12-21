@@ -33,6 +33,7 @@ import {
   HA_AMAP_GRID_OPTIONS,
   normalizeConfig,
 } from "./config/schema";
+import { CorridorMemoryCache } from "./data/corridor-memory";
 import { parseEntities, type ParsedEntitiesSnapshot } from "./data/entities";
 import {
   fetchIntegrationConfig,
@@ -42,10 +43,12 @@ import {
 import {
   buildGradientSegments,
   buildLegTrackSegments,
+  computeTrackConfidenceSummary,
   fetchEntityHistory,
   reassembleTrackPoints,
   type HistoryTrackPoint,
   type HistoryTripLeg,
+  type TrackConfidenceSummary,
   type ZoneActivityItem,
 } from "./data/history";
 import {
@@ -140,6 +143,7 @@ export class HaAmapCard extends LitElement {
     _za: { state: true },
     _rsOn: { state: true },
     _rsLd: { state: true },
+    _tCf: { state: true },
     _fKey: { state: true },
     _pbFl: { state: true },
     _pbPz: { state: true },
@@ -201,6 +205,7 @@ export class HaAmapCard extends LitElement {
   private _sl: HistoryTripLeg[] | null = null;
   private _rsOn = true;
   private _rsLd = false;
+  private _tCf: TrackConfidenceSummary | null = null;
   private _fLeg: number | null = null;
   private _fKey: string | null = null;
   private _pTs: number | null = null;
@@ -225,6 +230,7 @@ export class HaAmapCard extends LitElement {
   private _rn: AmapMapRenderer;
   private readonly _geo = new GeocoderService();
   private readonly _rs = new RoadSnapService();
+  private readonly _cm = new CorridorMemoryCache();
   private readonly _ss = new AmapShadowStyleSync();
   private _afp = false;
   private _nif = true;
@@ -353,6 +359,7 @@ export class HaAmapCard extends LitElement {
       this._rs.clearPending();
       this._sl = null;
       this._rsLd = false;
+      this._tCf = null;
       if (this._rl.length > 0) {
         this._hp = reassembleTrackPoints(this._rl, this._rp);
         this._updTrack(false);
@@ -890,12 +897,24 @@ export class HaAmapCard extends LitElement {
       : buildGradientSegments(this._hp, { isDark: this._dk });
   }
 
+  private _primaryAnchors(): HistoryTrackPoint[] {
+    const legs = this._aLegs();
+    if (legs.length === 0) {
+      return [];
+    }
+    const leg =
+      this._fLeg !== null
+        ? (legs.find((l) => l.index === this._fLeg) ?? legs[legs.length - 1]!)
+        : legs[legs.length - 1]!;
+    return leg.anchors ?? leg.points;
+  }
+
   private _updTrack(styleOnly: boolean): void {
     const segs = this._buildSegs();
     if (styleOnly) {
       this._rn.updateTrackStyles(segs);
     } else {
-      this._rn.setTrack(segs);
+      this._rn.setTrack(segs, this._primaryAnchors(), this._dk);
     }
   }
 
@@ -906,16 +925,27 @@ export class HaAmapCard extends LitElement {
     }
     this._rsLd = true;
     try {
+      const entity = this._snap.allById.get(entityId);
+      const prior = entity
+        ? await this._cm.getPriorContext({ hass: this._hass, entity, nowMs: Date.now() })
+        : null;
+      if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
+        return;
+      }
       const snapped = await this._rs.snapLegs({
         legs: this._rl,
         enableRoadSnap: true,
         amap,
+        trackerEntries: prior?.trackerEntries,
+        historicalSamples: prior?.historicalSamples,
+        coordType: entity?.coordType,
       });
       if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
         return;
       }
       this._sl = snapped;
       if (this._rsOn && this._cfg.enable_road_snap) {
+        this._tCf = computeTrackConfidenceSummary(snapped);
         this._hp = reassembleTrackPoints(snapped, this._rp);
         this._updTrack(false);
       }
@@ -938,6 +968,7 @@ export class HaAmapCard extends LitElement {
     this._rl = [];
     this._sl = null;
     this._rsLd = false;
+    this._tCf = null;
     this._fLeg = null;
     this._fKey = null;
     this._pTs = null;
@@ -1057,6 +1088,7 @@ export class HaAmapCard extends LitElement {
 
   private _onRsToggle(): void {
     this._rsOn = !this._rsOn;
+    this._tCf = this._rsOn && this._sl ? computeTrackConfidenceSummary(this._sl) : null;
     if (!this._sel || this._rl.length === 0) {
       return;
     }
@@ -1496,7 +1528,7 @@ export class HaAmapCard extends LitElement {
                   this._rn.zoomOut();
                 }} @toggle-cluster=${this._onCl} @fit-all=${this._onFA} @layers-change=${this._onLy} @view-mode-change=${this._onVm} ></amap-controls>`
           : nothing} ${showOverview
-          ? html`<amap-overview .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"} .darkMode=${this._dk} .isPanel=${this._pn} .isAdmin=${Boolean(this._hass?.user?.is_admin)} .snapshot=${this._snap} .activeTab=${this._tab} .selectedEntityId=${this._sel} .sheetDetent=${this._sd} .containerHeight=${this._ch} .navigationProvider=${this._cfg.navigation_provider} .sidebarCollapsed=${this._sbc} .hoursToShow=${this._hrs} .historyLoading=${this._hl} .historyError=${this._he} .historyPoints=${this._hp} .zoneActivity=${this._za} .roadSnapAvailable=${this._cfg.enable_road_snap} .roadSnapActive=${this._rsOn} .roadSnapLoading=${this._rsLd} .focusedActivityKey=${this._fKey} .followActive=${this._pbFl} .followPaused=${this._pbPz} .geocodedAddresses=${this._ga} .geocoderBudgetLocked=${this._gl} .enableZoneEdit=${this._cfg.enable_zone_edit} .zoneDraft=${this._zd} .zoneSaving=${this._zs} .zoneError=${this._ze} .zoneConfirmDelete=${this._zcd} @tab-change=${this._onTab} @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
+          ? html`<amap-overview .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"} .darkMode=${this._dk} .isPanel=${this._pn} .isAdmin=${Boolean(this._hass?.user?.is_admin)} .snapshot=${this._snap} .activeTab=${this._tab} .selectedEntityId=${this._sel} .sheetDetent=${this._sd} .containerHeight=${this._ch} .navigationProvider=${this._cfg.navigation_provider} .sidebarCollapsed=${this._sbc} .hoursToShow=${this._hrs} .historyLoading=${this._hl} .historyError=${this._he} .historyPoints=${this._hp} .zoneActivity=${this._za} .roadSnapAvailable=${this._cfg.enable_road_snap} .roadSnapActive=${this._rsOn} .roadSnapLoading=${this._rsLd} .trackConfidence=${this._tCf} .focusedActivityKey=${this._fKey} .followActive=${this._pbFl} .followPaused=${this._pbPz} .geocodedAddresses=${this._ga} .geocoderBudgetLocked=${this._gl} .enableZoneEdit=${this._cfg.enable_zone_edit} .zoneDraft=${this._zd} .zoneSaving=${this._zs} .zoneError=${this._ze} .zoneConfirmDelete=${this._zcd} @tab-change=${this._onTab} @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
                   this._selEnt(e.detail.entityId)} @back-to-list=${this._onBack} @sheet-height-change=${this._onShH} @sheet-snap-change=${this._onShS} @sidebar-layout-change=${this._onSbL} @sidebar-collapse-toggle=${this._onSbT} @history-hours-change=${this._onHrs} @timeline-sample=${this._onSample} @timeline-play-state=${this._onPs} @timeline-follow-toggle=${this._onFt} @timeline-focus-point=${this._onFocusPt} @timeline-road-snap-toggle=${this._onRsToggle} @timeline-reset-focus=${this._onRstFocus} @zone-create-start=${this._zNew} @zone-edit-start=${(e: CustomEvent<{ entityId: string }>) =>
                   this._zEd(e.detail.entityId)} @zone-draft-change=${this._zCh} @zone-cancel=${this._zCn} @zone-save=${this._zSv} @zone-delete-prompt=${() => {
                   this._zcd = true;

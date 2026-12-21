@@ -100,6 +100,7 @@ export interface AMapPolylineOptions {
   strokeOpacity?: number;
   strokeWeight?: number;
   strokeStyle?: "solid" | "dashed";
+  strokeDasharray?: number[];
   lineJoin?: "miter" | "round" | "bevel";
   lineCap?: "butt" | "round" | "square";
   isOutline?: boolean;
