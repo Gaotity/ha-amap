@@ -24,8 +24,8 @@ export const DEFAULT_HOURS_TO_SHOW = 24;
 export const DEFAULT_GEOCODER_GRID_METERS = 100;
 export const DEFAULT_DAILY_GEOCODER_CAP = 100;
 export const MAX_DAILY_GEOCODER_CAP = 200;
-export const DEFAULT_DAILY_ROAD_SNAP_CAP = 60;
-export const MAX_DAILY_ROAD_SNAP_CAP = 150;
+export const DEFAULT_DAILY_ROAD_SNAP_CAP = 150;
+export const MAX_DAILY_ROAD_SNAP_CAP = 300;
 
 export const HA_AMAP_GRID_OPTIONS: LovelaceGridOptions = {
   columns: "full",
@@ -316,7 +316,7 @@ const FIELD_HELPERS: Record<string, string> = {
   enable_geocoder:
     "Default is false to use zero LBS quota. When true, browser cache and a daily limit (100 default, 200 maximum) keep calls in limits.",
   enable_road_snap:
-    "Default is false on standalone cards. When true, local cache and a daily limit (60 default, 150 maximum) control requests.",
+    "Default is false on standalone cards. When true, local cache and a daily limit (150 default, 300 maximum) control requests.",
   enable_zone_edit:
     "When true, Home Assistant administrators can add, move, change the radius of, and delete zones on the map.",
   geocoder_grid_meters:
@@ -324,7 +324,7 @@ const FIELD_HELPERS: Record<string, string> = {
   geocoder_daily_cap:
     "Maximum geocoder calls each day on one browser. Code keeps this value in the limit of 200. If you erase browser storage, the count starts from zero again.",
   road_snap_daily_cap:
-    "Maximum road requests each day on one browser. Code keeps this value in the limit of 150.",
+    "Maximum road requests each day on one browser. Code keeps this value in the limit of 300.",
 };
 
 function isFieldSchema(schema: HaFormSchema): schema is HaFormFieldSchema {

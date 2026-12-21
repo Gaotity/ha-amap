@@ -945,7 +945,9 @@ export class HaAmapCard extends LitElement {
       }
       this._sl = snapped;
       if (this._rsOn && this._cfg.enable_road_snap) {
-        this._tCf = computeTrackConfidenceSummary(snapped);
+        const summary = computeTrackConfidenceSummary(snapped);
+        const diag = this._rs.getLastDiagnostic();
+        this._tCf = summary ?? (diag ? { overallPct: 0, verifiedPct: 0, simulatedPct: 0, historyAssisted: false, fallbackReason: diag } : null);
         this._hp = reassembleTrackPoints(snapped, this._rp);
         this._updTrack(false);
       }

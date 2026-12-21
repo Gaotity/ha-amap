@@ -602,7 +602,7 @@ describe("AmapTrackLayer", () => {
     const latestSegs = defaultSegs.filter((s) => s.legIndex === 1);
     expect(olderSegs.length).toBeGreaterThanOrEqual(2);
     expect(latestSegs.length).toBeGreaterThanOrEqual(2);
-    expect(olderSegs.every((s) => s.showDir === false && s.strokeOpacity === 0.28)).toBe(true);
+    expect(olderSegs.every((s) => s.showDir === false && s.strokeOpacity === 0.4)).toBe(true);
     expect(latestSegs.every((s) => s.showDir === true && s.strokeOpacity === 0.86)).toBe(true);
 
     const focusedSegs = buildLegTrackSegments(legs, { isDark: true, focusedLegIndex: 0 });

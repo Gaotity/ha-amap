@@ -1893,9 +1893,12 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
             search(
               origin: AMapLngLatLike,
               dest: AMapLngLatLike,
-              opts: { waypoints?: AMapLngLatLike[] },
-              callback: (status: string, result: unknown) => void,
+              optsOrCb: { waypoints?: AMapLngLatLike[] } | ((status: string, result: unknown) => void),
+              maybeCb?: (status: string, result: unknown) => void,
             ): void {
+              const isCb = typeof optsOrCb === "function";
+              const opts = isCb ? undefined : optsOrCb;
+              const callback = isCb ? optsOrCb : maybeCb!;
               const a = toLngLatTuple(origin);
               const b = toLngLatTuple(dest);
               const wps = (opts?.waypoints ?? []).map(toLngLatTuple);

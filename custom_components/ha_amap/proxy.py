@@ -125,6 +125,8 @@ class AmapServiceProxyView(HomeAssistantView):
         headers: dict[str, str] = {}
         if method == "POST" and "Content-Type" in request.headers:
             headers["Content-Type"] = request.headers["Content-Type"]
+        if "Referer" in request.headers:
+            headers["Referer"] = request.headers["Referer"]
 
         session = async_get_clientsession(hass)
         try:

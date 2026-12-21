@@ -88,7 +88,7 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     expect(telemetry.polylineCount).toBeGreaterThanOrEqual(16);
     expect(telemetry.polylineCount).toBeLessThanOrEqual(24);
     expect(telemetry.polylineSegments.some((seg) => seg.showDir === true && seg.strokeOpacity === 0.86)).toBe(true);
-    expect(telemetry.polylineSegments.some((seg) => seg.showDir === false && seg.strokeOpacity === 0.28)).toBe(true);
+    expect(telemetry.polylineSegments.some((seg) => seg.showDir === false && seg.strokeOpacity === 0.4)).toBe(true);
     await expect(page.locator('ha-amap-card svg.amap-vectors polyline[data-mock-polyline="true"]')).toHaveCount(
       telemetry.polylineCount,
     );
@@ -167,8 +167,8 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     });
     const simStrip = timeline.locator('[data-timeline-confidence="simulated"]');
     await expect(simStrip).toBeVisible();
-    await expect(simStrip).toContainText("置信度");
-    await expect(simStrip).toContainText("稀疏段为算法模拟");
+    await expect(simStrip).toContainText("高德导航拟合");
+    await expect(simStrip).toContainText("模拟段非真实轨迹");
     const sparseTelemetry = await getTelemetry(page);
     expect(sparseTelemetry.polylineCount).toBeGreaterThanOrEqual(16);
     expect(sparseTelemetry.drivingCalls.length).toBeGreaterThan(0);

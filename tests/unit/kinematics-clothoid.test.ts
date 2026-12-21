@@ -305,10 +305,10 @@ describe("confidence summary, inferred ribbon styling, and anchor dots", () => {
     for (const s of inferredSegs) {
       expect(s.strokeStyle).toBe("dashed");
       expect(s.strokeDasharray).toEqual([10, 6]);
-      expect(s.strokeWeight).toBe(4.2);
-      expect(s.strokeOpacity).toBe(0.74);
+      expect(s.strokeWeight).toBe(4.5);
+      expect(s.strokeOpacity).toBe(0.82);
       expect(s.isOutline).toBe(true);
-      expect(s.borderWeight).toBe(1.2);
+      expect(s.borderWeight).toBe(1.3);
       expect(s.showDir).toBe(false);
     }
   });
