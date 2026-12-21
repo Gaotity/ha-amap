@@ -117,6 +117,15 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     }));
     expect(posAfterPlay.left !== posAfterScrub.left || posAfterPlay.top !== posAfterScrub.top).toBe(true);
 
+    // Open speed picker, select 0.5×, and verify popover closes.
+    const speedBtn = timeline.locator('button[data-action="timeline-speed"]');
+    const speedMenu = timeline.locator("[data-speed-menu]");
+    await speedBtn.click();
+    await expect(speedMenu).toBeVisible();
+    await speedMenu.locator('button[data-speed="0.5"]').click();
+    await expect(speedBtn).toContainText("0.5×");
+    await expect(speedMenu).toBeHidden();
+
     // Back to list clears track polylines and playback marker.
     await page.locator('amap-overview button[data-action="back"]').click();
     await page.waitForTimeout(100);

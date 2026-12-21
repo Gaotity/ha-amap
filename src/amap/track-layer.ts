@@ -25,7 +25,7 @@ function buildDot(options?: PlaybackMarkerOptions): HTMLElement {
   if (options?.label) {
     el.title = options.label;
   }
-  el.style.cssText = `width:16px;height:16px;border-radius:50%;background:#03a9f4;border:3px solid ${options?.isDark === false ? "#fff" : "#f8fafc"};box-shadow:0 0 0 4px rgba(3,169,244,.28),0 2px 8px rgba(0,0,0,.38);box-sizing:border-box;pointer-events:none`;
+  el.style.cssText = `width:16px;height:16px;border-radius:50%;background:#03a9f4;border:3px solid ${options?.isDark === false ? "#fff" : "#f8fafc"};box-shadow:0 0 0 4px rgba(3,169,244,.28),0 2px 8px rgba(0,0,0,.38);box-sizing:border-box;pointer-events:none;will-change:transform`;
   return el;
 }
 
@@ -136,9 +136,13 @@ function rmOverlay(map: AMapMap | null, target: AMapPolyline[] | AMapMarker[] | 
   }
 }
 
+const optSig = (o: ReturnType<typeof segOpts>) =>
+  `${o.strokeColor}|${o.strokeWeight}|${o.strokeOpacity}|${o.strokeStyle}|${o.zIndex}|${o.showDir}`;
+
 /** Controls history trajectory polylines and the playback marker on AMap. */
 export class AmapTrackLayer {
   private _pl: AMapPolyline[] = [];
+  private _sg: string[] = [];
   private _lg: Array<number | undefined> = [];
   private _ac: AMapMarker[] = [];
   private _mk: AMapMarker | null = null;
@@ -157,14 +161,17 @@ export class AmapTrackLayer {
     rmOverlay(map ?? this._mp, this._pl);
     rmOverlay(map ?? this._mp, this._ac);
     this._pl = [];
+    this._sg = [];
     this._lg = [];
     this._ac = [];
     if (!amap || !map || typeof amap.Polyline !== "function" || !segments.length) return;
     this._mp = map;
     for (const s of segments) {
       if (s.path.length >= 2) {
-        this._pl.push(new amap.Polyline({ path: s.path, ...segOpts(s), lineJoin: "round", lineCap: "round", extData: "track:segment" }));
+        const opts = segOpts(s);
+        this._pl.push(new amap.Polyline({ path: s.path, ...opts, lineJoin: "round", lineCap: "round", extData: "track:segment" }));
         this._lg.push(s.legIndex);
+        this._sg.push(optSig(opts));
       }
     }
     if (this._pl.length) map.add(this._pl);
@@ -207,9 +214,17 @@ export class AmapTrackLayer {
   }
 
   updateSegmentStyles(segments: TrackSegment[]): void {
-    if (this._pl.length === segments.length) {
-      segments.forEach((s, i) => this._pl[i]?.setOptions?.(segOpts(s)));
+    if (this._pl.length !== segments.length) {
+      return;
     }
+    segments.forEach((s, i) => {
+      const opts = segOpts(s);
+      const sig = optSig(opts);
+      if (this._sg[i] !== sig) {
+        this._sg[i] = sig;
+        this._pl[i]?.setOptions?.(opts);
+      }
+    });
   }
 
   getPolylinesForLeg(legIndex: number): AMapPolyline[] {
@@ -241,6 +256,7 @@ export class AmapTrackLayer {
     rmOverlay(t, this._ac);
     rmOverlay(t, this._mk);
     this._pl = [];
+    this._sg = [];
     this._lg = [];
     this._ac = [];
     this._mk = this._el = this._mp = null;

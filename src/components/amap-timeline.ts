@@ -78,9 +78,10 @@ export class AmapTimeline extends LitElement {
     _pl: { state: true },
     _si: { state: true },
     _pr: { state: true },
+    _so: { state: true },
   };
 
-  static styles = css`:host{display:block;font-family:inherit;--f:var(--primary-text-color,#e1e1e1);--s:var(--secondary-text-color,#9ca3af);--b:var(--divider-color,rgba(255,255,255,.1));--g:var(--secondary-background-color,rgba(255,255,255,.04));--n:rgba(127,127,127,.14);--a:var(--primary-color,#03a9f4);--tr:rgba(0,0,0,.26);--af:#38bdf8}:host([data-theme=light]){--f:var(--primary-text-color,#212121);--s:var(--secondary-text-color,#6b7280);--b:var(--divider-color,rgba(0,0,0,.1));--g:var(--secondary-background-color,#f3f4f6);--tr:rgba(0,0,0,.06);--af:#0284c7}.card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:var(--g);color:var(--f)}.h,.c{display:flex;align-items:center;gap:6px}.h{justify-content:space-between}.t{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;white-space:nowrap;flex-shrink:0}.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:3px;border-radius:9px;background:var(--tr)}.hb{height:22px;min-width:34px;padding:0 7px;border:0;border-radius:6px;background:transparent;color:var(--s);font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background-color .14s ease,color .14s ease}.hb.on{background:var(--a);color:#fff;box-shadow:0 1px 3px #0004}.ab{border:0;border-radius:8px;background:var(--n);color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;width:28px;height:28px;flex:0 0 auto;font-size:11px;font-weight:700}.ab.w{width:auto;padding:0 8px;white-space:nowrap}.ab.on{background:#03a9f42e;color:var(--a)}.ab:disabled{opacity:.4;cursor:default}.sl{flex:1 1 auto;min-width:0;margin:0;accent-color:var(--a);touch-action:none;cursor:pointer}.sb{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;min-height:24px}.st{flex:1 1 120px;min-width:0;font-size:11.5px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.st.er{color:#ef4444}.tgs{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto;flex:0 0 auto}.tg{height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--b);background:transparent;color:var(--s);font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,border-color .14s ease,color .14s ease}.tg:hover{background:var(--n)}.tg.on{border-color:#38bdf873;background:#03a9f426;color:var(--af)}.td{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.38;flex:0 0 6px}.tg.on .td{opacity:1;box-shadow:0 0 6px currentColor}.al{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--b);padding-top:6px}.act-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:start;cursor:pointer}.act-row:hover{background:var(--n)}.act-row.on{background:#03a9f429}.ap{display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 auto}.dt{width:8px;height:8px;border-radius:50%;flex:0 0 8px;margin-top:4px}.an{font-weight:600;white-space:normal;word-break:break-word;line-height:1.3}.am{font-size:11px;color:var(--s);white-space:nowrap;flex:0 0 auto;line-height:1.3;padding-top:1px}.cf{display:flex;flex-direction:column;gap:5px;padding:7px 10px;border-radius:9px;border:1px solid var(--b);background:var(--tr);font-size:11px;line-height:1.35;color:var(--s)}.cfh{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 8px}.cfhl{display:inline-flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}.cftt{color:var(--f);font-weight:600}.cfp{color:var(--af);font-weight:600;white-space:nowrap;flex-shrink:0}.cfn{font-size:10.5px;color:var(--s);opacity:.82}.cfl{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}.cft{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.sw{display:inline-block;flex:0 0 auto}.sw.s{width:14px;height:3px;border-radius:999px;background:var(--af)}.sw.d{width:14px;height:0;border-top:2.5px dashed var(--af);opacity:.82}.sw.p{width:8px;height:8px;border-radius:50%;background:#fff;border:2px solid var(--af);box-sizing:border-box}.ct{padding:1px 5px;border-radius:999px;border:1px solid #38bdf866;background:#03a9f41f;color:var(--af);font-size:10px;font-weight:600;white-space:nowrap}`;
+  static styles = css`:host{display:block;font-family:inherit;--f:var(--primary-text-color,#e1e1e1);--s:var(--secondary-text-color,#9ca3af);--b:var(--divider-color,rgba(255,255,255,.1));--g:var(--secondary-background-color,rgba(255,255,255,.04));--n:rgba(127,127,127,.14);--a:var(--primary-color,#03a9f4);--tr:rgba(0,0,0,.26);--af:#38bdf8;--pm:var(--card-background-color,#232631)}:host([data-theme=light]){--f:var(--primary-text-color,#212121);--s:var(--secondary-text-color,#6b7280);--b:var(--divider-color,rgba(0,0,0,.1));--g:var(--secondary-background-color,#f3f4f6);--tr:rgba(0,0,0,.06);--af:#0284c7;--pm:#fff}.card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:var(--g);color:var(--f)}.h,.c{display:flex;align-items:center;gap:6px}.h{justify-content:space-between}.t{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;white-space:nowrap;flex-shrink:0}.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:3px;border-radius:9px;background:var(--tr)}.hb{height:22px;min-width:34px;padding:0 7px;border:0;border-radius:6px;background:transparent;color:var(--s);font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background-color .14s ease,color .14s ease}.hb.on{background:var(--a);color:#fff;box-shadow:0 1px 3px #0004}.ab{border:0;border-radius:8px;background:var(--n);color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;width:28px;height:28px;flex:0 0 auto;font-size:11px;font-weight:700}.ab.w{width:auto;padding:0 7px 0 8px;gap:3px;white-space:nowrap}.ab.on{background:#03a9f42e;color:var(--a)}.ab:disabled{opacity:.4;cursor:default}.spw{position:relative;display:inline-flex;flex:0 0 auto}.spc{opacity:.72;transition:transform .14s ease}.spc.up{transform:rotate(180deg)}.spm{position:absolute;top:calc(100% + 6px);inset-inline-end:-34px;z-index:30;display:inline-flex;align-items:center;gap:3px;padding:4px;border-radius:10px;border:1px solid var(--b);background:var(--pm);box-shadow:0 8px 22px rgba(0,0,0,.36)}.spo{height:26px;min-width:38px;padding:0 7px;border:0;border-radius:7px;background:transparent;color:var(--s);font:inherit;font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;transition:background-color .12s ease,color .12s ease}.spo:hover{background:var(--n);color:var(--f)}.spo.on{background:var(--a);color:#fff;box-shadow:0 1px 3px #0004}.sl{flex:1 1 auto;min-width:0;margin:0;accent-color:var(--a);touch-action:none;cursor:pointer}.sb{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;min-height:24px}.st{flex:1 1 120px;min-width:0;font-size:11.5px;color:var(--s);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.st.er{color:#ef4444}.tgs{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto;flex:0 0 auto}.tg{height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--b);background:transparent;color:var(--s);font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,border-color .14s ease,color .14s ease}.tg:hover{background:var(--n)}.tg.on{border-color:#38bdf873;background:#03a9f426;color:var(--af)}.td{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.38;flex:0 0 6px}.tg.on .td{opacity:1;box-shadow:0 0 6px currentColor}.al{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--b);padding-top:6px}.act-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:start;cursor:pointer}.act-row:hover{background:var(--n)}.act-row.on{background:#03a9f429}.ap{display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 auto}.dt{width:8px;height:8px;border-radius:50%;flex:0 0 8px;margin-top:4px}.an{font-weight:600;white-space:normal;word-break:break-word;line-height:1.3}.am{font-size:11px;color:var(--s);white-space:nowrap;flex:0 0 auto;line-height:1.3;padding-top:1px}.cf{display:flex;flex-direction:column;gap:5px;padding:7px 10px;border-radius:9px;border:1px solid var(--b);background:var(--tr);font-size:11px;line-height:1.35;color:var(--s)}.cfh{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 8px}.cfhl{display:inline-flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}.cftt{color:var(--f);font-weight:600}.cfp{color:var(--af);font-weight:600;white-space:nowrap;flex-shrink:0}.cfn{font-size:10.5px;color:var(--s);opacity:.82}.cfl{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}.cft{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.sw{display:inline-block;flex:0 0 auto}.sw.s{width:14px;height:3px;border-radius:999px;background:var(--af)}.sw.d{width:14px;height:0;border-top:2.5px dashed var(--af);opacity:.82}.sw.p{width:8px;height:8px;border-radius:50%;background:#fff;border:2px solid var(--af);box-sizing:border-box}.ct{padding:1px 5px;border-radius:999px;border:1px solid #38bdf866;background:#03a9f41f;color:var(--af);font-size:10px;font-weight:600;white-space:nowrap}`;
 
   entityId: string | null = null;
   hoursToShow = 24;
@@ -103,14 +104,44 @@ export class AmapTimeline extends LitElement {
   private _pl = false;
   private _si = 2;
   private _pr = 0;
+  private _so = false;
+  private _spBound = false;
   private _sch: PlaybackSchedule | null = null;
   private _rf: number | null = null;
   private _lt: number | null = null;
   private _lastSeekSeq: number | null = null;
   private _pendingSeek: { sample: PlaybackSample; lookAhead: [number, number] | null } | null = null;
 
+  private _onOut = (e: Event): void => {
+    if (!e.composedPath().some((n) => n instanceof HTMLElement && n.classList.contains("spw"))) {
+      this._so = false;
+    }
+  };
+
+  private _onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") {
+      this._so = false;
+    }
+  };
+
+  private _bindSp(open: boolean): void {
+    if (open === this._spBound || typeof window === "undefined") {
+      return;
+    }
+    this._spBound = open;
+    if (open) {
+      window.addEventListener("pointerdown", this._onOut);
+      window.addEventListener("keydown", this._onKey);
+    } else {
+      window.removeEventListener("pointerdown", this._onOut);
+      window.removeEventListener("keydown", this._onKey);
+    }
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this._so = false;
+    this._bindSp(false);
     this._stop();
   }
 
@@ -121,6 +152,7 @@ export class AmapTimeline extends LitElement {
     if (changed.has("entityId") || changed.has("points") || (changed.has("hoursToShow") && this.hoursToShow <= 0)) {
       this._stop();
       this._pr = 0;
+      this._so = false;
     }
     if (changed.has("seekRequest")) {
       if (!this.seekRequest) {
@@ -135,6 +167,9 @@ export class AmapTimeline extends LitElement {
   protected updated(changed: Map<string, unknown>): void {
     if (changed.has("darkMode")) {
       this.setAttribute("data-theme", this.darkMode ? "dark" : "light");
+    }
+    if (changed.has("_so")) {
+      this._bindSp(this._so);
     }
     if (this._pendingSeek) {
       const pending = this._pendingSeek;
@@ -253,6 +288,7 @@ export class AmapTimeline extends LitElement {
   private _rst(): void {
     this._stop();
     this._pr = 0;
+    this._so = false;
     this._emitS(null);
     this._em("timeline-reset-focus", {});
   }
@@ -359,9 +395,16 @@ export class AmapTimeline extends LitElement {
               (h) => html`<button type="button" role="radio" aria-checked=${String(this.hoursToShow === h)} class=${this.hoursToShow === h ? "hb on" : "hb"} data-hours=${h} @click=${() => this._em("history-hours-change", { hours: h } satisfies HistoryHoursChangeDetail)}>${h}h</button>`,
             )}</div></div>${this.isZone
           ? nothing
-          : html`<div class="c"><button type="button" class="ab" data-action="timeline-play" aria-label=${this._pl ? "暂停回放" : "播放轨迹"} ?disabled=${this.points.length < 2 || this.loading} @click=${this._play}>${renderCardIcon(this._pl ? "pause" : "play", 16)}</button><input type="range" class="sl" data-control="timeline-slider" min="0" max=${String(STEPS)} step="1" .value=${String(Math.round(this._pr * STEPS))} ?disabled=${this.points.length < 2} aria-label="轨迹时间轴" @pointerdown=${(e: Event) => e.stopPropagation()} @touchstart=${(e: Event) => e.stopPropagation()} @input=${this._inp} /><button type="button" class="ab w" data-action="timeline-speed" aria-label="切换倍速" @click=${() => {
-                    this._si = (this._si + 1) % SPEEDS.length;
-                  }}>${spd}×</button><button type="button" class="ab" data-action="timeline-reset" aria-label="重置轨迹" ?disabled=${this.points.length === 0} @click=${this._rst}>${renderCardIcon("refresh", 16)}</button></div>`}<div class="sb">${this._status()}${this.isZone
+          : html`<div class="c"><button type="button" class="ab" data-action="timeline-play" aria-label=${this._pl ? "暂停回放" : "播放轨迹"} ?disabled=${this.points.length < 2 || this.loading} @click=${this._play}>${renderCardIcon(this._pl ? "pause" : "play", 16)}</button><input type="range" class="sl" data-control="timeline-slider" min="0" max=${String(STEPS)} step="0.1" .value=${String(Math.round(this._pr * STEPS * 10) / 10)} ?disabled=${this.points.length < 2} aria-label="轨迹时间轴" @pointerdown=${(e: Event) => e.stopPropagation()} @touchstart=${(e: Event) => e.stopPropagation()} @input=${this._inp} /><div class="spw"><button type="button" class=${this._so ? "ab w on" : "ab w"} data-action="timeline-speed" aria-label="选择回放倍速" aria-haspopup="listbox" aria-expanded=${String(this._so)} @click=${() => {
+                    this._so = !this._so;
+                  }}><span>${spd}×</span><svg class=${this._so ? "spc up" : "spc"} viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>${this._so
+                    ? html`<div class="spm" role="listbox" aria-label="回放倍速" data-speed-menu @pointerdown=${(e: Event) => e.stopPropagation()} @touchstart=${(e: Event) => e.stopPropagation()}>${SPEEDS.map(
+                          (s, idx) => html`<button type="button" role="option" aria-selected=${String(this._si === idx)} class=${this._si === idx ? "spo on" : "spo"} data-speed=${String(s)} @click=${() => {
+                            this._si = idx;
+                            this._so = false;
+                          }}>${s}×</button>`,
+                        )}</div>`
+                    : nothing}</div><button type="button" class="ab" data-action="timeline-reset" aria-label="重置轨迹" ?disabled=${this.points.length === 0} @click=${this._rst}>${renderCardIcon("refresh", 16)}</button></div>`}<div class="sb">${this._status()}${this.isZone
           ? nothing
           : html`<div class="tgs" role="group" aria-label="轨迹开关">${this.roadSnapAvailable
                 ? html`<button type="button" class=${this.roadSnapActive ? "tg on" : "tg"} data-action="timeline-road-snap" aria-pressed=${String(this.roadSnapActive)} title=${this.roadSnapActive ? "已开启高德导航贴路，点击切换为纯样条曲线" : "已关闭高德导航贴路，点击开启贴路"} @click=${() => this._em("timeline-road-snap-toggle", {})}><span class="td"></span><span>${this.roadSnapLoading ? "贴路…" : "贴路"}</span></button>`

@@ -847,6 +847,10 @@ export function buildPlaybackSchedule(points: HistoryTrackPoint[]): PlaybackSche
   let rawTotalMeters = 0;
   let totalSpanMs = 0;
 
+  const isDwell = (d: number, ms: number) =>
+    d < STATIONARY_STEP_METERS
+    && (ms >= 60_000 || (d < 0.5 && ms >= 5_000) || (ms >= 10_000 && d * 1000 < ms * 0.35));
+
   for (let i = 0; i < stepCount; i += 1) {
     const a = points[i]!;
     const b = points[i + 1]!;
@@ -856,7 +860,7 @@ export function buildPlaybackSchedule(points: HistoryTrackPoint[]): PlaybackSche
     dt[i] = stepDt;
     rawTotalMeters += stepDist;
     totalSpanMs += stepDt;
-    if (stepDist >= STATIONARY_STEP_METERS) {
+    if (!isDwell(stepDist, stepDt)) {
       totalMovingMeters += stepDist;
     }
   }
@@ -869,14 +873,14 @@ export function buildPlaybackSchedule(points: HistoryTrackPoint[]): PlaybackSche
   } else {
     let k = 0;
     while (k < stepCount) {
-      if (dist[k]! >= STATIONARY_STEP_METERS) {
+      if (!isDwell(dist[k]!, dt[k]!)) {
         weights[k] = dist[k]!;
         k += 1;
         continue;
       }
       const runStart = k;
       let runDtMs = 0;
-      while (k < stepCount && dist[k]! < STATIONARY_STEP_METERS) {
+      while (k < stepCount && isDwell(dist[k]!, dt[k]!)) {
         runDtMs += dt[k]!;
         k += 1;
       }
