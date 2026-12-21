@@ -287,6 +287,7 @@ const FIELD_LABELS: Record<string, string> = {
   navigation_provider: "Navigation App",
   hours_to_show: "History Hours",
   enable_geocoder: "Enable Reverse Geocoding",
+  enable_zone_edit: "Enable Administrator Zone Editor",
   geocoder_grid_meters: "Geocoder Cache Grid (meters)",
   geocoder_daily_cap: "Daily Geocoder Limit per Browser",
 };
@@ -303,6 +304,8 @@ const FIELD_HELPERS: Record<string, string> = {
   light_map_style: "Default is amap://styles/whitesmoke.",
   enable_geocoder:
     "Default is false to use zero LBS quota. When true, browser cache and a daily limit (100 default, 200 maximum) keep calls in limits.",
+  enable_zone_edit:
+    "When true, Home Assistant administrators can add, move, change the radius of, and delete zones on the map.",
   geocoder_grid_meters:
     "Dimension in meters for grid cells in the local cache. Larger cells decrease geocoder requests.",
   geocoder_daily_cap:
@@ -413,6 +416,11 @@ export function getHaAmapCardConfigForm(): HaConfigForm {
         {
           name: "cluster_markers",
           default: true,
+          selector: { boolean: {} },
+        },
+        {
+          name: "enable_zone_edit",
+          default: false,
           selector: { boolean: {} },
         },
         {

@@ -15,6 +15,8 @@ export interface HarnessOptions {
   clusterMarkers: boolean;
   hoursToShow: number;
   enableGeocoder: boolean;
+  enableZoneEdit: boolean;
+  withReadonlyZone: boolean;
   geocoderDailyCap: number;
   geocoderGridMeters: number;
 }
@@ -34,6 +36,8 @@ export const DEFAULT_HARNESS_OPTIONS: HarnessOptions = {
   clusterMarkers: true,
   hoursToShow: 24,
   enableGeocoder: false,
+  enableZoneEdit: false,
+  withReadonlyZone: false,
   geocoderDailyCap: 100,
   geocoderGridMeters: 100,
 };
@@ -83,6 +87,8 @@ export function parseHarnessOptionsFromSearch(search: string): HarnessOptions {
     clusterMarkers: params.get("cluster") !== "0",
     hoursToShow: Number.isFinite(hoursRaw) && hoursRaw >= 0 ? hoursRaw : 24,
     enableGeocoder: params.get("enableGeocoder") === "1",
+    enableZoneEdit: params.get("enableZoneEdit") === "1",
+    withReadonlyZone: params.get("withReadonlyZone") === "1",
     geocoderDailyCap: Number.isFinite(capRaw) && capRaw >= 0 ? capRaw : 100,
     geocoderGridMeters: Number.isFinite(gridRaw) && gridRaw >= 10 ? gridRaw : 100,
   };
@@ -102,9 +108,13 @@ function buildMockEntityHistory(
   const span = Math.max(60_000, endMs - startMs);
   if (entityId.startsWith("zone.")) {
     return [
-      { s: "1", a: { persons: ["person.linxi"] }, lu: (startMs + span * 0.1) / 1000 },
-      { s: "0", a: { persons: [] }, lu: (startMs + span * 0.4) / 1000 },
-      { s: "2", a: { persons: ["person.linxi", "person.chenmo"] }, lu: (startMs + span * 0.75) / 1000 },
+      { s: "1", a: { persons: ["person.linxi"] }, lu: (startMs + span * 0.05) / 1000 },
+      { s: "0", a: { persons: [] }, lu: (startMs + span * 0.16) / 1000 },
+      { s: "2", a: { persons: ["person.linxi", "person.chenmo"] }, lu: (startMs + span * 0.28) / 1000 },
+      { s: "0", a: { persons: [] }, lu: (startMs + span * 0.42) / 1000 },
+      { s: "1", a: { persons: ["person.chenmo"] }, lu: (startMs + span * 0.56) / 1000 },
+      { s: "0", a: { persons: [] }, lu: (startMs + span * 0.7) / 1000 },
+      { s: "1", a: { persons: ["person.linxi"] }, lu: (startMs + span * 0.85) / 1000 },
     ];
   }
 
@@ -161,6 +171,7 @@ export function createMockHass(
   partialOptions: Partial<HarnessOptions> = {},
   nowMs: number = Date.now(),
   wsCalls?: Array<{ type: string; [key: string]: unknown }>,
+  onStatesMutated?: (nextStates: Record<string, HassEntity>) => void,
 ): HomeAssistant {
   const options: HarnessOptions = { ...DEFAULT_HARNESS_OPTIONS, ...partialOptions };
   const userId = "ha-user-linshen";
@@ -485,6 +496,32 @@ export function createMockHass(
     });
   }
 
+  if (options.withReadonlyZone) {
+    states["zone.yaml_readonly"] = {
+      entity_id: "zone.yaml_readonly",
+      state: "0",
+      attributes: {
+        friendly_name: "YAML 只读区域",
+        icon: "mdi:map-marker",
+        latitude: 39.9182,
+        longitude: 116.4184,
+        radius: 300,
+        passive: false,
+        editable: false,
+        persons: [],
+      },
+      last_changed: isoAt(nowMs, 21_600_000),
+      last_updated: isoAt(nowMs, 21_600_000),
+    };
+  }
+
+  const storageZoneIds = new Map<string, string>([
+    ["zone.work", "storage_work_01"],
+    ["zone.park", "storage_park_01"],
+    ["zone.gym", "storage_gym_01"],
+    ["zone.school_passive", "storage_school_01"],
+  ]);
+
   return {
     states,
     themes: {
@@ -522,6 +559,99 @@ export function createMockHass(
           payload[id] = buildMockEntityHistory(id, states, startMs, endMs);
         }
         return payload as unknown as T;
+      }
+      if (msg.type === "config/entity_registry/get") {
+        const entityId = String(msg.entity_id ?? "");
+        const uniqueId = storageZoneIds.get(entityId);
+        if (!uniqueId) {
+          throw new Error("entity_not_found");
+        }
+        return { entity_id: entityId, platform: "zone", unique_id: uniqueId } as unknown as T;
+      }
+      if (msg.type === "zone/list") {
+        return Array.from(storageZoneIds.entries()).map(([entityId, id]) => ({
+          id,
+          name: states[entityId]?.attributes?.friendly_name ?? entityId,
+        })) as unknown as T;
+      }
+      if (msg.type === "zone/create") {
+        const name = String(msg.name ?? "新区域");
+        const slug = `custom_${storageZoneIds.size + 1}`;
+        const entityId = `zone.${slug}`;
+        storageZoneIds.set(entityId, slug);
+        states[entityId] = {
+          entity_id: entityId,
+          state: "0",
+          attributes: {
+            friendly_name: name,
+            icon: String(msg.icon ?? "mdi:map-marker"),
+            latitude: Number(msg.latitude),
+            longitude: Number(msg.longitude),
+            radius: Number(msg.radius ?? 100),
+            passive: Boolean(msg.passive),
+            editable: true,
+            persons: [],
+          },
+          last_changed: new Date(nowMs).toISOString(),
+          last_updated: new Date(nowMs).toISOString(),
+        };
+        onStatesMutated?.({ ...states });
+        return { id: slug, name } as unknown as T;
+      }
+      if (msg.type === "zone/update") {
+        const zoneId = String(msg.zone_id ?? "");
+        const match = Array.from(storageZoneIds.entries()).find(([, id]) => id === zoneId);
+        if (!match) {
+          throw new Error("zone_not_found");
+        }
+        const [entityId] = match;
+        const prev = states[entityId];
+        if (prev) {
+          states[entityId] = {
+            ...prev,
+            attributes: {
+              ...prev.attributes,
+              friendly_name: String(msg.name ?? prev.attributes.friendly_name),
+              icon: String(msg.icon ?? prev.attributes.icon ?? "mdi:map-marker"),
+              latitude: Number(msg.latitude),
+              longitude: Number(msg.longitude),
+              radius: Number(msg.radius),
+              passive: Boolean(msg.passive),
+            },
+            last_updated: new Date(nowMs).toISOString(),
+          };
+          onStatesMutated?.({ ...states });
+        }
+        return { id: zoneId } as unknown as T;
+      }
+      if (msg.type === "zone/delete") {
+        const zoneId = String(msg.zone_id ?? "");
+        const match = Array.from(storageZoneIds.entries()).find(([, id]) => id === zoneId);
+        if (match) {
+          const [entityId] = match;
+          storageZoneIds.delete(entityId);
+          delete states[entityId];
+          onStatesMutated?.({ ...states });
+        }
+        return {} as unknown as T;
+      }
+      if (msg.type === "config/core/update") {
+        const prevHome = states["zone.home"];
+        if (prevHome) {
+          states["zone.home"] = {
+            ...prevHome,
+            attributes: {
+              ...prevHome.attributes,
+              friendly_name: String(msg.location_name ?? prevHome.attributes.friendly_name),
+              latitude: Number(msg.latitude),
+              longitude: Number(msg.longitude),
+              radius: Number(msg.radius),
+            },
+            last_updated: new Date(nowMs).toISOString(),
+          };
+          onStatesMutated?.({ ...states });
+        }
+        return {} as unknown as T;
       }
       return [] as unknown as T;
     },
@@ -569,6 +699,7 @@ export function createMockCardConfig(partialOptions: Partial<HarnessOptions> = {
     default_sheet_snap: options.defaultSheetSnap,
     hours_to_show: options.hoursToShow,
     enable_geocoder: options.enableGeocoder,
+    enable_zone_edit: options.enableZoneEdit,
     geocoder_daily_cap: options.geocoderDailyCap,
     geocoder_grid_meters: options.geocoderGridMeters,
     aspect_ratio: options.layout === "grid" ? "16:9" : undefined,

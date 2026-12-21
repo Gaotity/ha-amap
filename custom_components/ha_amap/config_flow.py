@@ -34,6 +34,7 @@ from .const import (
     CONF_DEFAULT_TAB,
     CONF_DEFAULT_ZOOM,
     CONF_ENABLE_GEOCODER,
+    CONF_ENABLE_ZONE_EDIT,
     CONF_FIT_ZONES,
     CONF_GEOCODER_DAILY_CAP,
     CONF_GEOCODER_GRID_METERS,
@@ -57,6 +58,7 @@ from .const import (
     DEFAULT_DEFAULT_TAB,
     DEFAULT_DEFAULT_ZOOM,
     DEFAULT_ENABLE_GEOCODER,
+    DEFAULT_ENABLE_ZONE_EDIT,
     DEFAULT_FIT_ZONES,
     DEFAULT_GEOCODER_DAILY_CAP,
     DEFAULT_GEOCODER_GRID_METERS,
@@ -297,6 +299,10 @@ def _build_options_schema(current: dict[str, Any]) -> vol.Schema:
             vol.Optional(
                 CONF_ENABLE_GEOCODER,
                 default=current.get(CONF_ENABLE_GEOCODER, DEFAULT_ENABLE_GEOCODER),
+            ): BooleanSelector(),
+            vol.Optional(
+                CONF_ENABLE_ZONE_EDIT,
+                default=current.get(CONF_ENABLE_ZONE_EDIT, DEFAULT_ENABLE_ZONE_EDIT),
             ): BooleanSelector(),
             vol.Optional(
                 CONF_GEOCODER_GRID_METERS,

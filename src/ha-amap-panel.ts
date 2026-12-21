@@ -238,7 +238,9 @@ export class HaAmapPanel extends LitElement {
       return;
     }
     this._title = payload.sidebar_title ?? "";
-    this._cfg = mergeIntegrationWithCardConfig(payload, { type: DEFAULT_CARD_TYPE });
+    const merged = mergeIntegrationWithCardConfig(payload, { type: DEFAULT_CARD_TYPE });
+    merged.enable_zone_edit = merged.enable_zone_edit ?? true;
+    this._cfg = merged;
   }
 
   private _onToggleMenu(): void {

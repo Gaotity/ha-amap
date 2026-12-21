@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "ha_amap"
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
 PANEL_URL_PATH = "ha-amap"
 PANEL_COMPONENT_NAME = "ha-amap-panel"
@@ -34,6 +34,7 @@ CONF_DEFAULT_SHEET_SNAP = "default_sheet_snap"
 CONF_HOURS_TO_SHOW = "hours_to_show"
 CONF_NAVIGATION_PROVIDER = "navigation_provider"
 CONF_ENABLE_GEOCODER = "enable_geocoder"
+CONF_ENABLE_ZONE_EDIT = "enable_zone_edit"
 CONF_GEOCODER_GRID_METERS = "geocoder_grid_meters"
 CONF_GEOCODER_DAILY_CAP = "geocoder_daily_cap"
 
@@ -58,6 +59,7 @@ DEFAULT_DEFAULT_SHEET_SNAP = "half"
 DEFAULT_HOURS_TO_SHOW = 24
 DEFAULT_NAVIGATION_PROVIDER = "both"
 DEFAULT_ENABLE_GEOCODER = False
+DEFAULT_ENABLE_ZONE_EDIT = True
 DEFAULT_GEOCODER_GRID_METERS = 100
 DEFAULT_GEOCODER_DAILY_CAP = 100
 MAX_GEOCODER_DAILY_CAP = 200

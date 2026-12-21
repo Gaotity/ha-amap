@@ -60,6 +60,7 @@ describe("integration-config", () => {
       theme_mode: "dark",
       hours_to_show: 12,
       enable_geocoder: false,
+      enable_zone_edit: true,
       geocoder_daily_cap: 80,
     };
 
@@ -72,16 +73,19 @@ describe("integration-config", () => {
     expect(inherited.security_js_code).toBe("");
     expect(inherited.theme_mode).toBe("dark");
     expect(inherited.hours_to_show).toBe(48);
+    expect(inherited.enable_zone_edit).toBe(true);
 
     const overridden = mergeIntegrationWithCardConfig(integration, {
       type: "custom:ha-amap-card",
       amap_key: "card-key",
       security_js_code: "card-scode",
+      enable_zone_edit: false,
     });
     expect(overridden.amap_key).toBe("card-key");
     expect(overridden.security_js_code).toBe("card-scode");
     expect(overridden.service_host).toBeUndefined();
     expect(overridden.hours_to_show).toBe(12);
+    expect(overridden.enable_zone_edit).toBe(false);
   });
 
   it("leaves card config unchanged when integration is not configured", () => {

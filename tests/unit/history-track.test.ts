@@ -661,4 +661,45 @@ describe("<amap-timeline>", () => {
     el.remove();
     expect(cancelSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
+
+  it("renders zone mode as occupancy log without playback controls or 168px cap and explains stationary tracks", async () => {
+    const el = document.createElement("amap-timeline") as AmapTimeline;
+    el.entityId = "zone.home";
+    el.isZone = true;
+    el.hoursToShow = 24;
+    el.points = [];
+    el.zoneActivity = [
+      {
+        key: "occ:1",
+        zoneId: "zone.home",
+        label: "1 人（Sample User）",
+        zoneColor: "#03a9f4",
+        startMs: 1_700_000_000_000,
+        endMs: 1_700_003_600_000,
+        durationMs: 3_600_000,
+        isCurrent: true,
+        gcjLng: 116.4,
+        gcjLat: 39.9,
+      },
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector(".t")?.textContent).toContain("驻留记录");
+    expect(el.shadowRoot!.querySelector(".c")).toBeNull();
+    const listEl = el.shadowRoot!.querySelector(".al") as HTMLElement | null;
+    expect(listEl).not.toBeNull();
+    expect(["", "none"]).toContain(getComputedStyle(listEl!).maxHeight);
+
+    // Stationary person with 1 point explains why playback is disabled
+    el.entityId = "person.alice";
+    el.isZone = false;
+    el.points = makePoints(1, 1_700_000_000_000, 60_000);
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector(".t")?.textContent).toContain("历史轨迹");
+    expect(el.shadowRoot!.querySelector(".c")).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-timeline-status="stationary"]')?.textContent).toContain(
+      "位置未移动",
+    );
+  });
 });

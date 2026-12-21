@@ -27,6 +27,7 @@
 - The card moves a marker along the history track on the map with 6h, 12h, 24h, and 48h ranges and speed controls.
 - When `enable_geocoder` is `true`, the card uses zones, grid cells, a 24-hour local cache, and daily browser limits.
 - The visual editor gives a standard fallback form, per-entity `coord_type` settings, and a check for AMap key connection.
+- When `enable_zone_edit` is `true`, administrators can add, move, change the radius of, and delete zones on the map.
 - The card uses a circuit breaker for map initialization, an allowlist for plugins, and a browser geocoder limit.
 
 ## Quota and Network Notices
@@ -110,7 +111,7 @@ show_all: true
 | `enable_geocoder` | `boolean` | `false` | Lets the card call `AMap.Geocoder` for street names. |
 | `geocoder_grid_meters` | `number` | `100` | Grid dimension in meters for geocoder cache keys. |
 | `geocoder_daily_cap` | `number` | `100` | Daily browser limit for `AMap.Geocoder` with a maximum of `200`. |
-| `enable_zone_edit` | `boolean` | `false` | For administrator zone radius edits in a later release. |
+| `enable_zone_edit` | `boolean` | `false` | Enables the administrator zone editor on the map. The panel enables this option by default. |
 | `navigation_provider` | `amap \| apple \| both` | `both` | Navigation buttons on entity views. |
 
 ### Visual Editor
