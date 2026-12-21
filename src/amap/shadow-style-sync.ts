@@ -74,6 +74,9 @@ ha-amap-card[data-theme="dark"] .amap-light-host .amap-copyright {
   color: rgba(229, 231, 235, 0.82);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
 }
+ha-amap-card .amap-light-host .amap-circle-editor-label {
+  display: none !important;
+}
 `.trim();
 
 /**

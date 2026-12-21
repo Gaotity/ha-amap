@@ -790,6 +790,9 @@ export class HaAmapCard extends LitElement {
 
   private _thm(): void {
     this._rn.setTheme(this._dk, this._cfg.dark_map_style, this._cfg.light_map_style);
+    if (this._zd) {
+      void this._sZd();
+    }
   }
 
   private _canInit(): boolean {
@@ -859,6 +862,7 @@ export class HaAmapCard extends LitElement {
     this._sel = entityId;
     this._afp = true;
     if (this._zd) this._cZd(false);
+    if (this._sbc) this._sbc = false;
     this._mobHalf();
     this._renMap();
     this._sync();
@@ -1217,6 +1221,7 @@ export class HaAmapCard extends LitElement {
         zoneColor: this._zd.zoneColor,
         icon: this._zd.icon,
         isHome: this._zd.isHome,
+        isDark: this._dk,
       },
       this._pCtx(),
     );

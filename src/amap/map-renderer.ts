@@ -82,6 +82,7 @@ export interface ZoneDraftRenderParams {
   zoneColor: string;
   icon: string;
   isHome: boolean;
+  isDark?: boolean;
 }
 
 export interface FitAllParams {
@@ -213,11 +214,21 @@ export function buildDeviceMarkerContent(
   return root;
 }
 
-export function buildZoneMarkerContent(entity: ParsedMapEntity, selected: boolean): HTMLElement {
+export function buildZoneMarkerContent(
+  entity: ParsedMapEntity,
+  selected: boolean,
+  isDark = true
+): HTMLElement {
+  const border = selected
+    ? "1.5px solid rgba(255,255,255,0.94)"
+    : `1.5px solid ${isDark ? "rgba(255,255,255,0.24)" : "rgba(255,255,255,0.9)"}`;
+  const shadow = selected
+    ? `0 0 0 3px ${entity.zoneColor}47,0 4px 12px rgba(0,0,0,0.42)`
+    : "0 3px 10px rgba(0,0,0,0.32)";
   const root = mkBox(
     "ha-amap-marker ha-amap-marker-zone",
     entity,
-    `width:32px;height:32px;border-radius:10px;${FLEX_CTR}cursor:pointer;background:${entity.zoneColor};border:${selected ? "2px solid #ffffff" : "none"};box-shadow:0 2px 8px rgba(0,0,0,0.28)`
+    `width:30px;height:30px;border-radius:9px;${FLEX_CTR}cursor:pointer;background:${entity.zoneColor};border:${border};box-shadow:${shadow}`
   );
   const fallback = entity.entityId === "zone.home" ? "home" : "pin";
   root.appendChild(createSvgElement(resolveEntityIconPath(entity.icon ?? undefined, fallback), 18, "#ffffff"));
@@ -335,6 +346,9 @@ export class AmapMapRenderer {
   private _dk: string | null = null;
   private _dc: AMapCircle | null = null;
   private _dm: AMapMarker | null = null;
+  private _drh: HTMLElement | null = null;
+  private _drp: HTMLSpanElement | null = null;
+  private _ddk = true;
   private _dh: ((event?: unknown) => void) | null = null;
   private _de: Array<() => void> = [];
   private _dg = 0;
@@ -659,11 +673,51 @@ export class AmapMapRenderer {
   private _bDM(icon: string, zoneColor: string, isHome: boolean): HTMLElement {
     const root = document.createElement("div");
     root.className = "ha-amap-marker ha-amap-marker-zone ha-amap-marker-zone-draft";
-    root.style.cssText = `width:32px;height:32px;border-radius:10px;${FLEX_CTR}pointer-events:none;background:${zoneColor};border:2px solid #ffffff;box-shadow:0 2px 10px rgba(0,0,0,0.36)`;
+    root.style.cssText = `width:32px;height:32px;border-radius:10px;${FLEX_CTR}pointer-events:none;background:${zoneColor};border:1.5px solid rgba(255,255,255,0.94);box-shadow:0 0 0 4px ${zoneColor}42,0 4px 14px rgba(0,0,0,0.45)`;
     const fallback = isHome ? "home" : "pin";
     const iconPath = resolveEntityIconPath(icon || undefined, fallback);
     root.appendChild(createSvgElement(iconPath, 18, "#ffffff"));
     return root;
+  }
+
+  private _uDP(radius: number, isDark: boolean, zoneColor?: string): void {
+    if (this._drh && zoneColor) {
+      this._drh.style.borderColor = zoneColor;
+    }
+    if (this._drp) {
+      this._drp.textContent = `${Math.max(1, Math.round(radius))} m`;
+      this._drp.style.background = isDark ? "rgba(15,23,42,0.9)" : "rgba(255,255,255,0.95)";
+      this._drp.style.color = isDark ? "#f8fafc" : "#0f172a";
+      this._drp.style.border = isDark
+        ? "1px solid rgba(255,255,255,0.16)"
+        : "1px solid rgba(15,23,42,0.14)";
+      this._drp.style.boxShadow = isDark
+        ? "0 4px 12px rgba(0,0,0,0.38)"
+        : "0 4px 12px rgba(15,23,42,0.16)";
+    }
+  }
+
+  // Hide the legacy radius box created by AMap CircleEditor.
+  private _hCL(): void {
+    const markers = this._lh?.querySelectorAll(".amap-marker");
+    if (!markers) {
+      return;
+    }
+    for (const node of markers) {
+      if (!(node instanceof HTMLElement)) {
+        continue;
+      }
+      if (
+        node.matches(".ha-amap-marker, [data-circle-handle]") ||
+        node.querySelector(".ha-amap-marker, [data-circle-handle]")
+      ) {
+        continue;
+      }
+      const text = node.textContent?.trim() ?? "";
+      if (/^半径\s*[：:]/.test(text)) {
+        node.style.display = "none";
+      }
+    }
   }
 
   clearZoneDraft(): void {
@@ -689,6 +743,9 @@ export class AmapMapRenderer {
     }
     this._dc = null;
     this._dm = null;
+    this._drh = null;
+    this._drp = null;
+    this._ddk = true;
     this._dk = null;
   }
 
@@ -700,6 +757,16 @@ export class AmapMapRenderer {
       this.clearZoneDraft();
       return;
     }
+
+    const isDark = draft.isDark ?? true;
+    const editStyle = {
+      strokeColor: draft.zoneColor,
+      fillColor: draft.zoneColor,
+      fillOpacity: isDark ? 0.14 : 0.12,
+      strokeWeight: 2,
+      strokeOpacity: 0.9,
+      strokeStyle: "dashed" as const,
+    };
 
     const gen = ++this._dg;
     if (this._dk === draft.sessionKey && this._dc && this._dm) {
@@ -714,13 +781,12 @@ export class AmapMapRenderer {
       if (Math.abs(this._dc.getRadius() - draft.radius) >= 0.5) {
         this._dc.setRadius(draft.radius);
       }
-      this._dc.setOptions({
-        strokeColor: draft.zoneColor,
-        fillColor: draft.zoneColor,
-      });
+      this._dc.setOptions(editStyle);
       this._dm.setContent(
         this._bDM(draft.icon, draft.zoneColor, draft.isHome)
       );
+      this._ddk = isDark;
+      this._uDP(draft.radius, isDark, draft.zoneColor);
       return;
     }
 
@@ -743,12 +809,7 @@ export class AmapMapRenderer {
     this._dk = draft.sessionKey;
 
     const circle = this._cC([draft.gcjLng, draft.gcjLat], draft.radius, {
-      strokeColor: draft.zoneColor,
-      fillColor: draft.zoneColor,
-      fillOpacity: 0.24,
-      strokeWeight: 2.5,
-      strokeOpacity: 0.95,
-      strokeStyle: "dashed",
+      ...editStyle,
       zIndex: 160,
       extData: "zone:draft",
     });
@@ -764,6 +825,25 @@ export class AmapMapRenderer {
     this._dc = circle;
     this._dm = marker;
 
+    const centerHandleEl = document.createElement("div");
+    centerHandleEl.setAttribute("data-circle-handle", "center");
+    centerHandleEl.style.cssText =
+      "width:34px;height:34px;border-radius:11px;background:transparent;cursor:grab;";
+
+    const resizeHandleEl = document.createElement("div");
+    resizeHandleEl.setAttribute("data-circle-handle", "radius");
+    resizeHandleEl.style.cssText =
+      `width:16px;height:16px;border-radius:50%;background:#ffffff;border:3px solid ${draft.zoneColor};box-shadow:0 2px 8px rgba(0,0,0,0.42);box-sizing:border-box;cursor:ew-resize;position:relative;`;
+    const radiusPill = document.createElement("span");
+    radiusPill.setAttribute("data-zone-radius-pill", "");
+    radiusPill.style.cssText =
+      "position:absolute;left:22px;top:50%;transform:translateY(-50%);pointer-events:none;white-space:nowrap;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.35;";
+    resizeHandleEl.appendChild(radiusPill);
+    this._drh = resizeHandleEl;
+    this._drp = radiusPill;
+    this._ddk = isDark;
+    this._uDP(draft.radius, isDark, draft.zoneColor);
+
     const emitGeometry = () => {
       if (!this._dc) {
         return;
@@ -775,11 +855,14 @@ export class AmapMapRenderer {
       if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(radius)) {
         return;
       }
+      const roundedRadius = Math.max(1, Math.round(radius));
       this._dm?.setPosition([lng, lat]);
+      this._uDP(roundedRadius, this._ddk);
+      this._hCL();
       this._ck.onZoneDraftGeometryChange?.({
         gcjLng: lng,
         gcjLat: lat,
-        radius: Math.max(1, Math.round(radius)),
+        radius: roundedRadius,
       });
     };
 
@@ -806,7 +889,11 @@ export class AmapMapRenderer {
     map.on("click", onMapClick);
 
     if (typeof amap.CircleEditor === "function") {
-      const editor = new amap.CircleEditor(map, circle);
+      const editor = new amap.CircleEditor(map, circle, {
+        editOptions: editStyle,
+        movePoint: { content: centerHandleEl, anchor: "center" },
+        resizePoint: { content: resizeHandleEl, anchor: "center" },
+      });
       const handleMoveOrAdjust = () => emitGeometry();
       editor.on("move", handleMoveOrAdjust);
       editor.on("adjust", handleMoveOrAdjust);
@@ -820,6 +907,14 @@ export class AmapMapRenderer {
       ];
       this._ce = editor;
       editor.open();
+      this._hCL();
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          if (gen === this._dg) {
+            this._hCL();
+          }
+        });
+      }
     }
   }
 
@@ -921,9 +1016,9 @@ export class AmapMapRenderer {
         const circle = this._cC([zone.gcjLng!, zone.gcjLat!], zone.radius, {
           strokeColor: zone.zoneColor,
           fillColor: zone.zoneColor,
-          fillOpacity: isHighlighted ? 0.28 : activeTab === "zones" ? 0.14 : 0.12,
-          strokeWeight: isHighlighted ? 3 : activeTab === "zones" ? 2 : 1.5,
-          strokeOpacity: isHighlighted ? 0.92 : 0.6,
+          fillOpacity: isHighlighted ? (isDark ? 0.16 : 0.14) : (isDark ? 0.09 : 0.10),
+          strokeWeight: isHighlighted ? 2 : 1.5,
+          strokeOpacity: isHighlighted ? 0.88 : (isDark ? 0.56 : 0.50),
           zIndex: isHighlighted ? 25 : 10,
           extData: zone.entityId
         });
@@ -961,7 +1056,7 @@ export class AmapMapRenderer {
       const isSelected = zone.entityId === selectedEntityId;
       const zoneMarker = this._cM(
         zone,
-        buildZoneMarkerContent(zone, isSelected),
+        buildZoneMarkerContent(zone, isSelected, isDark),
         isSelected ? 120 : 80
       );
       nextOverlays.push(zoneMarker);
