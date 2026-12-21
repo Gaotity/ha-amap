@@ -77,6 +77,12 @@ ha-amap-card[data-theme="dark"] .amap-light-host .amap-copyright {
 ha-amap-card .amap-light-host .amap-circle-editor-label {
   display: none !important;
 }
+ha-amap-card .amap-light-host .amap-marker-label {
+  border: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+}
 `.trim();
 
 /**

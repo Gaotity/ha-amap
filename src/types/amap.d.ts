@@ -35,6 +35,21 @@ export interface AMapEventTarget {
   off(eventName: string, handler?: (event?: unknown) => void): void;
 }
 
+export interface AMapCustomLayerOptions {
+  zIndex?: number;
+  zooms?: [number, number];
+  opacity?: number;
+  visible?: boolean;
+  alwaysRender?: boolean;
+}
+
+export interface AMapCustomLayer {
+  render?: () => void;
+  setMap(map: AMapMap | null): void;
+  show(): void;
+  hide(): void;
+}
+
 export interface AMapTileLayer extends AMapEventTarget {
   setMap(map: AMapMap | null): void;
   show(): void;
@@ -84,6 +99,7 @@ export interface AMapCircleOptions {
   zIndex?: number;
   extData?: unknown;
   bubble?: boolean;
+  clickable?: boolean;
 }
 
 export interface AMapCircle extends AMapOverlay {
@@ -111,6 +127,7 @@ export interface AMapPolylineOptions {
   zIndex?: number;
   extData?: unknown;
   bubble?: boolean;
+  clickable?: boolean;
 }
 
 export interface AMapPolyline extends AMapOverlay {
@@ -225,8 +242,8 @@ export interface AMapMap extends AMapEventTarget {
   setMapStyle(style: string): void;
   getMapStyle?(): string;
   setLayers?(layers: AMapTileLayer[]): void;
-  add(overlays: AMapOverlay | AMapOverlay[] | AMapTileLayer | AMapTileLayer[]): void;
-  remove(overlays: AMapOverlay | AMapOverlay[] | AMapTileLayer | AMapTileLayer[]): void;
+  add(overlays: AMapOverlay | AMapOverlay[] | AMapTileLayer | AMapTileLayer[] | AMapCustomLayer | AMapCustomLayer[]): void;
+  remove(overlays: AMapOverlay | AMapOverlay[] | AMapTileLayer | AMapTileLayer[] | AMapCustomLayer | AMapCustomLayer[]): void;
   addLayer?(layer: AMapTileLayer): void;
   removeLayer?(layer: AMapTileLayer): void;
   clearMap(): void;
@@ -235,6 +252,9 @@ export interface AMapMap extends AMapEventTarget {
   getSize(): AMapSize;
   lngLatToPixel(lnglat: AMapLngLatLike, zoom?: number): AMapPixel;
   pixelToLngLat(pixel: AMapPixel, zoom?: number): AMapLngLat;
+  lngLatToContainer?(lnglat: AMapLngLatLike): AMapPixel;
+  containerToLngLat?(pixel: AMapPixel): AMapLngLat;
+  setStatus?(status: { dragEnable?: boolean; zoomEnable?: boolean }): void;
   setPitch?(pitch: number, immediately?: boolean, duration?: number): void;
 }
 
@@ -260,6 +280,7 @@ export interface AMapNamespace {
   Marker: new (options: AMapMarkerOptions) => AMapMarker;
   Circle: new (options: AMapCircleOptions) => AMapCircle;
   Polyline?: new (options: AMapPolylineOptions) => AMapPolyline;
+  CustomLayer?: new (canvas: HTMLCanvasElement, options?: AMapCustomLayerOptions) => AMapCustomLayer;
   MarkerCluster?: new (
     map: AMapMap,
     data: AMapMarkerClusterDataItem[],

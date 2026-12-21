@@ -13,7 +13,6 @@ import { haversineDistanceMeters } from "../geo/coord-transform";
 import { ICON_PATHS, resolveEntityIconPath } from "../icons";
 import type {
   AMapCircle,
-  AMapCircleEditor,
   AMapMap,
   AMapMarker,
   AMapMarkerCluster,
@@ -34,9 +33,34 @@ import {
 import { attachWebGLContextLossHandlers, destroyAmapInstance } from "./lifecycle";
 import { loadAllowedPlugins, type PluginAllowlistContext } from "./plugin-allowlist";
 import { ensureAMapLoaded } from "./sdk-loader";
-import { AmapTrackLayer, type PlaybackMarkerOptions, type TrackAnchorInput } from "./track-layer";
+import {
+  AmapTrackLayer,
+  type PlaybackMarkerOptions,
+  type TrackAnchorInput,
+  type TrackRibbonState
+} from "./track-layer";
 
 const DEFAULT_CENTER: [number, number] = [116.397428, 39.90923];
+const M_LAT = 111_320;
+
+export function circlePixelRadius(lat: number, radiusMeters: number, zoom: number): number {
+  const mPerPx = (156543.03392 * Math.max(0.15, Math.cos((lat * Math.PI) / 180))) / Math.pow(2, zoom);
+  return radiusMeters / Math.max(0.01, mPerPx);
+}
+
+export function circleZoomFade(radiusPx: number): number {
+  if (radiusPx <= 28) return 0;
+  if (radiusPx >= 38) return 1;
+  return (radiusPx - 28) / 10;
+}
+
+function offsetLngLat(lng: number, lat: number, radiusM: number, bearingRad: number): [number, number] {
+  const mLng = M_LAT * Math.max(0.15, Math.cos((lat * Math.PI) / 180));
+  return [
+    lng + (radiusM * Math.sin(bearingRad)) / mLng,
+    lat + (radiusM * Math.cos(bearingRad)) / M_LAT
+  ];
+}
 
 export interface AmapRendererCallbacks {
   onSelectEntity?: (entityId: string) => void;
@@ -344,18 +368,22 @@ export class AmapMapRenderer {
   private _ov: AMapOverlay[] = [];
   private _ef: AMapOverlay[] = [];
   private _zf: AMapOverlay[] = [];
+  private _zc: Array<{ circle: AMapCircle; lat: number; radius: number; fill: number; stroke: number; fade: number }> = [];
+  private _zb: Array<[number, number]> = [];
+  private _zbm: Array<{ el: HTMLElement; lng: number; lat: number; pri: number; sel: boolean; occStack: boolean; occ: boolean }> = [];
   private _cl: AMapMarkerCluster | null = null;
-  private _ce: AMapCircleEditor | null = null;
   private _cp: Array<[number, number]> = [];
   private _dk: string | null = null;
   private _dc: AMapCircle | null = null;
   private _dm: AMapMarker | null = null;
+  private _drm: AMapMarker | null = null;
+  private _dch: HTMLElement | null = null;
   private _drh: HTMLElement | null = null;
   private _drp: HTMLSpanElement | null = null;
+  private _dbr = Math.PI / 2;
   private _ddk = true;
   private _dh: ((event?: unknown) => void) | null = null;
   private _de: Array<() => void> = [];
-  private _dg = 0;
 
   private _sl: AMapTileLayer | null = null;
   private _rl: AMapTileLayer | null = null;
@@ -396,12 +424,18 @@ export class AmapMapRenderer {
     return this._mp !== null;
   }
 
-  setTrack(segments: TrackSegment[], anchors?: TrackAnchorInput[], isDark?: boolean): void {
-    this._tl.setTrack(this._am, this._mp, segments, anchors, isDark, this._ck.onTrackAnchorClick);
+  setTrack(
+    segments: TrackSegment[],
+    anchors?: TrackAnchorInput[],
+    isDark?: boolean,
+    ribbon?: TrackRibbonState
+  ): void {
+    this._tl.setTrack(this._am, this._mp, segments, anchors, isDark, this._ck.onTrackAnchorClick, ribbon);
+    this._tl.syncZoneClearance(this._mp, this._zb);
   }
 
-  updateTrackStyles(segments: TrackSegment[]): void {
-    this._tl.updateSegmentStyles(segments);
+  updateTrackStyles(segments: TrackSegment[], ribbon?: TrackRibbonState): void {
+    this._tl.updateSegmentStyles(segments, ribbon);
   }
 
   fitTrackLeg(legIndex: number, params: Omit<FitAllParams, "snapshot" | "activeTab" | "fitZones">): boolean {
@@ -497,7 +531,12 @@ export class AmapMapRenderer {
         this._ck.onMapReady?.();
       };
 
+      const handleZoomChange = () => {
+        this._syncZoom();
+      };
+
       const handleZoomEnd = () => {
+        this._syncZoom();
         if (this._mp) {
           this._ck.onZoomChange?.(this._mp.getZoom());
         }
@@ -528,6 +567,7 @@ export class AmapMapRenderer {
       };
 
       map.on("complete", handleComplete);
+      map.on("zoomchange", handleZoomChange);
       map.on("zoomend", handleZoomEnd);
       map.on("error", handleError);
       map.on("dragstart", handlePan);
@@ -546,6 +586,7 @@ export class AmapMapRenderer {
       this._ch = [
         () => {
           map.off("complete", handleComplete);
+          map.off("zoomchange", handleZoomChange);
           map.off("zoomend", handleZoomEnd);
           map.off("error", handleError);
           map.off("dragstart", handlePan);
@@ -704,68 +745,31 @@ export class AmapMapRenderer {
       this._drh.style.borderColor = zoneColor;
     }
     if (this._drp) {
+      const s = this._drp.style;
       this._drp.textContent = `${Math.max(1, Math.round(radius))} m`;
-      this._drp.style.background = isDark ? "rgba(15,23,42,0.9)" : "rgba(255,255,255,0.95)";
-      this._drp.style.color = isDark ? "#f8fafc" : "#0f172a";
-      this._drp.style.border = isDark
-        ? "1px solid rgba(255,255,255,0.16)"
-        : "1px solid rgba(15,23,42,0.14)";
-      this._drp.style.boxShadow = isDark
-        ? "0 4px 12px rgba(0,0,0,0.38)"
-        : "0 4px 12px rgba(15,23,42,0.16)";
-    }
-  }
-
-  // Hide the legacy radius box created by AMap CircleEditor.
-  private _hCL(): void {
-    const markers = this._lh?.querySelectorAll(".amap-marker");
-    if (!markers) {
-      return;
-    }
-    for (const node of markers) {
-      if (!(node instanceof HTMLElement)) {
-        continue;
-      }
-      if (
-        node.matches(".ha-amap-marker, [data-circle-handle]") ||
-        node.querySelector(".ha-amap-marker, [data-circle-handle]")
-      ) {
-        continue;
-      }
-      const text = node.textContent?.trim() ?? "";
-      if (/^半径\s*[：:]/.test(text)) {
-        node.style.display = "none";
-      }
+      s.background = isDark ? "rgba(15,23,42,.92)" : "rgba(255,255,255,.96)";
+      s.color = isDark ? "#f8fafc" : "#0f172a";
+      s.border = `1px solid ${isDark ? "rgba(255,255,255,.16)" : "rgba(15,23,42,.14)"}`;
+      s.boxShadow = `0 4px 12px ${isDark ? "rgba(0,0,0,.38)" : "rgba(15,23,42,.16)"}`;
+      const right = Math.sin(this._dbr) >= -0.05;
+      s.left = right ? "24px" : "auto";
+      s.right = right ? "auto" : "24px";
     }
   }
 
   clearZoneDraft(): void {
-    this._dg += 1;
     const cleanupList = this._de;
     this._de = [];
     cleanupList.forEach(tryDo);
-    if (this._ce) {
-      tryDo(() => this._ce!.close());
-      this._ce = null;
-    }
     if (this._mp && this._dh) {
       tryDo(() => this._mp!.off("click", this._dh!));
     }
     this._dh = null;
-    if (this._mp) {
-      const toRemove = [this._dc, this._dm].filter(
-        (item): item is AMapCircle | AMapMarker => item !== null
-      );
-      if (toRemove.length > 0) {
-        tryDo(() => this._mp!.remove(toRemove));
-      }
-    }
-    this._dc = null;
-    this._dm = null;
-    this._drh = null;
-    this._drp = null;
+    const toRemove = [this._dc, this._dm, this._drm].filter((x): x is AMapCircle | AMapMarker => x !== null);
+    if (this._mp && toRemove.length) tryDo(() => this._mp!.remove(toRemove));
+    this._dc = this._dm = this._drm = this._dch = this._drh = this._drp = this._dk = null;
+    this._dbr = Math.PI / 2;
     this._ddk = true;
-    this._dk = null;
   }
 
   async syncZoneDraft(
@@ -787,23 +791,24 @@ export class AmapMapRenderer {
       strokeStyle: "dashed" as const,
     };
 
-    const gen = ++this._dg;
-    if (this._dk === draft.sessionKey && this._dc && this._dm) {
+    if (this._dk === draft.sessionKey && this._dc && this._dm && this._drm) {
       const currentCenter = this._dc.getCenter();
-      if (
+      const moved =
         Math.abs(currentCenter.getLng() - draft.gcjLng) > 1e-7
-        || Math.abs(currentCenter.getLat() - draft.gcjLat) > 1e-7
-      ) {
+        || Math.abs(currentCenter.getLat() - draft.gcjLat) > 1e-7;
+      const resized = Math.abs(this._dc.getRadius() - draft.radius) >= 0.5;
+      if (moved) {
         this._dc.setCenter([draft.gcjLng, draft.gcjLat]);
         this._dm.setPosition([draft.gcjLng, draft.gcjLat]);
       }
-      if (Math.abs(this._dc.getRadius() - draft.radius) >= 0.5) {
+      if (resized) {
         this._dc.setRadius(draft.radius);
       }
+      if (moved || resized) {
+        this._drm.setPosition(offsetLngLat(draft.gcjLng, draft.gcjLat, draft.radius, this._dbr));
+      }
       this._dc.setOptions(editStyle);
-      this._dm.setContent(
-        this._bDM(draft.icon, draft.zoneColor, draft.isHome)
-      );
+      this._dch?.replaceChildren(this._bDM(draft.icon, draft.zoneColor, draft.isHome));
       this._ddk = isDark;
       this._uDP(draft.radius, isDark, draft.zoneColor);
       return;
@@ -811,130 +816,130 @@ export class AmapMapRenderer {
 
     const amap = this._am;
     const map = this._mp;
-    if (typeof amap.CircleEditor !== "function") {
-      try {
-        await loadAllowedPlugins(amap, ["AMap.CircleEditor"], pluginContext);
-      } catch {
-        return;
-      }
-    }
-    if (gen !== this._dg || !this._mp || !this._am || this._mp !== map) {
-      return;
-    }
-
-    // Clear any previous draft session and preserve this async generation.
     this.clearZoneDraft();
-    this._dg = gen;
     this._dk = draft.sessionKey;
-
-    const circle = this._cC([draft.gcjLng, draft.gcjLat], draft.radius, {
-      ...editStyle,
-      zIndex: 160,
-      extData: "zone:draft",
-    });
-    const marker = new amap.Marker({
-      position: [draft.gcjLng, draft.gcjLat],
-      content: this._bDM(draft.icon, draft.zoneColor, draft.isHome),
-      anchor: "center",
-      zIndex: 165,
-      extData: "zone:draft-center",
-      clickable: false,
-    });
-    map.add([circle, marker]);
+    const minR = draft.isHome ? 1 : 10;
+    const circle = this._cC([draft.gcjLng, draft.gcjLat], draft.radius, { ...editStyle, zIndex: 160, extData: "zone:draft" });
+    const mkEl = (kind: string, css: string) => {
+      const e = document.createElement("div");
+      e.setAttribute("data-circle-handle", kind);
+      e.style.cssText = `${css};touch-action:none;user-select:none;`;
+      return e;
+    };
+    const ch = mkEl("center", `width:34px;height:34px;border-radius:11px;cursor:grab;${FLEX_CTR}`);
+    ch.appendChild(this._bDM(draft.icon, draft.zoneColor, draft.isHome));
+    const rh = mkEl("radius", `width:18px;height:18px;border-radius:50%;background:#fff;border:3.5px solid ${draft.zoneColor};box-shadow:0 2px 8px rgba(0,0,0,.45);box-sizing:border-box;cursor:ew-resize;position:relative`);
+    const pill = document.createElement("span");
+    pill.setAttribute("data-zone-radius-pill", "");
+    pill.style.cssText = "position:absolute;left:24px;top:50%;transform:translateY(-50%);pointer-events:none;white-space:nowrap;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.35";
+    rh.appendChild(pill);
+    const mkM = (position: [number, number], content: HTMLElement, zIndex: number, extData: string) =>
+      new amap.Marker({ position, content, anchor: "center", zIndex, extData, clickable: true });
+    const dm = mkM([draft.gcjLng, draft.gcjLat], ch, 165, "zone:draft-center");
+    const drm = mkM(offsetLngLat(draft.gcjLng, draft.gcjLat, draft.radius, this._dbr), rh, 166, "zone:draft-radius");
+    map.add([circle, dm, drm]);
     this._dc = circle;
-    this._dm = marker;
-
-    const centerHandleEl = document.createElement("div");
-    centerHandleEl.setAttribute("data-circle-handle", "center");
-    centerHandleEl.style.cssText =
-      "width:34px;height:34px;border-radius:11px;background:transparent;cursor:grab;";
-
-    const resizeHandleEl = document.createElement("div");
-    resizeHandleEl.setAttribute("data-circle-handle", "radius");
-    resizeHandleEl.style.cssText =
-      `width:16px;height:16px;border-radius:50%;background:#ffffff;border:3px solid ${draft.zoneColor};box-shadow:0 2px 8px rgba(0,0,0,0.42);box-sizing:border-box;cursor:ew-resize;position:relative;`;
-    const radiusPill = document.createElement("span");
-    radiusPill.setAttribute("data-zone-radius-pill", "");
-    radiusPill.style.cssText =
-      "position:absolute;left:22px;top:50%;transform:translateY(-50%);pointer-events:none;white-space:nowrap;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.35;";
-    resizeHandleEl.appendChild(radiusPill);
-    this._drh = resizeHandleEl;
-    this._drp = radiusPill;
+    this._dm = dm;
+    this._drm = drm;
+    this._dch = ch;
+    this._drh = rh;
+    this._drp = pill;
     this._ddk = isDark;
     this._uDP(draft.radius, isDark, draft.zoneColor);
 
-    const emitGeometry = () => {
-      if (!this._dc) {
-        return;
+    const emit = (lng: number, lat: number, radius: number) => {
+      if (Number.isFinite(lng) && Number.isFinite(lat) && Number.isFinite(radius)) {
+        this._ck.onZoneDraftGeometryChange?.({ gcjLng: lng, gcjLat: lat, radius: Math.max(minR, Math.round(radius)) });
       }
-      const center = this._dc.getCenter();
-      const lng = center.getLng();
-      const lat = center.getLat();
-      const radius = this._dc.getRadius();
-      if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(radius)) {
-        return;
+    };
+    const toLngLat = (cx: number, cy: number): [number, number] | null => {
+      const rect = this._lh?.getBoundingClientRect();
+      if (!rect) return null;
+      const sx = cx - rect.left, sy = cy - rect.top;
+      if (map.containerToLngLat) {
+        const p = map.containerToLngLat(createMarkerPixel(amap, sx, sy));
+        return [p.getLng(), p.getLat()];
       }
-      const roundedRadius = Math.max(1, Math.round(radius));
-      this._dm?.setPosition([lng, lat]);
-      this._uDP(roundedRadius, this._ddk);
-      this._hCL();
-      this._ck.onZoneDraftGeometryChange?.({
-        gcjLng: lng,
-        gcjLat: lat,
-        radius: roundedRadius,
+      const z = map.getZoom(), cp = map.lngLatToPixel(map.getCenter(), z);
+      const p = map.pixelToLngLat(createMarkerPixel(amap, (cp.getX?.() ?? cp.x) + sx - rect.width * 0.5, (cp.getY?.() ?? cp.y) + sy - rect.height * 0.5), z);
+      return [p.getLng(), p.getLat()];
+    };
+    let suppressClick = false;
+    const stopEv = (ev: Event) => ev.stopPropagation();
+    const blockEvs = ["mousedown", "touchstart", "click"] as const;
+    const bindDrag = (el: HTMLElement, isRad: boolean) => {
+      const onDown = (ev: PointerEvent) => {
+        ev.stopPropagation();
+        if (ev.pointerType === "mouse" && ev.button !== 0) return;
+        ev.preventDefault();
+        tryDo(() => el.setPointerCapture(ev.pointerId));
+        map.setStatus?.({ dragEnable: false });
+        let moved = false;
+        const x0 = ev.clientX, y0 = ev.clientY;
+        const onMove = (e: PointerEvent) => {
+          if (e.pointerId !== ev.pointerId || !this._dc) return;
+          if (Math.hypot(e.clientX - x0, e.clientY - y0) >= 2) moved = true;
+          const pt = toLngLat(e.clientX, e.clientY);
+          if (!pt) return;
+          if (!isRad) {
+            const r = Math.max(minR, Math.round(this._dc.getRadius()));
+            this._dc.setCenter(pt);
+            this._dm?.setPosition(pt);
+            this._drm?.setPosition(offsetLngLat(pt[0], pt[1], r, this._dbr));
+            emit(pt[0], pt[1], r);
+          } else {
+            const c = this._dc.getCenter(), cLng = c.getLng(), cLat = c.getLat();
+            const d = haversineDistanceMeters(cLng, cLat, pt[0], pt[1]);
+            const r = Math.max(minR, Math.min(50_000, Math.round(d)));
+            if (d >= 4) this._dbr = Math.atan2((pt[0] - cLng) * M_LAT * Math.max(0.15, Math.cos((cLat * Math.PI) / 180)), (pt[1] - cLat) * M_LAT);
+            this._dc.setRadius(r);
+            this._drm?.setPosition(offsetLngLat(cLng, cLat, r, this._dbr));
+            this._uDP(r, this._ddk);
+            emit(cLng, cLat, r);
+          }
+        };
+        const endDrag = (arm: boolean) => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          const i = this._de.indexOf(abort);
+          if (i >= 0) this._de.splice(i, 1);
+          tryDo(() => el.releasePointerCapture(ev.pointerId));
+          map.setStatus?.({ dragEnable: true });
+          if (arm && moved) {
+            suppressClick = true;
+            setTimeout(() => { suppressClick = false; }, 0);
+          }
+        };
+        const onUp = (e: PointerEvent) => { if (e.pointerId === ev.pointerId) endDrag(true); };
+        const abort = () => endDrag(false);
+        this._de.push(abort);
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      };
+      el.addEventListener("pointerdown", onDown);
+      blockEvs.forEach((n) => el.addEventListener(n, stopEv));
+      this._de.push(() => {
+        el.removeEventListener("pointerdown", onDown);
+        blockEvs.forEach((n) => el.removeEventListener(n, stopEv));
       });
     };
-
+    bindDrag(ch, false);
+    bindDrag(rh, true);
     const onMapClick = (event?: unknown) => {
-      const lnglat = (event as { lnglat?: unknown } | undefined)?.lnglat;
-      let lng = Number.NaN;
-      let lat = Number.NaN;
-      if (Array.isArray(lnglat) && lnglat.length >= 2) {
-        lng = Number(lnglat[0]);
-        lat = Number(lnglat[1]);
-      } else if (lnglat && typeof lnglat === "object") {
-        const obj = lnglat as { getLng?: () => number; getLat?: () => number; lng?: number; lat?: number };
-        lng = typeof obj.getLng === "function" ? obj.getLng() : Number(obj.lng);
-        lat = typeof obj.getLat === "function" ? obj.getLat() : Number(obj.lat);
-      }
-      if (!Number.isFinite(lng) || !Number.isFinite(lat) || !this._dc) {
-        return;
-      }
+      if (suppressClick || !this._dc) return;
+      const ll = (event as { lnglat?: { getLng?: () => number; getLat?: () => number; lng?: number; lat?: number } | unknown[] })?.lnglat;
+      const [lng, lat] = Array.isArray(ll) ? [Number(ll[0]), Number(ll[1])] : ll ? [ll.getLng?.() ?? Number(ll.lng), ll.getLat?.() ?? Number(ll.lat)] : [NaN, NaN];
+      if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
+      const r = Math.max(minR, Math.round(this._dc.getRadius()));
       this._dc.setCenter([lng, lat]);
       this._dm?.setPosition([lng, lat]);
-      emitGeometry();
+      this._drm?.setPosition(offsetLngLat(lng, lat, r, this._dbr));
+      emit(lng, lat, r);
     };
     this._dh = onMapClick;
     map.on("click", onMapClick);
-
-    if (typeof amap.CircleEditor === "function") {
-      const editor = new amap.CircleEditor(map, circle, {
-        editOptions: editStyle,
-        movePoint: { content: centerHandleEl, anchor: "center" },
-        resizePoint: { content: resizeHandleEl, anchor: "center" },
-      });
-      const handleMoveOrAdjust = () => emitGeometry();
-      editor.on("move", handleMoveOrAdjust);
-      editor.on("adjust", handleMoveOrAdjust);
-      editor.on("end", handleMoveOrAdjust);
-      this._de = [
-        () => {
-          editor.off("move", handleMoveOrAdjust);
-          editor.off("adjust", handleMoveOrAdjust);
-          editor.off("end", handleMoveOrAdjust);
-        },
-      ];
-      this._ce = editor;
-      editor.open();
-      this._hCL();
-      if (typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(() => {
-          if (gen === this._dg) {
-            this._hCL();
-          }
-        });
-      }
-    }
   }
 
   private _cO(): void {
@@ -948,6 +953,66 @@ export class AmapMapRenderer {
     this._ov = [];
     this._ef = [];
     this._zf = [];
+    this._zc = [];
+    this._zb = [];
+    this._zbm = [];
+  }
+
+  private _syncZoom(): void {
+    const map = this._mp;
+    const zoom = map?.getZoom();
+    if (!map || typeof zoom !== "number" || !Number.isFinite(zoom)) {
+      return;
+    }
+    for (const entry of this._zc) {
+      const f = Math.round(circleZoomFade(circlePixelRadius(entry.lat, entry.radius, zoom)) * 1000) / 1000;
+      if (Math.abs(f - entry.fade) >= 0.004) {
+        entry.fade = f;
+        entry.circle.setOptions?.({
+          fillOpacity: Number((entry.fill * f).toFixed(4)),
+          strokeOpacity: Number((entry.stroke * f).toFixed(4))
+        });
+      }
+    }
+    const hasCtn = typeof map.lngLatToContainer === "function";
+    const hasPx = typeof map.lngLatToPixel === "function";
+    if (this._zbm.length > 0 && (hasCtn || hasPx)) {
+      const proj = (lng: number, lat: number): [number, number] => {
+        const p = hasCtn ? map.lngLatToContainer!([lng, lat]) : map.lngLatToPixel([lng, lat], zoom);
+        return [typeof p.getX === "function" ? p.getX() : p.x, typeof p.getY === "function" ? p.getY() : p.y];
+      };
+      const pts = this._zbm.map((item) => proj(item.lng, item.lat));
+      const order = this._zbm.map((_, idx) => idx);
+      order.sort((a, b) => this._zbm[b]!.pri - this._zbm[a]!.pri || a - b);
+      const accepted: Array<[number, number]> = [];
+      const visibleCenters: Array<[number, number]> = [];
+      for (const idx of order) {
+        const item = this._zbm[idx]!;
+        const [x, y] = pts[idx]!;
+        // Keep 34 px center clearance (32 px badge plus 2 px gap).
+        const collided = !item.sel && accepted.some(([ax, ay]) => Math.hypot(x - ax, y - ay) < 34);
+        if (collided !== item.occ) {
+          item.occ = collided;
+          item.el.style.opacity = collided ? "0" : "1";
+          item.el.style.pointerEvents = collided ? "none" : "auto";
+          if (collided) {
+            item.el.setAttribute("data-zone-occluded", "true");
+          } else {
+            item.el.removeAttribute("data-zone-occluded");
+          }
+        }
+        if (!collided) {
+          accepted.push([x, y]);
+          // Reserve space above occupied zones for the person stack.
+          if (item.occStack) {
+            accepted.push([x, y - 34]);
+          }
+          visibleCenters.push([item.lng, item.lat]);
+        }
+      }
+      this._zb = visibleCenters;
+    }
+    this._tl.syncZoneClearance(map, this._zb);
   }
 
   private _cM(
@@ -1032,17 +1097,20 @@ export class AmapMapRenderer {
           : config.show_zone_radius || isHighlighted;
 
       if (shouldShowCircle) {
+        const fill = isHighlighted ? (isDark ? 0.16 : 0.14) : (isDark ? 0.09 : 0.10);
+        const stroke = isHighlighted ? 0.88 : (isDark ? 0.56 : 0.50);
         const circle = this._cC([zone.gcjLng!, zone.gcjLat!], zone.radius, {
           strokeColor: zone.zoneColor,
           fillColor: zone.zoneColor,
-          fillOpacity: isHighlighted ? (isDark ? 0.16 : 0.14) : (isDark ? 0.09 : 0.10),
+          fillOpacity: fill,
           strokeWeight: isHighlighted ? 2 : 1.5,
-          strokeOpacity: isHighlighted ? 0.88 : (isDark ? 0.56 : 0.50),
+          strokeOpacity: stroke,
           zIndex: isHighlighted ? 25 : 10,
           extData: zone.entityId
         });
         nextOverlays.push(circle);
         zoneFit.push(circle);
+        this._zc.push({ circle, lat: zone.gcjLat!, radius: zone.radius, fill, stroke, fade: 1 });
       }
     }
 
@@ -1053,7 +1121,7 @@ export class AmapMapRenderer {
       && selectedEntity.gpsAccuracy !== null
       && selectedEntity.gpsAccuracy > 0
     ) {
-      nextOverlays.push(this._cC(
+      const accCircle = this._cC(
         [selectedEntity.gcjLng!, selectedEntity.gcjLat!],
         selectedEntity.gpsAccuracy,
         {
@@ -1066,49 +1134,73 @@ export class AmapMapRenderer {
           zIndex: 20,
           extData: `${selectedEntity.entityId}:accuracy`
         }
-      ));
+      );
+      nextOverlays.push(accCircle);
+      this._zc.push({ circle: accCircle, lat: selectedEntity.gcjLat!, radius: selectedEntity.gpsAccuracy, fill: 0.12, stroke: 0.75, fade: 1 });
     }
 
     // 3. Zone center badge markers (visible across tabs).
     for (const zone of snapshot.zones) {
       if (!isLoc(zone) || (editingZoneEntityId && zone.entityId === editingZoneEntityId)) continue;
       const isSelected = zone.entityId === selectedEntityId;
+      const locatedOccupants =
+        activeTab === "people" && zone.occupants.length > 0
+          ? zone.occupants.filter((person) => person.hasLocation)
+          : [];
+      const hasOccupantStack = locatedOccupants.length > 0;
+      const pri = isSelected
+        ? 4
+        : zone.entityId === "zone.home"
+          ? 3
+          : zone.occupants.length > 0
+            ? 2
+            : !zone.passive
+              ? 1
+              : 0;
+      const contentEl = buildZoneMarkerContent(zone, isSelected, isDark);
       const zoneMarker = this._cM(
         zone,
-        buildZoneMarkerContent(zone, isSelected, isDark),
-        isSelected ? 120 : 80
+        contentEl,
+        isSelected ? 125 : 96
       );
       nextOverlays.push(zoneMarker);
       zoneFit.push(zoneMarker);
+      this._zb.push([zone.gcjLng!, zone.gcjLat!]);
+      this._zbm.push({
+        el: contentEl,
+        lng: zone.gcjLng!,
+        lat: zone.gcjLat!,
+        pri,
+        sel: isSelected,
+        occStack: hasOccupantStack,
+        occ: false
+      });
 
       // Stack occupants above the zone badge on the people tab.
-      if (activeTab === "people" && zone.occupants.length > 0) {
-        const locatedOccupants = zone.occupants.filter((person) => person.hasLocation);
-        if (locatedOccupants.length > 0) {
-          const stackContent = buildZoneOccupantsStackContent(
-            locatedOccupants,
-            selectedEntityId,
-            isDark,
-            this._ck.onSelectEntity
-          );
-          const stackMarker = new amap.Marker({
-            position: [zone.gcjLng!, zone.gcjLat!],
-            content: stackContent,
-            anchor: "bottom-center",
-            offset: createMarkerPixel(amap, 0, -22),
-            zIndex: 130,
-            extData: `${zone.entityId}:occupants`,
-            clickable: true
-          });
-          stackMarker.on("click", () => {
-            const first = locatedOccupants[0];
-            if (first) {
-              this._ck.onSelectEntity?.(first.entityId);
-            }
-          });
-          nextOverlays.push(stackMarker);
-          entityFit.push(stackMarker);
-        }
+      if (hasOccupantStack) {
+        const stackContent = buildZoneOccupantsStackContent(
+          locatedOccupants,
+          selectedEntityId,
+          isDark,
+          this._ck.onSelectEntity
+        );
+        const stackMarker = new amap.Marker({
+          position: [zone.gcjLng!, zone.gcjLat!],
+          content: stackContent,
+          anchor: "bottom-center",
+          offset: createMarkerPixel(amap, 0, -22),
+          zIndex: 130,
+          extData: `${zone.entityId}:occupants`,
+          clickable: true
+        });
+        stackMarker.on("click", () => {
+          const first = locatedOccupants[0];
+          if (first) {
+            this._ck.onSelectEntity?.(first.entityId);
+          }
+        });
+        nextOverlays.push(stackMarker);
+        entityFit.push(stackMarker);
       }
     }
 
@@ -1190,6 +1282,8 @@ export class AmapMapRenderer {
         }
       });
     }
+
+    this._syncZoom();
   }
 
   fitAll(params: FitAllParams): void {
@@ -1384,7 +1478,6 @@ export class AmapMapRenderer {
       lightHost: this._lh,
       overlays: this._ov,
       cluster: this._cl,
-      circleEditor: this._ce,
       cleanupListeners: cleanupList
     });
 
@@ -1394,8 +1487,10 @@ export class AmapMapRenderer {
     this._ov = [];
     this._ef = [];
     this._zf = [];
+    this._zc = [];
+    this._zb = [];
+    this._zbm = [];
     this._cl = null;
-    this._ce = null;
     this._cp = [];
     this._sl = null;
     this._rl = null;

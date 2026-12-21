@@ -7,7 +7,8 @@ export default defineConfig({
   expect: {
     timeout: 10_000,
     toHaveScreenshot: {
-      maxDiffPixelRatio: 0.02,
+      maxDiffPixelRatio: 0.01,
+      scale: "device",
     },
   },
   fullyParallel: true,
@@ -17,6 +18,7 @@ export default defineConfig({
   use: {
     baseURL: "http://127.0.0.1:4173",
     headless: true,
+    deviceScaleFactor: 2,
     launchOptions: {
       args: ["--test-type="],
     },
@@ -28,6 +30,7 @@ export default defineConfig({
       use: {
         browserName: "chromium",
         headless: true,
+        deviceScaleFactor: 2,
         launchOptions: {
           args: ["--test-type="],
         },

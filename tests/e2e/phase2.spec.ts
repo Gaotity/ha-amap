@@ -83,15 +83,32 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     expect(histCall?.no_attributes).toBe(false);
     expect(histCall?.significant_changes_only).toBe(false);
 
-    // Make sure that 16 to 24 polyline segments use multi-trip hierarchy.
+    // Make sure that the CustomLayer canvas renders visible pixels and only invisible leg-bounds polylines exist.
+    const trackCanvas = page.locator('ha-amap-card canvas[data-track-canvas="true"]');
+    await expect(trackCanvas).toBeVisible();
+    const canvasInfo = await trackCanvas.evaluate((el) => {
+      const c = el as HTMLCanvasElement;
+      const ctx = c.getContext("2d");
+      if (!ctx || c.width === 0 || c.height === 0) return { w: c.width, h: c.height, hasOpaque: false };
+      const data = ctx.getImageData(0, 0, c.width, c.height).data;
+      let hasOpaque = false;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i]! > 0) {
+          hasOpaque = true;
+          break;
+        }
+      }
+      return { w: c.width, h: c.height, hasOpaque };
+    });
+    expect(canvasInfo.w).toBeGreaterThan(0);
+    expect(canvasInfo.h).toBeGreaterThan(0);
+    expect(canvasInfo.hasOpaque).toBe(true);
+
     const telemetry = await getTelemetry(page);
-    expect(telemetry.polylineCount).toBeGreaterThanOrEqual(16);
-    expect(telemetry.polylineCount).toBeLessThanOrEqual(24);
-    expect(telemetry.polylineSegments.some((seg) => seg.showDir === true && seg.strokeOpacity === 0.86)).toBe(true);
-    expect(telemetry.polylineSegments.some((seg) => seg.showDir === false && seg.strokeOpacity === 0.4)).toBe(true);
-    await expect(page.locator('ha-amap-card svg.amap-vectors polyline[data-mock-polyline="true"]')).toHaveCount(
-      telemetry.polylineCount,
-    );
+    expect(telemetry.customLayerRenderCount).toBeGreaterThan(0);
+    expect(telemetry.polylineCount).toBeGreaterThanOrEqual(2);
+    expect(telemetry.polylineSegments.every((seg) => seg.strokeOpacity === 0 && seg.strokeStyle !== "dashed")).toBe(true);
+    expect(telemetry.polylineSegments.every((seg) => seg.extData === "track:leg-bounds")).toBe(true);
 
     // Make sure that zoneActivity rows render.
     expect(await timeline.locator(".act-row[data-activity-key]").count()).toBeGreaterThanOrEqual(2);
@@ -126,10 +143,11 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     await expect(speedBtn).toContainText("0.5×");
     await expect(speedMenu).toBeHidden();
 
-    // Back to list clears track polylines and playback marker.
+    // Back to list clears track bounds polylines, canvas, and playback marker.
     await page.locator('amap-overview button[data-action="back"]').click();
     await page.waitForTimeout(100);
     expect((await getTelemetry(page)).polylineCount).toBe(0);
+    await expect(trackCanvas).toHaveCount(0);
     await expect(playbackMarker).toHaveCount(0);
 
     // hoursToShow=0 skips WS calls and hides timeline.
@@ -147,14 +165,14 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     expect(guards.pageErrors).toEqual([]);
   });
 
-  test("sparse 24h history routes onto roads with dashed disclosure while dense corridor uses MockDriving, cache toggle, and leg solo", async ({
+  test("sparse 24h history renders soft-glow canvas ribbon with complete legend while dense corridor uses MockDriving, cache toggle, and leg solo", async ({
     page,
   }) => {
     const guards = await setupPageGuards(page);
     await openHarness(page, "layout=panel&theme=dark&enableRoadSnap=1");
     await waitForMapReady(page);
 
-    // Sparse 24h history must route onto roads, show dashed lines, anchor dots, and a simulated strip.
+    // Sparse 24h history must route onto roads, render canvas ribbon, anchor dots, and a complete simulated legend.
     await page.locator('amap-overview button.entity-row[data-entity-id="person.suqing"]').click();
     const timeline = page.locator("amap-timeline");
     const snapBtn = timeline.locator('button[data-action="timeline-road-snap"]');
@@ -177,24 +195,44 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     const simStrip = timeline.locator('[data-timeline-confidence="simulated"]');
     await expect(simStrip).toBeVisible();
     await expect(simStrip).toContainText("高德导航拟合");
-    await expect(simStrip).toContainText("模拟段非真实轨迹");
+    await expect(simStrip).toContainText("时间 早→晚");
+    await expect(simStrip).toContainText("实测");
+    await expect(simStrip).toContainText("导航模拟");
     await expect(simStrip).toContainText("上报点");
+    await expect(simStrip).toContainText("较早行程");
+    await expect(simStrip).toContainText("模拟段非真实轨迹");
+    const sparseCanvas = page.locator('ha-amap-card canvas[data-track-canvas="true"]');
+    await expect(sparseCanvas).toBeVisible();
+    const sparseCanvasOpaque = await sparseCanvas.evaluate((el) => {
+      const c = el as HTMLCanvasElement;
+      const ctx = c.getContext("2d");
+      if (!ctx || c.width === 0 || c.height === 0) return false;
+      const data = ctx.getImageData(0, 0, c.width, c.height).data;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i]! > 0) return true;
+      }
+      return false;
+    });
+    expect(sparseCanvasOpaque).toBe(true);
     const sparseTelemetry = await getTelemetry(page);
-    expect(sparseTelemetry.polylineCount).toBeGreaterThanOrEqual(16);
+    expect(sparseTelemetry.customLayerRenderCount).toBeGreaterThan(0);
+    expect(sparseTelemetry.polylineCount).toBeGreaterThanOrEqual(2);
     expect(sparseTelemetry.drivingCalls.length).toBeGreaterThan(0);
     expect(sparseTelemetry.loadedPlugins).toContain("AMap.Driving");
     expect(
-      sparseTelemetry.polylineSegments.some(
-        (seg) =>
-          seg.strokeStyle === "dashed" &&
-          Array.isArray(seg.strokeDasharray) &&
-          seg.strokeDasharray.length > 0,
+      sparseTelemetry.polylineSegments.every(
+        (seg) => seg.strokeOpacity === 0 && seg.strokeStyle !== "dashed",
       ),
     ).toBe(true);
-    const anchorDots = page.locator('ha-amap-card [data-track-anchor="true"]');
-    expect(await anchorDots.count()).toBeGreaterThanOrEqual(2);
+    const occludedAnchors = page.locator('ha-amap-card [data-track-anchor="true"][data-anchor-occluded="true"]');
+    expect(await occludedAnchors.count()).toBeGreaterThanOrEqual(1);
+    await expect(occludedAnchors.first()).toHaveCSS("opacity", "0");
+    await expect(occludedAnchors.first()).toHaveCSS("pointer-events", "none");
+    const anchorDots = page.locator('ha-amap-card [data-track-anchor="true"]:not([data-anchor-occluded="true"])');
+    const visibleAnchorCount = await anchorDots.count();
+    expect(visibleAnchorCount).toBeGreaterThanOrEqual(2);
     const sliderBeforeAnchor = await timeline.locator('input[data-control="timeline-slider"]').inputValue();
-    await anchorDots.nth(12).click();
+    await anchorDots.nth(Math.floor(visibleAnchorCount / 2)).click();
     await expect
       .poll(() => timeline.locator('input[data-control="timeline-slider"]').inputValue())
       .not.toBe(sliderBeforeAnchor);
@@ -267,6 +305,9 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     await expect(snapBtn).toHaveAttribute("aria-pressed", "false");
     await expect(snapBtn).not.toHaveClass(/\bon\b/);
     await expect(timeline.locator("[data-timeline-confidence]")).toHaveCount(0);
+    const rawLegend = timeline.locator('[data-timeline-legend="raw"]');
+    await expect(rawLegend).toBeVisible();
+    await expect(rawLegend).toContainText("时间 早→晚");
     await snapBtn.click();
     await expect(snapBtn).toHaveText("贴路");
     await expect(snapBtn).toHaveAttribute("aria-pressed", "true");
@@ -276,14 +317,14 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     expect((await getTelemetry(page)).drivingCalls.length).toBe(callCountAfterSnap);
 
     // Select an away ("离家") activity row to solo that trip leg and fit the view.
-    const fitsBefore = (await getTelemetry(page)).fitViewCalls.length;
+    const beforeSolo = await getTelemetry(page);
     const awayRow = timeline.locator(".act-row", { hasText: "离家" }).first();
     await awayRow.click();
     await expect(awayRow).toHaveClass(/\bon\b/);
     await page.waitForTimeout(100);
     const afterSolo = await getTelemetry(page);
-    expect(afterSolo.fitViewCalls.length).toBeGreaterThan(fitsBefore);
-    expect(afterSolo.polylineSegments.some((s) => s.strokeOpacity === 0.15)).toBe(true);
+    expect(afterSolo.fitViewCalls.length).toBeGreaterThan(beforeSolo.fitViewCalls.length);
+    expect(afterSolo.customLayerRenderCount).toBeGreaterThan(beforeSolo.customLayerRenderCount);
 
     expect(guards.blockedAmapUrls).toEqual([]);
     expect(guards.pageErrors).toEqual([]);

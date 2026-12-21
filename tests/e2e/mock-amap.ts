@@ -3,6 +3,8 @@ import type {
   AMapCircle,
   AMapCircleEditor,
   AMapCircleOptions,
+  AMapCustomLayer,
+  AMapCustomLayerOptions,
   AMapGeocoder,
   AMapLngLat,
   AMapLngLatLike,
@@ -77,6 +79,7 @@ export interface MockAmapTelemetry {
   }>;
   graspRoadCalls: number;
   clusterRenderCount: number;
+  customLayerRenderCount: number;
   circleEditorOpenCount: number;
   circleEditorCloseCount: number;
   zoomEnableFalseObserved: boolean;
@@ -148,6 +151,7 @@ function createEmptyTelemetry(): MockAmapTelemetry {
     walkingCalls: [],
     graspRoadCalls: 0,
     clusterRenderCount: 0,
+    customLayerRenderCount: 0,
     circleEditorOpenCount: 0,
     circleEditorCloseCount: 0,
     zoomEnableFalseObserved: false,
@@ -291,6 +295,51 @@ class MockTileLayer extends MockEventEmitter implements AMapTileLayer {
   destroy(): void {
     this.setMap(null);
     this.clearListeners();
+  }
+}
+
+class MockCustomLayer implements AMapCustomLayer {
+  readonly canvas: HTMLCanvasElement;
+  readonly options?: AMapCustomLayerOptions;
+  visible: boolean;
+  render?: () => void;
+  private map: MockMap | null = null;
+
+  constructor(canvas: HTMLCanvasElement, options?: AMapCustomLayerOptions) {
+    this.canvas = canvas;
+    this.options = options;
+    this.visible = options?.visible !== false;
+    this.canvas.style.position = "absolute";
+    this.canvas.style.left = "0";
+    this.canvas.style.top = "0";
+    this.canvas.style.pointerEvents = "none";
+    this.canvas.style.zIndex = String(options?.zIndex ?? 65);
+    if (!this.visible) {
+      this.canvas.style.display = "none";
+    }
+  }
+
+  setMap(map: AMapMap | null): void {
+    if (this.map && this.map !== map) {
+      this.map.detachCustomLayer(this);
+    }
+    this.map = map instanceof MockMap ? map : null;
+    if (this.map) {
+      this.map.attachCustomLayer(this);
+    } else {
+      this.canvas.remove();
+    }
+  }
+
+  show(): void {
+    this.visible = true;
+    this.canvas.style.display = "";
+    this.map?.requestRender();
+  }
+
+  hide(): void {
+    this.visible = false;
+    this.canvas.style.display = "none";
   }
 }
 
@@ -967,10 +1016,12 @@ class MockMap extends MockEventEmitter implements AMapMap {
   private center: MockLngLat;
   private mapStyle: string;
   private pitch = 0;
+  private dragEnable = true;
   private destroyed = false;
 
   private readonly overlays: Array<MockMarker | MockCircle | MockPolyline> = [];
   private readonly layers: MockTileLayer[] = [];
+  private readonly customLayers: MockCustomLayer[] = [];
   private readonly clusters: MockMarkerCluster[] = [];
   private readonly clusterMarkers: MockMarker[] = [];
   private readonly renderHooks = new Set<() => void>();
@@ -1029,6 +1080,7 @@ class MockMap extends MockEventEmitter implements AMapMap {
     this.center = new MockLngLat(initialCenter[0], initialCenter[1]);
     this.mapStyle = options.mapStyle ?? "amap://styles/dark";
     this.pitch = options.pitch ?? 0;
+    this.dragEnable = options.dragEnable !== false;
 
     this.telemetry.styles.push(this.mapStyle);
 
@@ -1247,6 +1299,21 @@ class MockMap extends MockEventEmitter implements AMapMap {
     this.requestRender();
   }
 
+  attachCustomLayer(layer: MockCustomLayer): void {
+    if (!this.customLayers.includes(layer)) {
+      this.customLayers.push(layer);
+      this.containerEl.insertBefore(layer.canvas, this.markerLayer);
+    }
+  }
+
+  detachCustomLayer(layer: MockCustomLayer): void {
+    const idx = this.customLayers.indexOf(layer);
+    if (idx >= 0) {
+      this.customLayers.splice(idx, 1);
+      layer.canvas.remove();
+    }
+  }
+
   private syncLayerTelemetry(): void {
     this.telemetry.activeLayers = this.layers
       .filter((layer) => layer.visible)
@@ -1425,6 +1492,13 @@ class MockMap extends MockEventEmitter implements AMapMap {
 
     for (const hook of this.renderHooks) {
       hook();
+    }
+
+    for (const customLayer of this.customLayers) {
+      if (customLayer.visible) {
+        customLayer.render?.();
+        this.telemetry.customLayerRenderCount += 1;
+      }
     }
 
     this.updateOverlayCounts();
@@ -1664,12 +1738,16 @@ class MockMap extends MockEventEmitter implements AMapMap {
     const midWorld = lngLatToWorldPixel(midLng, midLat, chosenZoom);
     const compensated = worldPixelToLngLat(midWorld.x - dx, midWorld.y - dy, chosenZoom);
 
+    const prevZoom = this.zoom;
     this.zoom = chosenZoom;
     this.center = new MockLngLat(compensated[0], compensated[1]);
     for (const cluster of this.clusters) {
       cluster.rebuildMarkers();
     }
     this.requestRender();
+    if (this.zoom !== prevZoom) {
+      this.emit("zoomchange", {});
+    }
 
     return new MockBounds(new MockLngLat(minLng, minLat), new MockLngLat(maxLng, maxLat));
   }
@@ -1706,11 +1784,21 @@ class MockMap extends MockEventEmitter implements AMapMap {
     }
   }
 
-  add(overlays: AMapOverlay | AMapOverlay[] | AMapTileLayer | AMapTileLayer[]): void {
+  add(
+    overlays:
+      | AMapOverlay
+      | AMapOverlay[]
+      | AMapTileLayer
+      | AMapTileLayer[]
+      | AMapCustomLayer
+      | AMapCustomLayer[],
+  ): void {
     const list = Array.isArray(overlays) ? overlays : [overlays];
     for (const item of list) {
       if (item instanceof MockTileLayer) {
         this.attachLayer(item);
+      } else if (item instanceof MockCustomLayer) {
+        item.setMap(this);
       } else if (item instanceof MockMarker) {
         if (!this.overlays.includes(item)) {
           this.overlays.push(item);
@@ -1734,11 +1822,21 @@ class MockMap extends MockEventEmitter implements AMapMap {
     this.requestRender();
   }
 
-  remove(overlays: AMapOverlay | AMapOverlay[] | AMapTileLayer | AMapTileLayer[]): void {
+  remove(
+    overlays:
+      | AMapOverlay
+      | AMapOverlay[]
+      | AMapTileLayer
+      | AMapTileLayer[]
+      | AMapCustomLayer
+      | AMapCustomLayer[],
+  ): void {
     const list = Array.isArray(overlays) ? overlays : [overlays];
     for (const item of list) {
       if (item instanceof MockTileLayer) {
         this.detachLayer(item);
+      } else if (item instanceof MockCustomLayer) {
+        item.setMap(null);
       } else if (item instanceof MockMarker || item instanceof MockCircle || item instanceof MockPolyline) {
         const idx = this.overlays.indexOf(item);
         if (idx >= 0) {
@@ -1774,6 +1872,9 @@ class MockMap extends MockEventEmitter implements AMapMap {
     this.destroyed = true;
     this.telemetry.destroyCount += 1;
     this.clearMap();
+    for (const customLayer of [...this.customLayers]) {
+      customLayer.setMap(null);
+    }
     this.layers.length = 0;
     this.clusters.length = 0;
     this.clearListeners();
@@ -1806,6 +1907,35 @@ class MockMap extends MockEventEmitter implements AMapMap {
     const y = typeof pixel.getY === "function" ? pixel.getY() : pixel.y;
     const [lng, lat] = worldPixelToLngLat(x, y, zoom ?? this.zoom);
     return new MockLngLat(lng, lat);
+  }
+
+  lngLatToContainer(lnglat: AMapLngLatLike): AMapPixel {
+    const [lng, lat] = toLngLatTuple(lnglat);
+    const pt = this.projectToScreen(lng, lat);
+    return new MockPixel(pt.x, pt.y);
+  }
+
+  containerToLngLat(pixel: AMapPixel): AMapLngLat {
+    const { width, height } = this.getDimensions();
+    const sx = typeof pixel.getX === "function" ? pixel.getX() : pixel.x;
+    const sy = typeof pixel.getY === "function" ? pixel.getY() : pixel.y;
+    const centerPx = lngLatToWorldPixel(this.center.lng, this.center.lat, this.zoom);
+    const [lng, lat] = worldPixelToLngLat(
+      centerPx.x + (sx - width / 2),
+      centerPx.y + (sy - height / 2),
+      this.zoom,
+    );
+    return new MockLngLat(lng, lat);
+  }
+
+  setStatus(status: { dragEnable?: boolean; zoomEnable?: boolean }): void {
+    if (status.dragEnable !== undefined) {
+      this.dragEnable = status.dragEnable;
+    }
+  }
+
+  isDragEnabled(): boolean {
+    return this.dragEnable;
   }
 
   setPitch(pitch: number): void {
@@ -1843,6 +1973,7 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
     Marker: MockMarker,
     Circle: MockCircle,
     Polyline: MockPolyline,
+    CustomLayer: MockCustomLayer,
     TileLayer: {
       Satellite: class extends MockTileLayer {
         constructor() {

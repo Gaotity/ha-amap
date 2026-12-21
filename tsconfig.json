@@ -17,6 +17,7 @@
     "src/**/*.ts",
     "src/**/*.d.ts",
     "tests/**/*.ts",
-    "*.config.ts"
+    "*.config.ts",
+    "package.json"
   ]
 }
