@@ -694,6 +694,9 @@ describe("AmapTrackLayer", () => {
     gapLayer.setTrack({ Polyline: StylePolyline } as unknown as AMapNamespace, mockMap, gapSegs);
     expect(created.some((o) => o.strokeStyle === "dashed")).toBe(true);
     gapLayer.updateSegmentStyles(gapSegs);
+    expect(updated).toHaveLength(0);
+    gapLayer.updateSegmentStyles(gapSegs.map((s) => ({ ...s, strokeStyle: "solid" as const })));
+    gapLayer.updateSegmentStyles(gapSegs);
     expect(updated.some((o) => o.strokeStyle === "dashed")).toBe(true);
   });
 
@@ -855,28 +858,42 @@ describe("<amap-timeline>", () => {
     await el.updateComplete;
     expect(el.getAttribute("data-theme")).toBe("light");
 
-    // Speed cycles 1× -> 2× -> 4× -> 0.25× -> 0.5× -> 1×
+    // Speed picker opens popover, preserves speed on dismiss, and selects 4×
     const speedBtn = el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement;
     expect(speedBtn.textContent?.trim()).toBe("1×");
+    expect(speedBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).toBeNull();
+
     speedBtn.click();
     await el.updateComplete;
-    expect(speedBtn.textContent?.trim()).toBe("2×");
-    speedBtn.click();
-    await el.updateComplete;
-    expect(speedBtn.textContent?.trim()).toBe("4×");
-    speedBtn.click();
-    await el.updateComplete;
-    expect(speedBtn.textContent?.trim()).toBe("0.25×");
-    speedBtn.click();
-    await el.updateComplete;
-    expect(speedBtn.textContent?.trim()).toBe("0.5×");
-    speedBtn.click();
-    await el.updateComplete;
+    expect(speedBtn.getAttribute("aria-expanded")).toBe("true");
+    const menu = el.shadowRoot!.querySelector("[data-speed-menu]");
+    expect(menu).not.toBeNull();
+    const opts = Array.from(menu!.querySelectorAll("[data-speed]")) as HTMLButtonElement[];
+    expect(opts.map((btn) => btn.dataset.speed)).toEqual(["0.25", "0.5", "1", "2", "4"]);
     expect(speedBtn.textContent?.trim()).toBe("1×");
+    expect(menu!.querySelector('[data-speed="1"]')?.getAttribute("aria-selected")).toBe("true");
+
+    window.dispatchEvent(new Event("pointerdown"));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).toBeNull();
+    expect(speedBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(speedBtn.textContent?.trim()).toBe("1×");
+
     speedBtn.click();
     await el.updateComplete;
+    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).toBeNull();
+    expect(speedBtn.textContent?.trim()).toBe("1×");
+
     speedBtn.click();
     await el.updateComplete;
+    (el.shadowRoot!.querySelector('[data-speed="4"]') as HTMLButtonElement).click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).toBeNull();
+    expect(speedBtn.getAttribute("aria-expanded")).toBe("false");
     expect(speedBtn.textContent?.trim()).toBe("4×");
 
     // Activity click emits timeline-sample and timeline-focus-point
@@ -986,14 +1003,16 @@ describe("<amap-timeline>", () => {
     const delta1x = Number(slider.value);
     expect(delta1x).toBeGreaterThan(0);
 
-    // Cycle to 0.5× (1 -> 2 -> 4 -> 0.25 -> 0.5) and reset to 0.
+    // Select 0.5× from the speed picker and reset to 0.
     playBtn.click();
     await el.updateComplete;
     (el.shadowRoot!.querySelector('[data-action="timeline-reset"]') as HTMLButtonElement).click();
-    for (let i = 0; i < 4; i += 1) {
-      speedBtn.click();
-    }
+    speedBtn.click();
     await el.updateComplete;
+    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).not.toBeNull();
+    (el.shadowRoot!.querySelector('[data-speed="0.5"]') as HTMLButtonElement).click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).toBeNull();
     expect(speedBtn.textContent?.trim()).toBe("0.5×");
 
     playBtn.click();
@@ -1107,5 +1126,64 @@ describe("<amap-timeline>", () => {
     expect(fb!.querySelector(".cfr")).toBeNull();
     expect(fb!.querySelector(".cfh .cftt")?.textContent).toContain("今日浏览器贴路次数已达上限");
     expect(fb!.querySelector(".cfh .cfn")?.textContent).toContain("当前回退为平滑曲线");
+  });
+
+  it("paces dense <20m moving vertices uniformly while compressing >=60s stationary stays", () => {
+    const startMs = 1_700_000_000_000;
+    const stepLng = 8 / (111_320 * Math.cos((39.9 * Math.PI) / 180));
+    const pts: HistoryTrackPoint[] = [];
+    // 10 moving steps of ~8 m / 800 ms (~10 m/s) followed by a 120 s dwell.
+    for (let i = 0; i <= 10; i += 1) {
+      pts.push({
+        timestampMs: startMs + i * 800,
+        rawLng: 116.4 + i * stepLng,
+        rawLat: 39.9,
+        gcjLng: 116.4 + i * stepLng,
+        gcjLat: 39.9,
+        wgsLng: 116.4 + i * stepLng,
+        wgsLat: 39.9,
+        state: "not_home",
+        zoneId: null,
+        zoneLabel: null,
+      });
+    }
+    const dwellEnd = pts[pts.length - 1]!;
+    pts.push({ ...dwellEnd, timestampMs: dwellEnd.timestampMs + 120_000 });
+
+    const sched = buildPlaybackSchedule(pts);
+    const movingWeights = sched.cumProgress.slice(1, 11).map((p, idx) => p - sched.cumProgress[idx]!);
+    const dwellWeight = sched.cumProgress[11]! - sched.cumProgress[10]!;
+    const avgMoving = movingWeights.reduce((a, b) => a + b, 0) / movingWeights.length;
+    for (const w of movingWeights) {
+      expect(Math.abs(w - avgMoving)).toBeLessThan(1e-4);
+    }
+    expect(sched.totalDistanceMeters).toBeCloseTo(80, 0);
+    expect(dwellWeight).toBeLessThanOrEqual(0.04);
+  });
+
+  it("skips redundant polyline setOptions calls when segment styles are unchanged", () => {
+    const setOptions = vi.fn();
+    class StubPolyline {
+      constructor(public opts: Record<string, unknown>) {}
+      setOptions = setOptions;
+    }
+    const amap = { Polyline: StubPolyline } as unknown as AMapNamespace;
+    const map = { add: vi.fn(), remove: vi.fn() } as unknown as AMapMap;
+    const layer = new AmapTrackLayer();
+    const baseSegs = buildGradientSegments(makePoints(4));
+
+    layer.setTrack(amap, map, baseSegs);
+    expect(setOptions).not.toHaveBeenCalled();
+
+    layer.updateSegmentStyles(baseSegs.map((s) => ({ ...s })));
+    expect(setOptions).not.toHaveBeenCalled();
+
+    const changed = baseSegs.map((s, i) => (i === 0 ? { ...s, strokeOpacity: 0.32 } : { ...s }));
+    layer.updateSegmentStyles(changed);
+    expect(setOptions).toHaveBeenCalledTimes(1);
+    expect(setOptions).toHaveBeenCalledWith(expect.objectContaining({ strokeOpacity: 0.32 }));
+
+    layer.updateSegmentStyles(changed.map((s) => ({ ...s })));
+    expect(setOptions).toHaveBeenCalledTimes(1);
   });
 });

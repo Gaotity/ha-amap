@@ -312,4 +312,40 @@ describe("AmapMapRenderer playback follow", () => {
     expect(onUserZoom).toHaveBeenCalledTimes(2);
     expect(stub.getListenerCount("dragstart")).toBe(0);
   });
+
+  it("glides smoothly toward target with exponential damping after the 430 ms framing window", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(50_000);
+    const stub = installStubMap({ zoom: 15, center: [116.4, 39.9], width: 1000, height: 800 });
+    const { renderer } = await createInitializedRenderer();
+    const params = { layoutMode: "compact" as const, smooth: true };
+
+    const cruiseZoom = renderer.startPlaybackFollow(
+      [[116.4, 39.9], [116.41, 39.91]],
+      [116.4, 39.9],
+      params,
+    );
+    expect(stub.zoomAndCenterCalls).toHaveLength(1);
+
+    // Skip updates during the initial 430 ms framing transition.
+    vi.advanceTimersByTime(300);
+    expect(renderer.followPlaybackSample([116.41, 39.9], [116.42, 39.9], cruiseZoom, params)).toBe(false);
+    expect(stub.zoomAndCenterCalls).toHaveLength(1);
+
+    // After 430 ms, smooth follow glides monotonically closer each frame with duration 0.
+    const targetLng = 116.41 * 0.75 + 116.42 * 0.25;
+    let prevDist = Math.abs(targetLng - 116.4);
+    vi.advanceTimersByTime(200);
+    for (let i = 0; i < 4; i += 1) {
+      vi.advanceTimersByTime(16);
+      expect(renderer.followPlaybackSample([116.41, 39.9], [116.42, 39.9], cruiseZoom, params)).toBe(true);
+      const call = stub.zoomAndCenterCalls.at(-1)!;
+      expect(call.immediately).toBe(true);
+      expect(call.duration).toBe(0);
+      const dist = Math.abs(targetLng - call.center[0]);
+      expect(dist).toBeLessThan(prevDist);
+      expect(dist).toBeGreaterThan(0);
+      prevDist = dist;
+    }
+  });
 });

@@ -213,6 +213,8 @@ export class HaAmapCard extends LitElement {
   private _fKey: string | null = null;
   private _pTs: number | null = null;
   private _pPt: [number, number] | null = null;
+  private _segTs: number[] = [];
+  private _pbBk = -2;
   private _pbPl = false;
   private _pbFl = true;
   private _pbPz = false;
@@ -942,11 +944,25 @@ export class HaAmapCard extends LitElement {
     return out;
   }
 
+  private _calcBk(ts: number | null): number {
+    if (ts === null) {
+      return -1;
+    }
+    let c = 0;
+    for (const t of this._segTs) {
+      if (t < ts) c += 2;
+      else if (t === ts) c += 1;
+    }
+    return c;
+  }
+
   private _updTrack(styleOnly: boolean): void {
     const segs = this._buildSegs();
     if (styleOnly) {
       this._rn.updateTrackStyles(segs);
     } else {
+      this._segTs = [...segs.map((s) => s.startMs), ...this._aLegs().flatMap((l) => [l.startMs, l.endMs])];
+      this._pbBk = this._calcBk(this._pTs);
       const anchors = this._visibleAnchors();
       this._ancCnt = anchors.length;
       this._rn.setTrack(segs, anchors, this._dk);
@@ -1012,6 +1028,8 @@ export class HaAmapCard extends LitElement {
     this._fKey = null;
     this._pTs = null;
     this._pPt = null;
+    this._segTs = [];
+    this._pbBk = -2;
     this._pbPl = false;
     this._pbPz = false;
     this._usrZm = false;
@@ -1115,7 +1133,9 @@ export class HaAmapCard extends LitElement {
       label: s?.zoneLabel ?? s?.state ?? undefined,
       isDark: this._dk,
     });
-    if (this._aLegs().length > 0) {
+    const bk = this._calcBk(this._pTs);
+    if (this._aLegs().length > 0 && bk !== this._pbBk) {
+      this._pbBk = bk;
       this._updTrack(true);
     }
     if (this._pbPl && this._pbFl && !this._pbPz && s) {
@@ -1123,7 +1143,7 @@ export class HaAmapCard extends LitElement {
         [s.gcjLng, s.gcjLat],
         event.detail.lookAhead ?? null,
         this._pbZm,
-        this._fO(),
+        { ...this._fO(), smooth: true },
       );
     }
   }

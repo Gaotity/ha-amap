@@ -109,6 +109,7 @@ export interface FocusEntityParams {
   zoom?: number;
   immediately?: boolean;
   durationMs?: number;
+  smooth?: boolean;
 }
 
 function toFailureInfo(error: unknown): MapInitErrorInfo {
@@ -372,6 +373,8 @@ export class AmapMapRenderer {
   private _ch: Array<() => void> = [];
   private _ig = 0;
   private _lp = 0;
+  private _fc: [number, number] | null = null;
+  private _ft = 0;
 
   constructor(
     callbacks: AmapRendererCallbacks = {},
@@ -1275,6 +1278,8 @@ export class AmapMapRenderer {
     );
     this._mp.setZoomAndCenter(cruiseZoom, compensated, false, 420);
     this._lp = Date.now();
+    this._fc = [compensated.getLng(), compensated.getLat()];
+    this._ft = 0;
     return cruiseZoom;
   }
 
@@ -1290,6 +1295,33 @@ export class AmapMapRenderer {
     const map = this._mp;
     const zoom = map.getZoom();
     const activeZoom = Number.isFinite(zoom) ? zoom : cruiseZoom;
+    if (params.smooth) {
+      const now = Date.now();
+      if (now - this._lp < 430) {
+        this._fc = null;
+        this._ft = now;
+        return false;
+      }
+      const offsets = this._off(params);
+      const la = lookAhead ?? point;
+      const wPt = activeZoom >= 15.2 ? 0.85 : 0.75;
+      const target: [number, number] = [point[0] * wPt + la[0] * (1 - wPt), point[1] * wPt + la[1] * (1 - wPt)];
+      const desired = computeCompensatedCenter(map, target, activeZoom, offsets, this._am?.Pixel);
+      const dLng = desired.getLng();
+      const dLat = desired.getLat();
+      let cur = this._fc;
+      if (!cur || this._ft === 0 || now - this._ft > 250) {
+        const mc = map.getCenter();
+        cur = [mc.getLng(), mc.getLat()];
+      }
+      const dt = Math.min(80, Math.max(4, this._ft ? now - this._ft : 16));
+      this._ft = now;
+      const a = 1 - Math.exp(-dt / 200);
+      const next: [number, number] = [cur[0] + (dLng - cur[0]) * a, cur[1] + (dLat - cur[1]) * a];
+      this._fc = next;
+      map.setZoomAndCenter(activeZoom, next, true, 0);
+      return true;
+    }
     // Project relative to the current center so world and container pixels match.
     const ptPx = map.lngLatToPixel(point, activeZoom);
     const cPx = map.lngLatToPixel(map.getCenter(), activeZoom);
@@ -1373,6 +1405,8 @@ export class AmapMapRenderer {
     this._ns = null;
     this._nl = null;
     this._lp = 0;
+    this._fc = null;
+    this._ft = 0;
   }
 
   destroy(): void {
