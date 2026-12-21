@@ -45,6 +45,11 @@ export interface PlaybackSample {
   zoneLabel: string | null;
 }
 
+export interface PlaybackSchedule {
+  cumProgress: number[];
+  totalDistanceMeters: number;
+}
+
 export interface EntityHistoryResult {
   entityId: string;
   hours: number;
@@ -100,6 +105,9 @@ const LIGHT_STOPS = ["#06b6d4", "#0284c7", "#4f46e5"] as const;
 const AWAY_COLOR = "#64748b";
 const HOME_COLOR = "#03a9f4";
 const MS_PER_HOUR = 3_600_000;
+const STATIONARY_STEP_METERS = 20;
+const MAX_DWELL_WEIGHT_RATIO = 0.04;
+const DWELL_FULL_PAUSE_MS = 30 * 60_000;
 
 function isRec(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
@@ -364,30 +372,42 @@ function interpColor(stops: readonly [string, string, string], ratio: number): s
   return `#${hex(((c1 >> 16) & 255) + (((c2 >> 16) & 255) - ((c1 >> 16) & 255)) * f)}${hex(((c1 >> 8) & 255) + (((c2 >> 8) & 255) - ((c1 >> 8) & 255)) * f)}${hex((c1 & 255) + ((c2 & 255) - (c1 & 255)) * f)}`;
 }
 
-function sampleAtT(points: HistoryTrackPoint[], normT: number[], t: number): { coord: [number, number]; firstIdx: number } {
+function sampleAtT(
+  points: HistoryTrackPoint[],
+  normP: number[],
+  t: number,
+): { coord: [number, number]; firstIdx: number; ms: number } {
   const lastIdx = points.length - 1;
   if (t <= 0) {
-    return { coord: [points[0]!.gcjLng, points[0]!.gcjLat], firstIdx: 0 };
+    return { coord: [points[0]!.gcjLng, points[0]!.gcjLat], firstIdx: 0, ms: points[0]!.timestampMs };
   }
   if (t >= 1) {
-    return { coord: [points[lastIdx]!.gcjLng, points[lastIdx]!.gcjLat], firstIdx: lastIdx };
+    return {
+      coord: [points[lastIdx]!.gcjLng, points[lastIdx]!.gcjLat],
+      firstIdx: lastIdx,
+      ms: points[lastIdx]!.timestampMs,
+    };
   }
   let idx = 0;
-  while (idx < lastIdx && normT[idx]! < t) {
+  while (idx < lastIdx && normP[idx]! < t) {
     idx += 1;
   }
-  const curT = normT[idx]!;
+  const curT = normP[idx]!;
   const cur = points[idx]!;
   if (idx === 0 || curT === t) {
-    return { coord: [cur.gcjLng, cur.gcjLat], firstIdx: idx };
+    return { coord: [cur.gcjLng, cur.gcjLat], firstIdx: idx, ms: cur.timestampMs };
   }
   const prev = points[idx - 1]!;
-  const prevT = normT[idx - 1]!;
+  const prevT = normP[idx - 1]!;
   const a = curT > prevT ? (t - prevT) / (curT - prevT) : 0;
-  return { coord: [prev.gcjLng + (cur.gcjLng - prev.gcjLng) * a, prev.gcjLat + (cur.gcjLat - prev.gcjLat) * a], firstIdx: idx };
+  return {
+    coord: [prev.gcjLng + (cur.gcjLng - prev.gcjLng) * a, prev.gcjLat + (cur.gcjLat - prev.gcjLat) * a],
+    firstIdx: idx,
+    ms: Math.round(prev.timestampMs + (cur.timestampMs - prev.timestampMs) * a),
+  };
 }
 
-/** Divides a track into 16 to 24 adjacent color segments with 1-point endpoint overlap. */
+/** Divides a track into 16 to 24 adjacent color segments paced by spatial distance. */
 export function buildGradientSegments(points: HistoryTrackPoint[], options: BuildGradientSegmentsOptions = {}): TrackSegment[] {
   if (points.length < 2) {
     return [];
@@ -397,7 +417,19 @@ export function buildGradientSegments(points: HistoryTrackPoint[], options: Buil
   const startMs = points[0]!.timestampMs;
   const endMs = points[points.length - 1]!.timestampMs;
   const spanMs = endMs - startMs;
-  const normT = points.map((p, i) => (spanMs > 0 ? (p.timestampMs - startMs) / spanMs : i / (points.length - 1)));
+  const cumDist: number[] = [0];
+  for (let i = 1; i < points.length; i += 1) {
+    const prev = points[i - 1]!;
+    const cur = points[i]!;
+    cumDist.push(
+      cumDist[i - 1]! + haversineDistanceMeters(prev.gcjLng, prev.gcjLat, cur.gcjLng, cur.gcjLat),
+    );
+  }
+  const totalDist = cumDist[points.length - 1]!;
+  const normT =
+    totalDist > 1
+      ? cumDist.map((d) => d / totalDist)
+      : points.map((p, i) => (spanMs > 0 ? (p.timestampMs - startMs) / spanMs : i / (points.length - 1)));
 
   const bounds = Array.from({ length: count + 1 }, (_, k) => {
     const t = k / count;
@@ -405,7 +437,7 @@ export function buildGradientSegments(points: HistoryTrackPoint[], options: Buil
     return {
       coord: s.coord,
       firstIdx: s.firstIdx,
-      ms: k === 0 ? startMs : k === count ? endMs : Math.round(startMs + t * spanMs),
+      ms: k === 0 ? startMs : k === count ? endMs : s.ms,
     };
   });
 
@@ -432,6 +464,168 @@ export function buildGradientSegments(points: HistoryTrackPoint[], options: Buil
     });
   }
   return segments;
+}
+
+/** Builds a playback progress schedule weighted by moving distance with capped stationary pauses. */
+export function buildPlaybackSchedule(points: HistoryTrackPoint[]): PlaybackSchedule {
+  const n = points.length;
+  if (n === 0) {
+    return { cumProgress: [], totalDistanceMeters: 0 };
+  }
+  if (n === 1) {
+    return { cumProgress: [0], totalDistanceMeters: 0 };
+  }
+
+  const stepCount = n - 1;
+  const dist: number[] = new Array<number>(stepCount);
+  const dt: number[] = new Array<number>(stepCount);
+  let totalMovingMeters = 0;
+  let rawTotalMeters = 0;
+  let totalSpanMs = 0;
+
+  for (let i = 0; i < stepCount; i += 1) {
+    const a = points[i]!;
+    const b = points[i + 1]!;
+    const stepDist = haversineDistanceMeters(a.gcjLng, a.gcjLat, b.gcjLng, b.gcjLat);
+    const stepDt = Math.max(0, b.timestampMs - a.timestampMs);
+    dist[i] = stepDist;
+    dt[i] = stepDt;
+    rawTotalMeters += stepDist;
+    totalSpanMs += stepDt;
+    if (stepDist >= STATIONARY_STEP_METERS) {
+      totalMovingMeters += stepDist;
+    }
+  }
+
+  const weights: number[] = new Array<number>(stepCount).fill(0);
+  if (totalMovingMeters < STATIONARY_STEP_METERS) {
+    for (let i = 0; i < stepCount; i += 1) {
+      weights[i] = rawTotalMeters > 1 ? dist[i]! : totalSpanMs > 0 ? dt[i]! : 1;
+    }
+  } else {
+    let k = 0;
+    while (k < stepCount) {
+      if (dist[k]! >= STATIONARY_STEP_METERS) {
+        weights[k] = dist[k]!;
+        k += 1;
+        continue;
+      }
+      const runStart = k;
+      let runDtMs = 0;
+      while (k < stepCount && dist[k]! < STATIONARY_STEP_METERS) {
+        runDtMs += dt[k]!;
+        k += 1;
+      }
+      const runEnd = k - 1;
+      const runLen = runEnd - runStart + 1;
+      const runCapWeight =
+        totalMovingMeters * MAX_DWELL_WEIGHT_RATIO * Math.min(1, Math.max(0.1, runDtMs / DWELL_FULL_PAUSE_MS));
+      for (let j = runStart; j <= runEnd; j += 1) {
+        weights[j] = runDtMs > 0 ? runCapWeight * (dt[j]! / runDtMs) : runCapWeight / runLen;
+      }
+    }
+  }
+
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+  const cumProgress: number[] = [0];
+  let acc = 0;
+  for (let i = 0; i < stepCount; i += 1) {
+    acc += weights[i]!;
+    cumProgress.push(totalWeight > 0 ? Math.min(1, acc / totalWeight) : (i + 1) / stepCount);
+  }
+  cumProgress[cumProgress.length - 1] = 1;
+  return {
+    cumProgress,
+    totalDistanceMeters: totalMovingMeters >= STATIONARY_STEP_METERS ? totalMovingMeters : rawTotalMeters,
+  };
+}
+
+/** Finds and linearly interpolates a track sample for normalized playback progress in [0, 1]. */
+export function interpolateTrackAtProgress(
+  points: HistoryTrackPoint[],
+  progress: number,
+  schedule?: PlaybackSchedule,
+): PlaybackSample | null {
+  if (points.length === 0) {
+    return null;
+  }
+  const toSample = (p: HistoryTrackPoint, ts = p.timestampMs, gcjLng = p.gcjLng, gcjLat = p.gcjLat): PlaybackSample => ({
+    timestampMs: ts,
+    gcjLng,
+    gcjLat,
+    state: p.state,
+    zoneId: p.zoneId,
+    zoneLabel: p.zoneLabel,
+  });
+  const first = points[0]!;
+  const clamped = Math.max(0, Math.min(1, progress));
+  if (points.length === 1 || clamped <= 0) {
+    return toSample(first);
+  }
+  const last = points[points.length - 1]!;
+  if (clamped >= 1) {
+    return toSample(last);
+  }
+  const sched = schedule && schedule.cumProgress.length === points.length ? schedule : buildPlaybackSchedule(points);
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sched.cumProgress[mid]! <= clamped) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const pLo = sched.cumProgress[lo]!;
+  const pHi = sched.cumProgress[hi]!;
+  const span = pHi - pLo;
+  const f = span > 0 ? (clamped - pLo) / span : 0;
+  const l = points[lo]!;
+  const r = points[hi]!;
+  const base = f >= 1 ? r : l;
+  return toSample(
+    base,
+    Math.round(l.timestampMs + (r.timestampMs - l.timestampMs) * f),
+    l.gcjLng + (r.gcjLng - l.gcjLng) * f,
+    l.gcjLat + (r.gcjLat - l.gcjLat) * f,
+  );
+}
+
+/** Maps a Unix millisecond timestamp to normalized progress in [0, 1] on the playback schedule. */
+export function progressForTimestamp(
+  points: HistoryTrackPoint[],
+  timestampMs: number,
+  schedule?: PlaybackSchedule,
+): number {
+  if (points.length <= 1) {
+    return 0;
+  }
+  const first = points[0]!;
+  if (timestampMs <= first.timestampMs) {
+    return 0;
+  }
+  const last = points[points.length - 1]!;
+  if (timestampMs >= last.timestampMs) {
+    return 1;
+  }
+  const sched = schedule && schedule.cumProgress.length === points.length ? schedule : buildPlaybackSchedule(points);
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid]!.timestampMs <= timestampMs) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const l = points[lo]!;
+  const r = points[hi]!;
+  const f = r.timestampMs > l.timestampMs ? (timestampMs - l.timestampMs) / (r.timestampMs - l.timestampMs) : 0;
+  const pLo = sched.cumProgress[lo]!;
+  const pHi = sched.cumProgress[hi]!;
+  return pLo + (pHi - pLo) * f;
 }
 
 /** Finds and linearly interpolates a track sample for the specified timestamp. */
