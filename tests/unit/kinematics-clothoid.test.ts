@@ -252,7 +252,7 @@ describe("confidence summary, inferred ribbon styling, and anchor dots", () => {
     });
   });
 
-  it("styles inferred primary segments as long-dash ribbons and treats road-snapped gaps as inferred", () => {
+  it("styles inferred primary segments as continuous translucent solid ribbons and treats road-snapped gaps as inferred", () => {
     const anchors = [
       makePoint(0, 0, 0, { confidence: "high", confidenceScore: 0.95 }),
       makePoint(600, 0, 60, { confidence: "high", confidenceScore: 0.95 }),
@@ -303,17 +303,17 @@ describe("confidence summary, inferred ribbon styling, and anchor dots", () => {
     }
 
     for (const s of inferredSegs) {
-      expect(s.strokeStyle).toBe("dashed");
-      expect(s.strokeDasharray).toEqual([10, 6]);
-      expect(s.strokeWeight).toBe(4.5);
-      expect(s.strokeOpacity).toBe(0.82);
-      expect(s.isOutline).toBe(true);
-      expect(s.borderWeight).toBe(1.3);
+      expect(s.strokeStyle).toBe("solid");
+      expect(s.strokeDasharray).toBeUndefined();
+      expect(s.strokeWeight).toBe(4.4);
+      expect(s.strokeOpacity).toBe(0.58);
+      expect(s.isOutline).toBe(false);
+      expect(s.borderWeight).toBe(0);
       expect(s.showDir).toBe(false);
     }
   });
 
-  it("forwards strokeDasharray and renders deduplicated anchor dots capped at 28", () => {
+  it("keeps inferred segments solid without dashes and renders deduplicated anchor dots capped at 64", () => {
     const polyOpts: Array<Record<string, unknown>> = [];
     const markerOpts: Array<Record<string, unknown>> = [];
     class MockPolyline {
@@ -346,7 +346,7 @@ describe("confidence summary, inferred ribbon styling, and anchor dots", () => {
 
     const layer = new AmapTrackLayer();
     layer.setTrack(mockAmap, mockMap, segs, anchors, true);
-    expect(polyOpts.every((o) => Array.isArray(o.strokeDasharray))).toBe(true);
+    expect(polyOpts.every((o) => o.strokeStyle === "solid" && o.strokeDasharray === undefined)).toBe(true);
     expect(markerOpts.length).toBeLessThanOrEqual(64);
     expect(markerOpts[0]!.position).toEqual([anchors[0]!.gcjLng, anchors[0]!.gcjLat]);
     expect(markerOpts[markerOpts.length - 1]!.position).toEqual([anchors[79]!.gcjLng, anchors[79]!.gcjLat]);

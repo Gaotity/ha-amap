@@ -6,7 +6,7 @@ import {
 } from "./amap/circuit-breaker";
 import { GeocoderService } from "./amap/geocoder-service";
 import { AmapMapRenderer, type FocusEntityParams } from "./amap/map-renderer";
-import type { TrackAnchorDot } from "./amap/track-layer";
+import type { TrackAnchorDot, TrackRibbonState } from "./amap/track-layer";
 import type { PluginAllowlistContext } from "./amap/plugin-allowlist";
 import { RoadSnapService } from "./amap/road-snap-service";
 import { AmapShadowStyleSync, HOST_GUARD_CSS } from "./amap/shadow-style-sync";
@@ -956,16 +956,27 @@ export class HaAmapCard extends LitElement {
     return c;
   }
 
+  private _rbState(): TrackRibbonState {
+    return {
+      legs: this._aLegs(),
+      points: this._hp,
+      isDark: this._dk,
+      focusedLegIndex: this._fLeg,
+      activeTimestampMs: this._pTs,
+    };
+  }
+
   private _updTrack(styleOnly: boolean): void {
     const segs = this._buildSegs();
+    const ribbon = this._rbState();
     if (styleOnly) {
-      this._rn.updateTrackStyles(segs);
+      this._rn.updateTrackStyles(segs, ribbon);
     } else {
       this._segTs = [...segs.map((s) => s.startMs), ...this._aLegs().flatMap((l) => [l.startMs, l.endMs])];
       this._pbBk = this._calcBk(this._pTs);
       const anchors = this._visibleAnchors();
       this._ancCnt = anchors.length;
-      this._rn.setTrack(segs, anchors, this._dk);
+      this._rn.setTrack(segs, anchors, this._dk, ribbon);
     }
   }
 
@@ -1593,7 +1604,7 @@ export class HaAmapCard extends LitElement {
                   this._rn.zoomOut();
                 }} @toggle-cluster=${this._onCl} @fit-all=${this._onFA} @layers-change=${this._onLy} @view-mode-change=${this._onVm} ></amap-controls>`
           : nothing} ${showOverview
-          ? html`<amap-overview .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"} .darkMode=${this._dk} .isPanel=${this._pn} .isAdmin=${Boolean(this._hass?.user?.is_admin)} .snapshot=${this._snap} .activeTab=${this._tab} .selectedEntityId=${this._sel} .sheetDetent=${this._sd} .containerHeight=${this._ch} .navigationProvider=${this._cfg.navigation_provider} .sidebarCollapsed=${this._sbc} .hoursToShow=${this._hrs} .historyLoading=${this._hl} .historyError=${this._he} .historyPoints=${this._hp} .zoneActivity=${this._za} .roadSnapAvailable=${this._cfg.enable_road_snap} .roadSnapActive=${this._rsOn} .roadSnapLoading=${this._rsLd} .trackConfidence=${this._tCf} .focusedActivityKey=${this._fKey} .followActive=${this._pbFl} .followPaused=${this._pbPz} .seekRequest=${this._skReq} .reportedPointCount=${this._ancCnt} .geocodedAddresses=${this._ga} .geocoderBudgetLocked=${this._gl} .enableZoneEdit=${this._cfg.enable_zone_edit} .zoneDraft=${this._zd} .zoneSaving=${this._zs} .zoneError=${this._ze} .zoneConfirmDelete=${this._zcd} @tab-change=${this._onTab} @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
+          ? html`<amap-overview .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"} .darkMode=${this._dk} .isPanel=${this._pn} .isAdmin=${Boolean(this._hass?.user?.is_admin)} .snapshot=${this._snap} .activeTab=${this._tab} .selectedEntityId=${this._sel} .sheetDetent=${this._sd} .containerHeight=${this._ch} .navigationProvider=${this._cfg.navigation_provider} .sidebarCollapsed=${this._sbc} .hoursToShow=${this._hrs} .historyLoading=${this._hl} .historyError=${this._he} .historyPoints=${this._hp} .zoneActivity=${this._za} .roadSnapAvailable=${this._cfg.enable_road_snap} .roadSnapActive=${this._rsOn} .roadSnapLoading=${this._rsLd} .trackConfidence=${this._tCf} .focusedActivityKey=${this._fKey} .followActive=${this._pbFl} .followPaused=${this._pbPz} .seekRequest=${this._skReq} .reportedPointCount=${this._ancCnt} .legCount=${this._aLegs().length} .geocodedAddresses=${this._ga} .geocoderBudgetLocked=${this._gl} .enableZoneEdit=${this._cfg.enable_zone_edit} .zoneDraft=${this._zd} .zoneSaving=${this._zs} .zoneError=${this._ze} .zoneConfirmDelete=${this._zcd} @tab-change=${this._onTab} @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
                   this._selEnt(e.detail.entityId)} @back-to-list=${this._onBack} @sheet-height-change=${this._onShH} @sheet-snap-change=${this._onShS} @sidebar-layout-change=${this._onSbL} @sidebar-collapse-toggle=${this._onSbT} @history-hours-change=${this._onHrs} @timeline-sample=${this._onSample} @timeline-play-state=${this._onPs} @timeline-follow-toggle=${this._onFt} @timeline-focus-point=${this._onFocusPt} @timeline-road-snap-toggle=${this._onRsToggle} @timeline-reset-focus=${this._onRstFocus} @zone-create-start=${this._zNew} @zone-edit-start=${(e: CustomEvent<{ entityId: string }>) =>
                   this._zEd(e.detail.entityId)} @zone-draft-change=${this._zCh} @zone-cancel=${this._zCn} @zone-save=${this._zSv} @zone-delete-prompt=${() => {
                   this._zcd = true;

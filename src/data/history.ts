@@ -339,6 +339,77 @@ function interpColor(stops: readonly [string, string, string], ratio: number): s
   return `#${hex2((c1 >> 16) & 255, (c2 >> 16) & 255, f)}${hex2((c1 >> 8) & 255, (c2 >> 8) & 255, f)}${hex2(c1 & 255, c2 & 255, f)}`;
 }
 
+/** Samples the track gradient color for normalized progress in [0, 1]. */
+export function sampleTrackGradientColor(t: number, isDark: boolean): string {
+  return interpColor(isDark ? DARK_STOPS : LIGHT_STOPS, t);
+}
+
+/** Returns timestamp intervals for blackout gaps in a track point array. */
+export function findBlackoutGaps(points: HistoryTrackPoint[]): Array<[number, number]> {
+  const gaps: Array<[number, number]> = [];
+  for (let i = 1; i < points.length; i += 1) {
+    if (isBlackoutGap(points[i - 1]!, points[i]!)) {
+      gaps.push([points[i - 1]!.timestampMs, points[i]!.timestampMs]);
+    }
+  }
+  return gaps;
+}
+
+/** Checks whether a span falls inside an un-snapped blackout gap. */
+export function isSpanInBlackoutGap(
+  startMs: number,
+  endMs: number,
+  legPoints: HistoryTrackPoint[],
+  gaps: Array<[number, number]>,
+): boolean {
+  const mid = (startMs + endMs) * 0.5;
+  const matched = gaps.find(
+    ([g0, g1]) => startMs < g1 && endMs > g0 && ((mid >= g0 && mid <= g1) || (g0 >= startMs && g1 <= endMs)),
+  );
+  if (!matched) {
+    return false;
+  }
+  const [g0, g1] = matched;
+  const spanPts = legPoints.filter((p) => p.timestampMs >= g0 && p.timestampMs <= g1);
+  return !(spanPts.length > 2 && spanPts.some((p) => p.confidence !== "gap"));
+}
+
+/** Computes normalized distance progress in [0, 1] along track points. */
+export function computeNormT(points: HistoryTrackPoint[]): number[] {
+  const n = points.length;
+  const t0 = points[0]!.timestampMs;
+  const spanMs = points[n - 1]!.timestampMs - t0;
+  const cum = [0];
+  for (let i = 1; i < n; i += 1) cum.push(cum[i - 1]! + ptDist(points[i - 1]!, points[i]!));
+  const total = cum[n - 1]!;
+  return total > 1
+    ? cum.map((d) => d / total)
+    : points.map((p, i) => (spanMs > 0 ? (p.timestampMs - t0) / spanMs : i / (n - 1)));
+}
+
+/** Selects the primary trip leg index from focus and playback timestamp. */
+export function resolvePrimaryLegIndex(
+  legs: HistoryTripLeg[],
+  focusedLegIndex: number | null | undefined,
+  activeTs: number | null,
+): { primaryIdx: number; dimOthers: boolean } {
+  const hasFocus = focusedLegIndex != null && focusedLegIndex >= 0 && focusedLegIndex < legs.length;
+  let primaryIdx = legs.length - 1;
+  if (hasFocus) {
+    primaryIdx = focusedLegIndex!;
+  } else if (activeTs !== null) {
+    let found = legs.findIndex((l) => activeTs >= l.startMs && activeTs <= l.endMs);
+    if (found < 0) {
+      found = 0;
+      for (let i = 0; i < legs.length; i += 1) {
+        if (legs[i]!.startMs <= activeTs) found = i;
+      }
+    }
+    primaryIdx = found;
+  }
+  return { primaryIdx, dimOthers: hasFocus || activeTs !== null };
+}
+
 function legDist(points: HistoryTrackPoint[]): number {
   let d = 0;
   for (let i = 1; i < points.length; i += 1) {
@@ -503,11 +574,7 @@ function sliceGradient(points: HistoryTrackPoint[], count: number, stops: readon
   const n = points.length;
   const startMs = points[0]!.timestampMs;
   const endMs = points[n - 1]!.timestampMs;
-  const spanMs = endMs - startMs;
-  const cum = [0];
-  for (let i = 1; i < n; i += 1) cum.push(cum[i - 1]! + ptDist(points[i - 1]!, points[i]!));
-  const totalDist = cum[n - 1]!;
-  const normT = totalDist > 1 ? cum.map((d) => d / totalDist) : points.map((p, i) => (spanMs > 0 ? (p.timestampMs - startMs) / spanMs : i / (n - 1)));
+  const normT = computeNormT(points);
   const bounds = Array.from({ length: count + 1 }, (_, k) => {
     const t = k / count;
     if (k === 0) return { c: [points[0]!.gcjLng, points[0]!.gcjLat] as [number, number], fi: 0, ms: startMs };
@@ -729,29 +796,11 @@ export function buildLegTrackSegments(
   const stops = isDark ? DARK_STOPS : LIGHT_STOPS;
   const mutedColor = isDark ? DARK_MUTED : LIGHT_MUTED;
   const outlineColor = isDark ? DARK_OUTLINE : LIGHT_OUTLINE;
-  const hasFocus = options.focusedLegIndex != null && options.focusedLegIndex >= 0 && options.focusedLegIndex < legs.length;
   const activeTs = options.activeTimestampMs ?? null;
-
-  let primaryLegIndex = legs.length - 1;
-  if (hasFocus) {
-    primaryLegIndex = options.focusedLegIndex!;
-  } else if (activeTs !== null) {
-    let found = legs.findIndex((l) => activeTs >= l.startMs && activeTs <= l.endMs);
-    if (found < 0) {
-      found = 0;
-      for (let i = 0; i < legs.length; i += 1) {
-        if (legs[i]!.startMs <= activeTs) {
-          found = i;
-        }
-      }
-    }
-    primaryLegIndex = found;
-  }
-
+  const { primaryIdx: primaryLegIndex, dimOthers } = resolvePrimaryLegIndex(legs, options.focusedLegIndex, activeTs);
   const counts = allocateLegSegments(legs, options.minSegments ?? 16, options.maxSegments ?? 24);
   const out: TrackSegment[] = [];
   let segIndex = 0;
-  const dimOthers = hasFocus || activeTs !== null;
 
   for (let li = 0; li < legs.length; li += 1) {
     const leg = legs[li]!;
@@ -759,62 +808,46 @@ export function buildLegTrackSegments(
       continue;
     }
     const isPrimary = li === primaryLegIndex;
-    const raw = leg.anchors ?? leg.points;
-    const gaps: Array<[number, number]> = [];
-    for (let i = 1; i < raw.length; i += 1) {
-      if (isBlackoutGap(raw[i - 1]!, raw[i]!)) {
-        gaps.push([raw[i - 1]!.timestampMs, raw[i]!.timestampMs]);
-      }
-    }
+    const gaps = findBlackoutGaps(leg.anchors ?? leg.points);
     const rawSegs = sliceGradient(leg.points, counts[li]!, stops);
     for (const s of rawSegs) {
       const idx = segIndex++;
-      const mid = (s.startMs + s.endMs) * 0.5;
-      const matchedGap = gaps.find(
-        ([g0, g1]) => s.startMs < g1 && s.endMs > g0 && ((mid >= g0 && mid <= g1) || (g0 >= s.startMs && g1 <= s.endMs)),
-      );
-      let isGap = false;
-      if (matchedGap) {
-        const [g0, g1] = matchedGap;
-        const spanPts = leg.points.filter((p) => p.timestampMs >= g0 && p.timestampMs <= g1);
-        const roadSnapped = spanPts.length > 2 && spanPts.some((p) => p.confidence !== "gap");
-        isGap = !roadSnapped;
-      }
+      const isGap = isSpanInBlackoutGap(s.startMs, s.endMs, leg.points, gaps);
       const spanConf = summarizeSpanConfidence(leg.points, s.startMs, s.endMs);
       const segConf = isGap ? "gap" : spanConf.confidence;
       const upcoming = isPrimary && activeTs !== null && s.startMs > activeTs;
       const inferredPrimary = isPrimary && !upcoming && !isGap && segConf === "inferred";
-      const solid = isPrimary && !upcoming && !isGap && !inferredPrimary;
+      const sim = isPrimary && !upcoming && (isGap || inferredPrimary);
+      const solid = isPrimary && !upcoming && !sim;
       out.push(
         styleSeg(
           s,
           idx,
           leg.index,
           legs.length,
-          isPrimary ? (upcoming ? 3.8 : inferredPrimary ? 4.5 : 5) : dimOthers ? 3 : 3.2,
+          isPrimary ? (upcoming ? 3.8 : sim ? 4.4 : 5) : dimOthers ? 3 : 3.2,
           isPrimary
             ? upcoming
               ? 0.32
               : isGap
-                ? 0.55
+                ? 0.48
                 : inferredPrimary
-                  ? 0.82
+                  ? 0.58
                   : activeTs !== null
                     ? 0.9
                     : 0.86
             : dimOthers
               ? 0.15
               : 0.4,
-          isGap || inferredPrimary ? "dashed" : "solid",
+          "solid",
           solid,
           isPrimary ? s.strokeColor : mutedColor,
           outlineColor,
           isPrimary ? (upcoming ? 45 : 55) : dimOthers ? 25 : 30,
-          inferredPrimary
+          sim
             ? {
-                strokeDasharray: [10, 6],
-                isOutline: true,
-                borderWeight: 1.3,
+                isOutline: false,
+                borderWeight: 0,
                 showDir: false,
                 confidence: segConf,
                 confidenceScore: spanConf.confidenceScore,

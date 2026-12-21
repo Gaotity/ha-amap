@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import pkg from "../../package.json";
 import { GeocoderDailyBudget, type StorageLike } from "../../src/amap/geocoder-budget";
 import {
   passesFidelityGate,
@@ -901,8 +902,9 @@ describe("RoadSnapService", () => {
     expect(resWalk!.points.some((p) => Math.abs(p.gcjLat - 39.9004) < 1e-4)).toBe(true);
   });
 
-  it("uses v5 storage keys and recovers from JSONP script-block events through direct proxy fetch", async () => {
-    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v5");
+  it("uses package-versioned cache key, keeps v5 budget key, and recovers from JSONP script-block events through direct proxy fetch", async () => {
+    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.6.5");
+    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe(`ha-amap-card:road-snap-cache:v${pkg.version}`);
     expect(ROAD_SNAP_BUDGET_STORAGE_KEY).toBe("ha-amap-card:road-snap-budget:v5");
 
     const t0 = 1_700_000_000_000;

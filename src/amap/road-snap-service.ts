@@ -1,3 +1,4 @@
+import { version as CARD_VERSION } from "../../package.json";
 import { DEFAULT_DAILY_ROAD_SNAP_CAP, MAX_DAILY_ROAD_SNAP_CAP } from "../config/schema";
 import { computeCorridorSupport, type CorridorSample } from "../data/corridor-memory";
 import type { HistoryTrackPoint, HistoryTripLeg, NormalizedHistoryEntry } from "../data/history";
@@ -12,7 +13,7 @@ import { loadAllowedPlugins } from "./plugin-allowlist";
 import { PersistentLruCache, SerialQuotaQueue, defaultStorage, toQuotaErrorPayload } from "./quota-cache";
 import { normalizeServiceHost } from "./sdk-loader";
 
-export const ROAD_SNAP_CACHE_STORAGE_KEY = "ha-amap-card:road-snap-cache:v5";
+export const ROAD_SNAP_CACHE_STORAGE_KEY = `ha-amap-card:road-snap-cache:v${CARD_VERSION}`;
 export const ROAD_SNAP_BUDGET_STORAGE_KEY = "ha-amap-card:road-snap-budget:v5";
 export const ROAD_SNAP_CACHE_TTL_MS = 86_400_000;
 export const ROAD_SNAP_CACHE_MAX_ENTRIES = 80;

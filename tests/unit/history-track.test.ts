@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MapInitCircuitBreaker } from "../../src/amap/circuit-breaker";
+import { AmapMapRenderer, circlePixelRadius, circleZoomFade } from "../../src/amap/map-renderer";
 import { AmapTrackLayer } from "../../src/amap/track-layer";
 import "../../src/components/amap-timeline";
 import type {
@@ -659,7 +661,7 @@ describe("AmapTrackLayer", () => {
     expect(layer.getPolylinesForLeg(0)).toHaveLength(olderSegs.length);
     expect(layer.getPolylinesForLeg(1)).toHaveLength(latestSegs.length);
 
-    // Blackout gap segments (>3500 m and >8 min) render dashed with 0.55 opacity.
+    // Blackout gap segments (>3500 m and >8 min) render continuous solid translucent ribbons with 0.48 opacity.
     const gapBase = 1_700_000_000_000;
     const gapAnchors: HistoryTrackPoint[] = [
       { ...makePoints(1, gapBase, 0)[0]!, gcjLng: 116.3, gcjLat: 39.9 },
@@ -676,11 +678,11 @@ describe("AmapTrackLayer", () => {
         points: gapAnchors,
       },
     ]);
-    const dashed = gapSegs.filter((s) => s.strokeStyle === "dashed");
-    const solid = gapSegs.filter((s) => s.strokeStyle === "solid");
-    expect(dashed.length).toBeGreaterThan(0);
+    const gapOnly = gapSegs.filter((s) => s.confidence === "gap");
+    const solid = gapSegs.filter((s) => s.confidence !== "gap");
+    expect(gapOnly.length).toBeGreaterThan(0);
     expect(solid.length).toBeGreaterThan(0);
-    expect(dashed.every((s) => s.strokeOpacity === 0.55 && s.showDir === false)).toBe(true);
+    expect(gapOnly.every((s) => s.strokeStyle === "solid" && s.strokeDasharray === undefined && s.strokeWeight === 4.4 && s.strokeOpacity === 0.48 && s.isOutline === false && s.borderWeight === 0 && s.showDir === false)).toBe(true);
 
     const created: Array<Record<string, unknown>> = [];
     const updated: Array<Record<string, unknown>> = [];
@@ -692,12 +694,67 @@ describe("AmapTrackLayer", () => {
     }
     const gapLayer = new AmapTrackLayer();
     gapLayer.setTrack({ Polyline: StylePolyline } as unknown as AMapNamespace, mockMap, gapSegs);
-    expect(created.some((o) => o.strokeStyle === "dashed")).toBe(true);
+    expect(created.every((o) => o.strokeStyle === "solid" && o.strokeDasharray === undefined)).toBe(true);
+    expect(created.some((o) => o.strokeOpacity === 0.48)).toBe(true);
     gapLayer.updateSegmentStyles(gapSegs);
     expect(updated).toHaveLength(0);
-    gapLayer.updateSegmentStyles(gapSegs.map((s) => ({ ...s, strokeStyle: "solid" as const })));
+    gapLayer.updateSegmentStyles(gapSegs.map((s) => ({ ...s, strokeOpacity: 0.86 })));
     gapLayer.updateSegmentStyles(gapSegs);
-    expect(updated.some((o) => o.strokeStyle === "dashed")).toBe(true);
+    expect(updated.some((o) => o.strokeOpacity === 0.48)).toBe(true);
+  });
+
+  it("mounts AMap.CustomLayer canvas with one invisible bounds polyline per leg and cleans up on clear", () => {
+    const polyOpts: Array<Record<string, unknown>> = [];
+    const customLayers: Array<{ canvas: HTMLCanvasElement; opts: Record<string, unknown>; setMap: ReturnType<typeof vi.fn>; render?: () => void }> = [];
+    class MockPolyline {
+      constructor(opts: Record<string, unknown>) {
+        polyOpts.push(opts);
+      }
+    }
+    class MockCustomLayer {
+      setMap = vi.fn();
+      show = vi.fn();
+      hide = vi.fn();
+      render?: () => void;
+      constructor(public canvas: HTMLCanvasElement, public opts: Record<string, unknown>) {
+        customLayers.push(this);
+      }
+    }
+    const add = vi.fn();
+    const remove = vi.fn();
+    const mockMap = {
+      add,
+      remove,
+      getZoom: () => 13,
+      getCenter: () => ({ getLng: () => 116.4, getLat: () => 39.9 }),
+      getSize: () => ({ width: 800, height: 600, getWidth: () => 800, getHeight: () => 600 }),
+      lngLatToPixel: () => ({ x: 0, y: 0 }),
+      pixelToLngLat: () => ({ getLng: () => 116.4, getLat: () => 39.9 }),
+    } as unknown as AMapMap;
+    const mockAmap = { Polyline: MockPolyline, CustomLayer: MockCustomLayer } as unknown as AMapNamespace;
+    const leg0Pts = makePoints(4, 1_700_000_000_000, 60_000);
+    const leg1Pts = makePoints(4, 1_700_003_600_000, 60_000);
+    const legs: HistoryTripLeg[] = [
+      { index: 0, startMs: leg0Pts[0]!.timestampMs, endMs: leg0Pts[3]!.timestampMs, distanceMeters: 800, points: leg0Pts },
+      { index: 1, startMs: leg1Pts[0]!.timestampMs, endMs: leg1Pts[3]!.timestampMs, distanceMeters: 800, points: leg1Pts },
+    ];
+    const layer = new AmapTrackLayer();
+    layer.setTrack(mockAmap, mockMap, buildLegTrackSegments(legs), undefined, true, undefined, { legs, isDark: true });
+
+    expect(customLayers).toHaveLength(1);
+    expect(customLayers[0]!.canvas.getAttribute("data-track-canvas")).toBe("true");
+    expect(customLayers[0]!.opts.zIndex).toBe(65);
+    expect(customLayers[0]!.opts.alwaysRender).toBe(true);
+    expect(polyOpts).toHaveLength(2);
+    expect(polyOpts.every((o) => o.strokeOpacity === 0 && o.extData === "track:leg-bounds")).toBe(true);
+    expect(layer.getPolylinesForLeg(0)).toHaveLength(1);
+    expect(layer.getPolylinesForLeg(1)).toHaveLength(1);
+
+    layer.clear(mockMap);
+    expect(remove).toHaveBeenCalledWith(customLayers[0]);
+    expect(customLayers[0]!.setMap).toHaveBeenCalledWith(null);
+    expect(layer.getPolylinesForLeg(0)).toHaveLength(0);
+    expect(layer.getPolylinesForLeg(1)).toHaveLength(0);
   });
 
   it("renders primary and secondary anchor dots with tooltips and click callbacks", () => {
@@ -760,6 +817,245 @@ describe("AmapTrackLayer", () => {
     markerInstances[1]!.handlers.get("click")?.();
     expect(onAnchorClick).toHaveBeenCalledTimes(2);
     expect(onAnchorClick).toHaveBeenLastCalledWith(pts[1]);
+  });
+
+  it("computes circlePixelRadius and circleZoomFade thresholds cleanly", () => {
+    const rLow = circlePixelRadius(39.98, 1400, 10.5);
+    expect(rLow).toBeLessThan(28);
+    expect(circleZoomFade(rLow)).toBe(0);
+    expect(circleZoomFade(0)).toBe(0);
+    expect(circleZoomFade(28)).toBe(0);
+    expect(circleZoomFade(33)).toBeCloseTo(0.5, 5);
+    expect(circleZoomFade(38)).toBe(1);
+    const rHigh = circlePixelRadius(39.98, 1400, 13);
+    expect(rHigh).toBeGreaterThan(38);
+    expect(circleZoomFade(rHigh)).toBe(1);
+    // Keeps mPerPx positive near the poles.
+    expect(Number.isFinite(circlePixelRadius(89, 500, 12))).toBe(true);
+    expect(circlePixelRadius(89, 500, 12)).toBeGreaterThan(0);
+  });
+
+  it("hides anchor dots within 22 px of zone badges and restores them when separated", () => {
+    const markerInstances: Array<{ opts: Record<string, unknown> }> = [];
+    class MockPolyline {}
+    class MockMarker {
+      opts: Record<string, unknown>;
+      constructor(opts: Record<string, unknown>) {
+        this.opts = opts;
+        markerInstances.push(this);
+      }
+      on() {}
+    }
+    const pts = makePoints(2, Date.now() - 120_000, 60_000);
+    const baseLng = pts[0]!.gcjLng;
+    const baseLat = pts[0]!.gcjLat;
+    let pxPerDeg = 10_000;
+    const mockMapCtn = {
+      add: vi.fn(),
+      remove: vi.fn(),
+      getZoom: () => 12,
+      lngLatToContainer: ([lng, lat]: [number, number]) => ({
+        x: (lng - baseLng) * pxPerDeg,
+        y: (lat - baseLat) * pxPerDeg,
+      }),
+    } as unknown as AMapMap;
+    const mockAmap = { Polyline: MockPolyline, Marker: MockMarker } as unknown as AMapNamespace;
+
+    const layer = new AmapTrackLayer();
+    layer.setTrack(
+      mockAmap,
+      mockMapCtn,
+      buildGradientSegments(pts),
+      [
+        { point: pts[0]!, primary: true },
+        { point: pts[1]!, primary: false },
+      ],
+      true,
+    );
+
+    const primaryEl = markerInstances[0]!.opts.content as HTMLElement;
+    const secondaryEl = markerInstances[1]!.opts.content as HTMLElement;
+
+    // A minimal map without projection methods makes no changes.
+    layer.syncZoneClearance({ add: vi.fn(), remove: vi.fn() } as unknown as AMapMap, [[baseLng, baseLat]]);
+    expect(primaryEl.hasAttribute("data-anchor-occluded")).toBe(false);
+
+    // Distance is 0 px for primary and ~14.1 px for secondary, so both dots are occluded (< 22 px).
+    layer.syncZoneClearance(mockMapCtn, [[baseLng, baseLat]]);
+    expect(primaryEl.style.opacity).toBe("0");
+    expect(primaryEl.style.pointerEvents).toBe("none");
+    expect(primaryEl.getAttribute("data-anchor-occluded")).toBe("true");
+    expect(secondaryEl.style.opacity).toBe("0");
+    expect(secondaryEl.style.pointerEvents).toBe("none");
+    expect(secondaryEl.getAttribute("data-anchor-occluded")).toBe("true");
+
+    // A zone badge far from both dots restores primary and secondary.
+    layer.syncZoneClearance(mockMapCtn, [[baseLng + 0.01, baseLat + 0.01]]);
+    expect(primaryEl.style.opacity).toBe("1");
+    expect(primaryEl.style.pointerEvents).toBe("auto");
+    expect(primaryEl.hasAttribute("data-anchor-occluded")).toBe(false);
+    expect(secondaryEl.style.opacity).toBe("0.78");
+    expect(secondaryEl.style.pointerEvents).toBe("auto");
+    expect(secondaryEl.hasAttribute("data-anchor-occluded")).toBe(false);
+
+    // The lngLatToPixel fallback at higher zoom separates secondary by >= 22 px while primary stays occluded.
+    pxPerDeg = 20_000;
+    const mockMapPx = {
+      add: vi.fn(),
+      remove: vi.fn(),
+      getZoom: () => 14,
+      lngLatToPixel: ([lng, lat]: [number, number]) => ({
+        x: (lng - baseLng) * pxPerDeg,
+        y: (lat - baseLat) * pxPerDeg,
+      }),
+    } as unknown as AMapMap;
+    layer.syncZoneClearance(mockMapPx, [[baseLng, baseLat]]);
+    expect(primaryEl.getAttribute("data-anchor-occluded")).toBe("true");
+    expect(secondaryEl.style.opacity).toBe("0.78");
+    expect(secondaryEl.style.pointerEvents).toBe("auto");
+    expect(secondaryEl.hasAttribute("data-anchor-occluded")).toBe(false);
+  });
+
+  it("occludes colliding lower-priority zone badges at low zoom and restores them after zoom in", async () => {
+    const prevAmap = window.AMap;
+    try {
+      const markerEls = new Map<string, HTMLElement>();
+      const listeners = new Map<string, Set<() => void>>();
+      let pxPerDeg = 10_000;
+      let zoom = 11;
+      const baseLng = 116.39;
+      const baseLat = 39.9;
+
+      class StubMap {
+        on(name: string, fn: () => void) {
+          if (!listeners.has(name)) listeners.set(name, new Set());
+          listeners.get(name)!.add(fn);
+        }
+        off(name: string, fn: () => void) {
+          listeners.get(name)?.delete(fn);
+        }
+        getZoom() {
+          return zoom;
+        }
+        lngLatToContainer([lng, lat]: [number, number]) {
+          return { x: (lng - baseLng) * pxPerDeg, y: (baseLat - lat) * pxPerDeg };
+        }
+        add() {}
+        remove() {}
+        clearMap() {}
+        destroy() {}
+      }
+
+      class StubMarker {
+        constructor(opts: { content?: HTMLElement; extData?: unknown }) {
+          if (opts.content instanceof HTMLElement && typeof opts.extData === "string") {
+            markerEls.set(opts.extData, opts.content);
+          }
+        }
+        on() {}
+      }
+
+      class StubCircle {
+        setOptions() {}
+      }
+
+      window.AMap = {
+        Map: StubMap,
+        Marker: StubMarker,
+        Circle: StubCircle,
+        Pixel: class {
+          constructor(public x: number, public y: number) {}
+          getX() { return this.x; }
+          getY() { return this.y; }
+        },
+        TileLayer: { Satellite: class {}, RoadNet: class {}, Traffic: class {} },
+      } as unknown as AMapNamespace;
+
+      const hass: HomeAssistant = {
+        states: {
+          "zone.home": {
+            entity_id: "zone.home",
+            state: "1",
+            attributes: { friendly_name: "家", latitude: baseLat, longitude: baseLng, radius: 150, persons: ["person.alice"] },
+            last_changed: "2026-12-15T00:00:00Z",
+            last_updated: "2026-12-15T00:00:00Z",
+          },
+          "zone.passive_near": {
+            entity_id: "zone.passive_near",
+            state: "0",
+            attributes: { friendly_name: "缓冲区", latitude: baseLat, longitude: baseLng + 0.002, radius: 120, passive: true },
+            last_changed: "2026-12-15T00:00:00Z",
+            last_updated: "2026-12-15T00:00:00Z",
+          },
+          "zone.above_stack": {
+            entity_id: "zone.above_stack",
+            state: "0",
+            attributes: { friendly_name: "北侧点", latitude: baseLat + 0.0034, longitude: baseLng, radius: 100, passive: false },
+            last_changed: "2026-12-15T00:00:00Z",
+            last_updated: "2026-12-15T00:00:00Z",
+          },
+          "person.alice": {
+            entity_id: "person.alice",
+            state: "home",
+            attributes: { friendly_name: "Alice", latitude: baseLat, longitude: baseLng },
+            last_changed: "2026-12-15T00:00:00Z",
+            last_updated: "2026-12-15T00:00:00Z",
+          },
+        },
+      };
+      const snapshot = parseEntities(hass, { show_all: true });
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const renderer = new AmapMapRenderer({}, new MapInitCircuitBreaker());
+      await renderer.init({
+        lightHost: host,
+        amapKey: "test-key",
+        mapStyle: "amap://styles/dark",
+        viewMode: "2D",
+        zoom,
+        center: [baseLng, baseLat],
+        clusterMarkers: false,
+      });
+
+      renderer.renderEntities({
+        snapshot,
+        activeTab: "people",
+        selectedEntityId: null,
+        config: { show_zone_radius: false, cluster_markers: false, theme_mode: "dark" },
+        isDark: true,
+      });
+
+      const homeEl = markerEls.get("zone.home")!;
+      const passiveEl = markerEls.get("zone.passive_near")!;
+      const aboveStackEl = markerEls.get("zone.above_stack")!;
+      // zone.home stays visible; passive badge (20 px away) and stack-colliding badge (at y - 34) hide.
+      expect(homeEl.hasAttribute("data-zone-occluded")).toBe(false);
+      expect(homeEl.style.opacity).not.toBe("0");
+      expect(passiveEl.style.opacity).toBe("0");
+      expect(passiveEl.style.pointerEvents).toBe("none");
+      expect(passiveEl.getAttribute("data-zone-occluded")).toBe("true");
+      expect(aboveStackEl.getAttribute("data-zone-occluded")).toBe("true");
+
+      // Zoom in so both badges move at least 34 px away from zone.home and its occupant stack.
+      zoom = 14;
+      pxPerDeg = 25_000;
+      for (const fn of Array.from(listeners.get("zoomchange") ?? [])) {
+        fn();
+      }
+      expect(passiveEl.style.opacity).toBe("1");
+      expect(passiveEl.style.pointerEvents).toBe("auto");
+      expect(passiveEl.hasAttribute("data-zone-occluded")).toBe(false);
+      expect(aboveStackEl.style.opacity).toBe("1");
+      expect(aboveStackEl.hasAttribute("data-zone-occluded")).toBe(false);
+
+      renderer.destroy();
+    } finally {
+      if (prevAmap === undefined) {
+        delete window.AMap;
+      } else {
+        window.AMap = prevAmap;
+      }
+    }
   });
 });
 
@@ -1086,6 +1382,7 @@ describe("<amap-timeline>", () => {
     el.roadSnapAvailable = true;
     el.roadSnapActive = true;
     el.reportedPointCount = 12;
+    el.legCount = 2;
     el.trackConfidence = {
       overallPct: 78,
       verifiedPct: 60,
@@ -1106,11 +1403,19 @@ describe("<amap-timeline>", () => {
     expect(cfh?.textContent).toContain("置信度 78%");
 
     const cfl = cf!.querySelector(".cfl");
+    expect(cfl?.querySelector(".sw.g")).not.toBeNull();
+    expect(cfl?.querySelector(".sw.s")).not.toBeNull();
+    expect(cfl?.querySelector(".sw.r")).not.toBeNull();
+    expect(cfl?.querySelector(".sw.p")).not.toBeNull();
+    expect(cfl?.querySelector(".sw.m")).not.toBeNull();
+    expect(cfl?.textContent).toContain("时间 早→晚");
     expect(cfl?.textContent).toContain("实测 60%");
     expect(cfl?.textContent).toContain("导航模拟 40%");
     expect(cfl?.textContent).toContain("上报点 12");
+    expect(cfl?.textContent).toContain("较早行程");
 
     const cfn = cf!.querySelector(".cfn");
+    expect(cfn?.textContent).toContain("柔光双层带为路网推演");
     expect(cfn?.textContent).toContain("模拟段非真实轨迹");
 
     el.trackConfidence = {
@@ -1126,6 +1431,19 @@ describe("<amap-timeline>", () => {
     expect(fb!.querySelector(".cfr")).toBeNull();
     expect(fb!.querySelector(".cfh .cftt")?.textContent).toContain("今日浏览器贴路次数已达上限");
     expect(fb!.querySelector(".cfh .cfn")?.textContent).toContain("当前回退为平滑曲线");
+    expect(fb!.querySelector(".cfl .sw.g")).not.toBeNull();
+    expect(fb!.querySelector(".cfl")?.textContent).toContain("时间 早→晚");
+
+    el.roadSnapActive = false;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector("[data-timeline-confidence]")).toBeNull();
+    const rawLegend = el.shadowRoot!.querySelector('[data-timeline-legend="raw"]');
+    expect(rawLegend).not.toBeNull();
+    expect(rawLegend?.querySelector(".sw.g")).not.toBeNull();
+    expect(rawLegend?.querySelector(".sw.p")).not.toBeNull();
+    expect(rawLegend?.querySelector(".sw.m")).not.toBeNull();
+    expect(rawLegend?.textContent).toContain("时间 早→晚");
+    expect(rawLegend?.textContent).toContain("较早行程");
   });
 
   it("paces dense <20m moving vertices uniformly while compressing >=60s stationary stays", () => {

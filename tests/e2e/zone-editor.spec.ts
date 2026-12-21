@@ -127,11 +127,13 @@ test.describe("HA AMap Phase 3 visual zone editor and timeline polish", () => {
     await page.locator('amap-overview button[data-tab="zones"]').click();
     await expect(page.locator('amap-overview button[data-action="zone-create"]')).toBeVisible();
 
-    // Open create editor and verify CircleEditor loads with handles.
+    // Open create editor and verify first-party drag handles mount without loading AMap.CircleEditor.
     await page.locator('amap-overview button[data-action="zone-create"]').click();
     await expect(page.locator('amap-overview [data-zone-editor="create"]')).toBeVisible();
-    await expect(page.locator('ha-amap-card [data-circle-handle="center"]')).toBeVisible();
-    await expect(page.locator('ha-amap-card [data-circle-handle="radius"]')).toBeVisible();
+    const centerHandle = page.locator('ha-amap-card [data-circle-handle="center"]');
+    const radiusHandle = page.locator('ha-amap-card [data-circle-handle="radius"]');
+    await expect(centerHandle).toBeVisible();
+    await expect(radiusHandle).toBeVisible();
     const radiusPill = page.locator("ha-amap-card [data-zone-radius-pill]");
     await expect(radiusPill).toBeVisible();
     await expect(radiusPill).toHaveText("150 m");
@@ -139,12 +141,12 @@ test.describe("HA AMap Phase 3 visual zone editor and timeline polish", () => {
     expect(pillBg).not.toBe("rgb(255, 255, 255)");
 
     const openTelemetry = await getTelemetry(page);
-    expect(openTelemetry.loadedPlugins).toContain("AMap.CircleEditor");
-    expect(openTelemetry.circleEditorOpenCount).toBe(1);
+    expect(openTelemetry.loadedPlugins).not.toContain("AMap.CircleEditor");
+    expect(openTelemetry.circleEditorOpenCount).toBe(0);
 
-    // Drag radius handle outward and click map to move draft center.
-    const wgsBefore = await page.locator("amap-overview [data-zone-wgs84]").textContent();
-    const radiusHandle = page.locator('ha-amap-card [data-circle-handle="radius"]');
+    // Drag radius handle outward and verify pill and sidebar input both update live.
+    const radiusInput = page.locator('amap-overview input[data-zone-field="radius-number"]');
+    await expect(radiusInput).toHaveValue("150");
     const rBox = await radiusHandle.boundingBox();
     expect(rBox).not.toBeNull();
     if (rBox) {
@@ -154,11 +156,27 @@ test.describe("HA AMap Phase 3 visual zone editor and timeline polish", () => {
       await page.mouse.up();
     }
     await expect(radiusPill).not.toHaveText("150 m");
+    await expect(radiusInput).not.toHaveValue("150");
 
+    // Drag center handle and verify WGS-84 display updates live.
+    const wgsBeforeDrag = await page.locator("amap-overview [data-zone-wgs84]").textContent();
+    const cBox = await centerHandle.boundingBox();
+    expect(cBox).not.toBeNull();
+    if (cBox) {
+      await page.mouse.move(cBox.x + cBox.width / 2, cBox.y + cBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(cBox.x + cBox.width / 2 + 45, cBox.y + cBox.height / 2 - 30);
+      await page.mouse.up();
+    }
+    await page.waitForTimeout(80);
+    const wgsAfterDrag = await page.locator("amap-overview [data-zone-wgs84]").textContent();
+    expect(wgsAfterDrag).not.toBe(wgsBeforeDrag);
+
+    // Click map container and verify draft center moves again.
     await page.locator("ha-amap-card .amap-container").click({ position: { x: 760, y: 420 } });
     await page.waitForTimeout(100);
-    const wgsAfter = await page.locator("amap-overview [data-zone-wgs84]").textContent();
-    expect(wgsAfter).not.toBe(wgsBefore);
+    const wgsAfterClick = await page.locator("amap-overview [data-zone-wgs84]").textContent();
+    expect(wgsAfterClick).not.toBe(wgsAfterDrag);
 
     await page.locator('amap-overview input[data-zone-field="name"]').fill("测试咖啡店");
     await page.locator('amap-overview button[data-zone-icon="mdi:cart"]').click();

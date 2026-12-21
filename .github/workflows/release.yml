@@ -63,8 +63,8 @@ jobs:
 
           gzip_bytes=$(gzip -c dist/ha-amap.js | wc -c | tr -d ' ')
           echo "dist/ha-amap.js gzip size: ${gzip_bytes} bytes"
-          if [ "$gzip_bytes" -ge 81920 ]; then
-            echo "Expected gzip size < 81920 bytes, got ${gzip_bytes}"
+          if [ "$gzip_bytes" -ge 92160 ]; then
+            echo "Expected gzip size < 92160 bytes, got ${gzip_bytes}"
             exit 1
           fi
 

@@ -387,6 +387,33 @@ test.describe("HA AMap Card E2E", () => {
       expect(zoneTelemetry.circleCount).toBe(4);
       expect(zoneTelemetry.markerCount).toBe(5);
 
+      const homeCircle = page.locator(
+        'ha-amap-card svg.amap-vectors circle[data-mock-circle="true"][data-entity-id="zone.home"]',
+      );
+      await expect(homeCircle).toHaveAttribute("stroke-opacity", "0");
+      await expect(homeCircle).toHaveAttribute("fill-opacity", "0");
+
+      const homeBadge = page.locator(
+        'ha-amap-card .ha-amap-marker-zone[data-entity-id="zone.home"]',
+      );
+      const schoolBadge = page.locator(
+        'ha-amap-card .ha-amap-marker-zone[data-entity-id="zone.school_passive"]',
+      );
+      await expect(homeBadge).not.toHaveAttribute("data-zone-occluded", "true");
+      await expect(homeBadge).toHaveCSS("opacity", "1");
+      await expect(schoolBadge).toHaveAttribute("data-zone-occluded", "true");
+      await expect(schoolBadge).toHaveCSS("opacity", "0");
+
+      const zoomInBtn = page.locator('amap-controls button[data-control="zoom-in"]');
+      for (let i = 0; i < 3; i += 1) {
+        await zoomInBtn.click();
+      }
+      await expect
+        .poll(async () => Number((await homeCircle.getAttribute("stroke-opacity")) ?? "0"))
+        .toBeGreaterThan(0.5);
+      await expect(schoolBadge).not.toHaveAttribute("data-zone-occluded", "true");
+      await expect(schoolBadge).toHaveCSS("opacity", "1");
+
       // Verifies that all 3 tabs render when standalone devices exist.
       await openHarness(page, "layout=panel&theme=dark&withDevices=1");
       await waitForMapReady(page);
