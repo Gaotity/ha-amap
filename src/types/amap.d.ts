@@ -278,6 +278,7 @@ export interface AMapNamespace {
     policy?: number;
     hideMarkers?: boolean;
   }) => AMapDriving;
+  DrivingPolicy?: Record<string, number>;
   Walking?: new (options?: {
     hideMarkers?: boolean;
   }) => AMapWalking;

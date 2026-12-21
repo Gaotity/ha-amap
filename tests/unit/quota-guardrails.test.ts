@@ -432,8 +432,8 @@ describe("quota-guardrails", () => {
         isDark: true
       });
       expect(mock.createdCircles).toHaveLength(1);
-      expect(mock.createdCircles[0]?.fillOpacity).toBe(0.28);
-      expect(mock.createdCircles[0]?.strokeWeight).toBe(3);
+      expect(mock.createdCircles[0]?.fillOpacity).toBe(0.16);
+      expect(mock.createdCircles[0]?.strokeWeight).toBe(2);
 
       // fitAll uses [top, bottom, left, right] avoid order and FOCUS_MAX_ZOOM=17
       renderer.fitAll({

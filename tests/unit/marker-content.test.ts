@@ -94,7 +94,7 @@ describe("marker content builders", () => {
     expect(stackFour.textContent).toContain("+1");
   });
 
-  it("uses no border for unselected zone markers and a 2px highlight when selected", () => {
+  it("uses theme-aware borders for unselected and selected zone markers", () => {
     const home = makeEntity({
       entityId: "zone.home",
       domain: "zone",
@@ -106,7 +106,7 @@ describe("marker content builders", () => {
     const unselected = buildZoneMarkerContent(home, false);
     const selected = buildZoneMarkerContent(home, true);
 
-    expect(unselected.style.border).toMatch(/^(none|0px)/);
-    expect(selected.style.border).toContain("2px solid");
+    expect(unselected.style.border).toBe("1.5px solid rgba(255, 255, 255, 0.24)");
+    expect(selected.style.border).toBe("1.5px solid rgba(255, 255, 255, 0.94)");
   });
 });

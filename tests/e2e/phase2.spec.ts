@@ -150,8 +150,17 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     const timeline = page.locator("amap-timeline");
     const snapBtn = timeline.locator('button[data-action="timeline-road-snap"]');
     await expect(timeline.locator('[data-timeline-status="ready"]')).toBeVisible();
+    const segGroup = timeline.locator('.seg[role="radiogroup"]');
+    await expect(segGroup.locator("button[data-hours]")).toHaveCount(4);
+    await expect(segGroup.locator('button[data-action="timeline-road-snap"]')).toHaveCount(0);
+    await expect(segGroup.locator('button[data-action="timeline-follow"]')).toHaveCount(0);
+    const tgsGroup = timeline.locator(".tgs");
+    await expect(tgsGroup.locator('button[data-action="timeline-road-snap"]')).toHaveCount(1);
+    await expect(tgsGroup.locator('button[data-action="timeline-follow"]')).toHaveCount(1);
     await expect(snapBtn).toBeVisible();
     await expect(snapBtn).toHaveText("贴路");
+    await expect(snapBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(snapBtn).toHaveClass(/\bon\b/);
     await page.waitForTimeout(160);
     const sparseTelemetry = await getTelemetry(page);
     expect(sparseTelemetry.polylineCount).toBeGreaterThanOrEqual(16);
@@ -216,9 +225,13 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
 
     // Toggle off -> raw track, then toggle back on -> cache hit with 0 extra drivingCalls.
     await snapBtn.click();
-    await expect(snapBtn).toHaveText("原轨");
+    await expect(snapBtn).toHaveText("贴路");
+    await expect(snapBtn).toHaveAttribute("aria-pressed", "false");
+    await expect(snapBtn).not.toHaveClass(/\bon\b/);
     await snapBtn.click();
     await expect(snapBtn).toHaveText("贴路");
+    await expect(snapBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(snapBtn).toHaveClass(/\bon\b/);
     await page.waitForTimeout(80);
     expect((await getTelemetry(page)).drivingCalls.length).toBe(callCountAfterSnap);
 
@@ -461,7 +474,7 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
       .poll(() =>
         page
           .locator("amap-overview .desktop-sidebar")
-          .evaluate((el) => el.getBoundingClientRect().width >= 359 && el.getAnimations().length === 0),
+          .evaluate((el) => el.getBoundingClientRect().width >= 395 && el.getAnimations().length === 0),
       )
       .toBe(true);
 
@@ -494,6 +507,75 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     expect(Math.abs(backBox!.x - metaBox!.x)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(collapseBox!.x + collapseBox!.width - (metaBox!.x + metaBox!.width))).toBeLessThanOrEqual(0.5);
     expect(Math.abs(collapseBox!.x - (settingsBox!.x + settingsBox!.width) - 8)).toBeLessThanOrEqual(0.5);
+
+    expect(guards.blockedAmapUrls).toEqual([]);
+    expect(guards.pageErrors).toEqual([]);
+  });
+
+  test("collapsed desktop bar switches tabs in place, expands on active tab, and auto-expands on map marker click", async ({
+    page,
+  }) => {
+    const guards = await setupPageGuards(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openHarness(page, "layout=panel&theme=dark");
+    await waitForMapReady(page);
+
+    const card = page.locator("ha-amap-card");
+    const sidebar = page.locator("amap-overview .desktop-sidebar");
+    const compactTrack = page.locator("amap-overview .segmented-track.compact");
+
+    // Make sure that the bar shows compact tabs.
+    await page.locator('amap-overview button[data-action="toggle-collapse"]').click();
+    await expect(sidebar).toHaveClass(/\bcollapsed\b/);
+    await expect(compactTrack.locator('button[data-tab="people"]')).toContainText("人");
+    await expect(compactTrack.locator('button[data-tab="zones"]')).toContainText("区域");
+
+    // Set the active tab to zones while the sidebar stays closed.
+    const compactZonesTab = compactTrack.locator('button[data-tab="zones"]');
+    await compactZonesTab.click();
+    await expect(card).toHaveAttribute("data-tab", "zones");
+    await expect(sidebar).toHaveClass(/\bcollapsed\b/);
+
+    // Select the active tab again to open the sidebar.
+    await compactZonesTab.click();
+    await expect(sidebar).not.toHaveClass(/\bcollapsed\b/);
+
+    // Close the panel. Make sure that the button and the panel have the same dimensions.
+    await page.locator('amap-overview button[data-tab="people"]').click();
+    await page.locator('amap-overview button.entity-row[data-entity-id="person.suqing"]').click();
+    await expect(
+      page.locator('amap-overview .detail-body[data-detail-entity="person.suqing"]'),
+    ).toBeVisible();
+    await page.locator('amap-overview button[data-action="toggle-collapse"]').click();
+    await expect(sidebar).toHaveClass(/\bcollapsed\b/);
+
+    const chip = page.locator("amap-overview .collapsed-chip-btn");
+    await expect(chip).toBeVisible();
+    await expect(chip).toContainText("苏晴");
+    await expect
+      .poll(() => sidebar.evaluate((el) => el.getAnimations().length))
+      .toBe(0);
+
+    const chipBox = await chip.boundingBox();
+    const sidebarBox = await sidebar.boundingBox();
+    expect(chipBox).not.toBeNull();
+    expect(sidebarBox).not.toBeNull();
+    expect(Math.abs(chipBox!.width - sidebarBox!.width)).toBeLessThanOrEqual(3);
+    expect(Math.abs(chipBox!.height - sidebarBox!.height)).toBeLessThanOrEqual(3);
+
+    // Show all markers in the map view.
+    await page.locator('amap-controls button[aria-label="重置全览视野"]').click();
+    await expect(sidebar).toHaveClass(/\bcollapsed\b/);
+    await page.waitForTimeout(160);
+
+    // Select a map marker while the sidebar is closed to open its panel.
+    const homeMarker = page.locator('ha-amap-card .ha-amap-marker[data-entity-id="zone.home"]');
+    await expect(homeMarker).toBeVisible();
+    await homeMarker.click();
+    await expect(sidebar).not.toHaveClass(/\bcollapsed\b/);
+    await expect(
+      page.locator('amap-overview .detail-body[data-detail-entity="zone.home"]'),
+    ).toBeVisible();
 
     expect(guards.blockedAmapUrls).toEqual([]);
     expect(guards.pageErrors).toEqual([]);

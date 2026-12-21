@@ -731,19 +731,32 @@ class MockMarkerCluster extends MockEventEmitter implements AMapMarkerCluster {
   }
 }
 
+interface MockCircleEditorOptions {
+  editOptions?: Partial<AMapCircleOptions>;
+  movePoint?: { content?: HTMLElement | string; anchor?: string };
+  resizePoint?: { content?: HTMLElement | string; anchor?: string };
+}
+
 class MockCircleEditor extends MockEventEmitter implements AMapCircleEditor {
   private readonly map: MockMap;
   private readonly telemetry: MockAmapTelemetry;
+  private readonly editorOptions?: MockCircleEditorOptions;
   private target?: MockCircle;
   private opened = false;
   private centerHandle: HTMLButtonElement | null = null;
   private radiusHandle: HTMLButtonElement | null = null;
   private renderHook: (() => void) | null = null;
 
-  constructor(map: AMapMap, target?: AMapCircle, telemetry?: MockAmapTelemetry) {
+  constructor(
+    map: AMapMap,
+    target?: AMapCircle,
+    options?: Record<string, unknown>,
+    telemetry?: MockAmapTelemetry,
+  ) {
     super();
     this.map = map as MockMap;
     this.target = target instanceof MockCircle ? target : undefined;
+    this.editorOptions = options as MockCircleEditorOptions | undefined;
     this.telemetry = telemetry ?? createEmptyTelemetry();
   }
 
@@ -821,18 +834,48 @@ class MockCircleEditor extends MockEventEmitter implements AMapCircleEditor {
     this.opened = true;
     this.telemetry.circleEditorOpenCount += 1;
 
+    if (this.target && this.editorOptions?.editOptions) {
+      this.target.setOptions(this.editorOptions.editOptions);
+    }
+
     const centerHandle = document.createElement("button");
     centerHandle.type = "button";
-    centerHandle.setAttribute("data-circle-handle", "center");
-    centerHandle.style.cssText =
-      "position:absolute;width:18px;height:18px;border-radius:999px;border:2px solid #fff;background:#03a9f4;transform:translate(-50%,-50%);pointer-events:auto;cursor:move;z-index:200;padding:0;";
+    const moveContent = this.editorOptions?.movePoint?.content;
+    if (moveContent instanceof HTMLElement) {
+      if (
+        !moveContent.hasAttribute("data-circle-handle") &&
+        !moveContent.querySelector("[data-circle-handle]")
+      ) {
+        centerHandle.setAttribute("data-circle-handle", "center");
+      }
+      centerHandle.style.cssText =
+        "position:absolute;border:0;background:transparent;transform:translate(-50%,-50%);pointer-events:auto;cursor:grab;z-index:200;padding:0;line-height:0;";
+      centerHandle.appendChild(moveContent);
+    } else {
+      centerHandle.setAttribute("data-circle-handle", "center");
+      centerHandle.style.cssText =
+        "position:absolute;width:18px;height:18px;border-radius:999px;border:2px solid #fff;background:#03a9f4;transform:translate(-50%,-50%);pointer-events:auto;cursor:move;z-index:200;padding:0;";
+    }
     this.bindCenterDrag(centerHandle);
 
     const radiusHandle = document.createElement("button");
     radiusHandle.type = "button";
-    radiusHandle.setAttribute("data-circle-handle", "radius");
-    radiusHandle.style.cssText =
-      "position:absolute;width:14px;height:14px;border-radius:999px;border:2px solid #fff;background:#38bdf8;transform:translate(-50%,-50%);pointer-events:auto;cursor:ew-resize;z-index:200;padding:0;";
+    const resizeContent = this.editorOptions?.resizePoint?.content;
+    if (resizeContent instanceof HTMLElement) {
+      if (
+        !resizeContent.hasAttribute("data-circle-handle") &&
+        !resizeContent.querySelector("[data-circle-handle]")
+      ) {
+        radiusHandle.setAttribute("data-circle-handle", "radius");
+      }
+      radiusHandle.style.cssText =
+        "position:absolute;border:0;background:transparent;transform:translate(-50%,-50%);pointer-events:auto;cursor:ew-resize;z-index:200;padding:0;overflow:visible;line-height:0;";
+      radiusHandle.appendChild(resizeContent);
+    } else {
+      radiusHandle.setAttribute("data-circle-handle", "radius");
+      radiusHandle.style.cssText =
+        "position:absolute;width:14px;height:14px;border-radius:999px;border:2px solid #fff;background:#38bdf8;transform:translate(-50%,-50%);pointer-events:auto;cursor:ew-resize;z-index:200;padding:0;";
+    }
     this.bindRadiusDrag(radiusHandle);
 
     this.centerHandle = centerHandle;
@@ -1831,8 +1874,8 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
           };
         } else if (name === "AMap.CircleEditor") {
           amapNamespace.CircleEditor = class extends MockCircleEditor {
-            constructor(map: AMapMap, target?: AMapCircle) {
-              super(map, target, telemetry);
+            constructor(map: AMapMap, target?: AMapCircle, editorOptions?: Record<string, unknown>) {
+              super(map, target, editorOptions, telemetry);
             }
           };
         } else if (name === "AMap.Geocoder") {

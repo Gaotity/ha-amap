@@ -47,11 +47,20 @@ function createRoadMock(
     failGrasp?: boolean;
     detour?: boolean;
     errCode?: string;
+    drivingPolicyValue?: number;
     drivingPath?: (pts: [number, number][]) => [number, number][];
+    drivingRoutes?: (
+      pts: [number, number][],
+    ) => Array<{ distance?: number; time?: number; path: [number, number][] }>;
     walkingPath?: (a: [number, number], b: [number, number]) => [number, number][];
   } = {},
 ) {
-  const drivingCalls: Array<{ origin: unknown; dest: unknown; waypoints: unknown[] }> = [];
+  const drivingCalls: Array<{
+    origin: unknown;
+    dest: unknown;
+    waypoints: unknown[];
+    policy: number | undefined;
+  }> = [];
   const walkingCalls: Array<{ origin: unknown; dest: unknown }> = [];
   const graspCalls: number[] = [];
 
@@ -63,6 +72,10 @@ function createRoadMock(
   };
 
   class Driving {
+    private readonly _policy: number | undefined;
+    constructor(ctorOpts?: { policy?: number; hideMarkers?: boolean }) {
+      this._policy = ctorOpts?.policy;
+    }
     search(
       origin: [number, number],
       dest: [number, number],
@@ -70,9 +83,19 @@ function createRoadMock(
       cb: (s: string, r: unknown) => void,
     ) {
       const waypoints = searchOpts.waypoints ?? [];
-      drivingCalls.push({ origin, dest, waypoints });
+      drivingCalls.push({ origin, dest, waypoints, policy: this._policy });
       if (opts.errCode) {
         cb("error", { infocode: opts.errCode, info: "DAILY_QUERY_OVER_LIMIT" });
+        return;
+      }
+      if (opts.drivingRoutes) {
+        cb("complete", {
+          routes: opts.drivingRoutes([origin, ...waypoints, dest]).map((r) => ({
+            distance: r.distance,
+            time: r.time,
+            steps: [{ path: r.path }],
+          })),
+        });
         return;
       }
       if (opts.drivingPath) {
@@ -116,6 +139,9 @@ function createRoadMock(
 
   const amap = {
     Driving,
+    ...(opts.drivingPolicyValue !== undefined
+      ? { DrivingPolicy: { MULTI_POLICIES: opts.drivingPolicyValue } }
+      : {}),
     Walking,
     GraspRoad,
     plugin: vi.fn((_p: string | string[], cb: () => void) => cb()),
@@ -445,5 +471,138 @@ describe("RoadSnapService", () => {
     expect(svcLock.getBudgetStatus().locked).toBe(true);
     await svcLock.snapLegs({ legs: [shortLeg], enableRoadSnap: true, amap: lockMock.amap });
     expect(lockMock.drivingCalls).toHaveLength(1);
+  });
+
+  it("picks the best candidate route from MULTI_POLICIES in one call and uses driving5 cache keys", async () => {
+    const t0 = 1_700_000_000_000;
+    const anchors = [
+      pt(t0, 116.3, 39.9),
+      pt(t0 + 180_000, 116.3234, 39.9),
+      pt(t0 + 360_000, 116.3468, 39.9),
+    ];
+    const leg: HistoryTripLeg = {
+      index: 0,
+      startMs: anchors[0]!.timestampMs,
+      endMs: anchors[2]!.timestampMs,
+      distanceMeters: 4000,
+      anchors,
+      points: fitCentripetalTrack(anchors),
+    };
+    const mock = createRoadMock({
+      drivingPolicyValue: 5,
+      drivingRoutes: () => [
+        // Candidate 0 detours 500 m north from the middle anchor.
+        {
+          distance: 4120,
+          time: 360,
+          path: [
+            [116.3, 39.9],
+            [116.3234, 39.9045],
+            [116.3468, 39.9],
+          ],
+        },
+        // Candidate 1 passes the gate but shifts 160 m north with a 5x travel time.
+        {
+          distance: 4020,
+          time: 1800,
+          path: [
+            [116.3, 39.9],
+            [116.3234, 39.90144],
+            [116.3468, 39.9],
+          ],
+        },
+        // Candidate 2 stays close to the middle anchor and matches the observed duration.
+        {
+          distance: 4005,
+          time: 360,
+          path: [
+            [116.3, 39.9],
+            [116.3234, 39.9001],
+            [116.3468, 39.9],
+          ],
+        },
+      ],
+    });
+    const storage = memStorage();
+    const svc = new RoadSnapService({ storage, minIntervalMs: 0, now: () => t0 });
+    const [res] = await svc.snapLegs({ legs: [leg], enableRoadSnap: true, amap: mock.amap });
+    expect(mock.drivingCalls).toHaveLength(1);
+    expect(mock.drivingCalls[0]!.policy).toBe(5);
+    expect(res!.points.some((p) => Math.abs(p.gcjLat - 39.9001) < 1e-4)).toBe(true);
+    expect(res!.points.every((p) => p.gcjLat < 39.9005)).toBe(true);
+    expect(storage.data.get(ROAD_SNAP_CACHE_STORAGE_KEY)).toContain("driving5:");
+  });
+
+  it("accepts orthogonal grid drives with 4 km / 7 min steps and still skips 25 min gaps", async () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const toCoord = (x: number, y: number): [number, number] => [116.3 + x / mLng, 39.9 + y / mLat];
+    const fromM = (ts: number, x: number, y: number) => {
+      const [lng, lat] = toCoord(x, y);
+      return pt(ts, lng, lat);
+    };
+    const anchors = [
+      fromM(t0, 0, 0),
+      fromM(t0 + 7 * 60_000, 2828, 2828),
+      fromM(t0 + 14 * 60_000, 5656, 5656),
+    ];
+    // Each step spans 4 km with ratio 1.414 and a 1.414 km corner offset from the chord.
+    const gridPath: [number, number][] = [
+      toCoord(0, 0),
+      toCoord(0, 2000),
+      toCoord(2000, 2000),
+      toCoord(2000, 2828),
+      toCoord(2828, 2828),
+      toCoord(2828, 4828),
+      toCoord(4828, 4828),
+      toCoord(4828, 5656),
+      toCoord(5656, 5656),
+    ];
+    expect(passesFidelityGate(anchors, gridPath, 220)).toBe(true);
+    const rawDist =
+      haversineDistanceMeters(anchors[0]!.gcjLng, anchors[0]!.gcjLat, anchors[1]!.gcjLng, anchors[1]!.gcjLat) +
+      haversineDistanceMeters(anchors[1]!.gcjLng, anchors[1]!.gcjLat, anchors[2]!.gcjLng, anchors[2]!.gcjLat);
+    const snappedDist = gridPath.reduce(
+      (sum, p, i) => (i ? sum + haversineDistanceMeters(gridPath[i - 1]![0], gridPath[i - 1]![1], p[0], p[1]) : 0),
+      0,
+    );
+    expect(snappedDist / rawDist).toBeGreaterThan(1.4);
+    expect(snappedDist / rawDist).toBeLessThan(1.43);
+
+    const gridLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: anchors[0]!.timestampMs,
+      endMs: anchors[2]!.timestampMs,
+      distanceMeters: rawDist,
+      anchors,
+      points: fitCentripetalTrack(anchors),
+    };
+    const mock = createRoadMock({ drivingPath: () => gridPath });
+    const svc = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [res] = await svc.snapLegs({ legs: [gridLeg], enableRoadSnap: true, amap: mock.amap });
+    expect(mock.drivingCalls).toHaveLength(1);
+    expect(mock.drivingCalls[0]!.policy).toBe(5);
+    expect(res!.points.length).toBe(gridPath.length);
+
+    // Sparse 25 min gaps still bypass all AMap requests.
+    const sparsePts = [
+      fromM(t0, 0, 0),
+      fromM(t0 + 25 * 60_000, 4000, 0),
+    ];
+    const sparseLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: sparsePts[0]!.timestampMs,
+      endMs: sparsePts[1]!.timestampMs,
+      distanceMeters: 4000,
+      anchors: sparsePts,
+      points: fitCentripetalTrack(sparsePts),
+    };
+    const mockSparse = createRoadMock();
+    const resSparse = await svc.snapLegs({ legs: [sparseLeg], enableRoadSnap: true, amap: mockSparse.amap });
+    expect(mockSparse.drivingCalls).toHaveLength(0);
+    expect(mockSparse.walkingCalls).toHaveLength(0);
+    expect(mockSparse.graspCalls).toHaveLength(0);
+    expect(resSparse[0]!.points).toBe(sparseLeg.points);
   });
 });

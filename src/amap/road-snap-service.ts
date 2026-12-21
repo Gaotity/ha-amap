@@ -40,9 +40,15 @@ const ll = (p: HistoryTrackPoint): Coord => [p.gcjLng, p.gcjLat];
 const pDist = (a: Coord, b: Coord) => haversineDistanceMeters(a[0], a[1], b[0], b[1]);
 const pathDist = (c: Coord[]) => c.reduce((s, p, i) => (i ? s + pDist(c[i - 1]!, p) : 0), 0);
 const roundPts = (c: Coord[]): Coord[] => c.map(([x, y]) => [Math.round(x * 1e5) / 1e5, Math.round(y * 1e5) / 1e5]);
-const cacheKey = (m: RoadSnapMode, a: HistoryTrackPoint[]) => `${m}:${a.map((p) => `${p.gcjLng.toFixed(4)},${p.gcjLat.toFixed(4)}`).join(";")}`;
+const cacheKey = (m: string, a: HistoryTrackPoint[]) => `${m}:${a.map((p) => `${p.gcjLng.toFixed(4)},${p.gcjLat.toFixed(4)}`).join(";")}`;
 const routeCb = (done: DoneFn) => (st: string, res: unknown) =>
   done(st === "complete" ? extractRoute(res) : [], st === "complete" ? null : toQuotaErrorPayload(st, res));
+
+interface RouteCandidate {
+  coords: Coord[];
+  distanceM: number;
+  durationS: number;
+}
 
 function rdp(pts: HistoryTrackPoint[], eps: number): HistoryTrackPoint[] {
   if (pts.length <= 2) {
@@ -78,10 +84,9 @@ function toCoord(raw: unknown): Coord | null {
   return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null;
 }
 
-function extractRoute(res: unknown): Coord[] {
-  const steps = ((res as { routes?: Array<{ steps?: Array<{ path?: unknown[] }> }> } | null)?.routes?.[0]?.steps) ?? [];
+function extractStepPath(steps: Array<{ path?: unknown[] }> | undefined): Coord[] {
   const out: Coord[] = [];
-  for (const s of steps) {
+  for (const s of steps ?? []) {
     for (const item of s.path ?? []) {
       const pt = toCoord(item);
       const prev = out[out.length - 1];
@@ -91,6 +96,29 @@ function extractRoute(res: unknown): Coord[] {
     }
   }
   return out;
+}
+
+function extractCandidates(res: unknown): RouteCandidate[] {
+  const routes = (res as { routes?: Array<{ distance?: unknown; time?: unknown; steps?: Array<{ path?: unknown[] }> }> } | null)?.routes ?? [];
+  const out: RouteCandidate[] = [];
+  for (const route of routes) {
+    const coords = extractStepPath(route.steps);
+    if (coords.length < 2) {
+      continue;
+    }
+    const rawDist = Number(route.distance);
+    const rawTime = Number(route.time);
+    out.push({
+      coords,
+      distanceM: Number.isFinite(rawDist) && rawDist > 0 ? rawDist : pathDist(coords),
+      durationS: Number.isFinite(rawTime) && rawTime > 0 ? rawTime : 0,
+    });
+  }
+  return out;
+}
+
+function extractRoute(res: unknown): Coord[] {
+  return extractCandidates(res)[0]?.coords ?? [];
 }
 
 function projectPts(anchors: HistoryTrackPoint[], coords: Coord[]): HistoryTrackPoint[] {
@@ -133,7 +161,7 @@ function stepMode(a: HistoryTrackPoint, b: HistoryTrackPoint): "walking" | "driv
   if (kmh >= 1 && kmh < 7.5 && d <= 800 && dt <= 480_000) {
     return "walking";
   }
-  return kmh >= 7.5 && kmh <= 130 && d <= 1800 && dt <= 240_000 ? "driving" : null;
+  return kmh >= 7.5 && kmh <= 135 && d <= 8500 && dt <= 900_000 ? "driving" : null;
 }
 
 function isDenseGrasp(pts: HistoryTrackPoint[]): boolean {
@@ -147,6 +175,14 @@ function isDenseGrasp(pts: HistoryTrackPoint[]): boolean {
 const samePt = (a: HistoryTrackPoint, b: HistoryTrackPoint) =>
   a === b || (a.timestampMs === b.timestampMs && Math.abs(a.gcjLng - b.gcjLng) < 1e-6 && Math.abs(a.gcjLat - b.gcjLat) < 1e-6);
 
+function minDistToPoly(px: number, py: number, poly: Coord[]): number {
+  let minD = Infinity;
+  for (let i = 1; i < poly.length; i += 1) {
+    minD = Math.min(minD, segDist(px, py, poly[i - 1]![0], poly[i - 1]![1], poly[i]![0], poly[i]![1]));
+  }
+  return minD;
+}
+
 /** Compares snapped route length and lateral distance with observed anchors. */
 export function passesFidelityGate(anchors: HistoryTrackPoint[], snapped: Coord[], maxCrossM: number): boolean {
   if (anchors.length < 2 || snapped.length < 2) {
@@ -154,7 +190,12 @@ export function passesFidelityGate(anchors: HistoryTrackPoint[], snapped: Coord[
   }
   const rawD = pathDist(anchors.map(ll));
   const ratio = rawD > 1 ? pathDist(snapped) / rawD : 0;
-  if (ratio < 0.8 || ratio > 1.38) {
+  let maxStep = 0;
+  for (let i = 1; i < anchors.length; i += 1) {
+    maxStep = Math.max(maxStep, pDist(ll(anchors[i - 1]!), ll(anchors[i]!)));
+  }
+  const sparse = maxStep > 1800;
+  if (sparse ? ratio < 0.78 || ratio > 1.58 : ratio < 0.8 || ratio > 1.38) {
     return false;
   }
   const lng0 = anchors[0]!.gcjLng;
@@ -162,14 +203,46 @@ export function passesFidelityGate(anchors: HistoryTrackPoint[], snapped: Coord[
   const mLng = planeScale(lat0);
   const xy = (x: number, y: number): Coord => [(x - lng0) * mLng, (y - lat0) * 111_320];
   const aXY = anchors.map((p) => xy(p.gcjLng, p.gcjLat));
-  return snapped.every(([lng, lat]) => {
-    const [px, py] = xy(lng, lat);
-    let minD = Infinity;
-    for (let i = 1; i < aXY.length; i += 1) {
-      minD = Math.min(minD, segDist(px, py, aXY[i - 1]![0], aXY[i - 1]![1], aXY[i]![0], aXY[i]![1]));
+  const sXY = snapped.map(([lng, lat]) => xy(lng, lat));
+  const maxAnchorToSnap = sparse ? Math.max(maxCrossM, 200) : maxCrossM;
+  const maxSnapToAnchor = sparse ? Math.min(1800, Math.max(maxCrossM, maxStep * 0.44)) : maxCrossM;
+  return (
+    sXY.every(([px, py]) => minDistToPoly(px, py, aXY) <= maxSnapToAnchor) &&
+    aXY.every(([px, py]) => minDistToPoly(px, py, sXY) <= maxAnchorToSnap)
+  );
+}
+
+function pickBestRoute(rawCh: HistoryTrackPoint[], candidates: RouteCandidate[], maxCrossM: number): Coord[] {
+  const valid = candidates.filter((cand) => passesFidelityGate(rawCh, cand.coords, maxCrossM));
+  if (valid.length === 0) {
+    return [];
+  }
+  const lng0 = rawCh[0]!.gcjLng;
+  const lat0 = rawCh[0]!.gcjLat;
+  const mLng = planeScale(lat0);
+  const xy = (x: number, y: number): Coord => [(x - lng0) * mLng, (y - lat0) * 111_320];
+  const aXY = rawCh.map((p) => xy(p.gcjLng, p.gcjLat));
+  const obsDurationS = (rawCh[rawCh.length - 1]!.timestampMs - rawCh[0]!.timestampMs) / 1000;
+  const rawDist = Math.max(1, pathDist(rawCh.map(ll)));
+  let bestCoords: Coord[] = [];
+  let bestScore = Infinity;
+  for (const cand of valid) {
+    const sXY = cand.coords.map(([lng, lat]) => xy(lng, lat));
+    let sumSq = 0;
+    for (const [px, py] of aXY) {
+      const d = minDistToPoly(px, py, sXY);
+      sumSq += d * d;
     }
-    return minD <= maxCrossM;
-  });
+    const rms = Math.sqrt(sumSq / aXY.length);
+    const timePenalty = cand.durationS > 0 && obsDurationS > 0 ? 35 * Math.abs(Math.log(cand.durationS / obsDurationS)) : 0;
+    const lenPenalty = 20 * Math.abs(pathDist(cand.coords) / rawDist - 1.12);
+    const score = rms + timePenalty + lenPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestCoords = cand.coords;
+    }
+  }
+  return bestCoords;
 }
 
 async function runWalk(amap: AMapNamespace, anchors: HistoryTrackPoint[], req: ReqFn): Promise<Coord[]> {
@@ -220,9 +293,18 @@ async function runDrive(amap: AMapNamespace, raw: HistoryTrackPoint[], req: ReqF
     const i0 = Math.max(0, raw.indexOf(ch[0]!));
     const i1 = raw.indexOf(ch[ch.length - 1]!, i0);
     const rawCh = i1 > i0 ? raw.slice(i0, i1 + 1) : ch;
-    const c = await req(cacheKey("driving", ch), "AMap.Driving", (done) =>
+    const c = await req(cacheKey("driving5", ch), "AMap.Driving", (done) =>
       typeof amap.Driving === "function"
-        ? new amap.Driving({ policy: 0, hideMarkers: true }).search(ll(ch[0]!), ll(ch[ch.length - 1]!), { waypoints: ch.slice(1, -1).map(ll) }, routeCb(done))
+        ? new amap.Driving({ policy: amap.DrivingPolicy?.MULTI_POLICIES ?? 5, hideMarkers: true }).search(
+            ll(ch[0]!),
+            ll(ch[ch.length - 1]!),
+            { waypoints: ch.slice(1, -1).map(ll) },
+            (st, res) =>
+              done(
+                st === "complete" ? pickBestRoute(rawCh, extractCandidates(res), 220) : [],
+                st === "complete" ? null : toQuotaErrorPayload(st, res),
+              ),
+          )
         : done([], null),
     );
     const ok = passesFidelityGate(rawCh, c, 220);

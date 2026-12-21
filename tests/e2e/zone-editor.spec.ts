@@ -105,8 +105,8 @@ test.describe("HA AMap Phase 3 visual zone editor and timeline polish", () => {
 
     await page.waitForTimeout(260);
     const detailBox = await sidebar.boundingBox();
-    // 360px content width + 1px border on each side.
-    expect(Math.round(detailBox?.width ?? 0)).toBe(362);
+    // 396px content width + 1px border on each side.
+    expect(Math.round(detailBox?.width ?? 0)).toBe(398);
 
     await page.locator('amap-overview button[data-action="back"]').click();
     await page.waitForTimeout(260);
@@ -132,6 +132,11 @@ test.describe("HA AMap Phase 3 visual zone editor and timeline polish", () => {
     await expect(page.locator('amap-overview [data-zone-editor="create"]')).toBeVisible();
     await expect(page.locator('ha-amap-card [data-circle-handle="center"]')).toBeVisible();
     await expect(page.locator('ha-amap-card [data-circle-handle="radius"]')).toBeVisible();
+    const radiusPill = page.locator("ha-amap-card [data-zone-radius-pill]");
+    await expect(radiusPill).toBeVisible();
+    await expect(radiusPill).toHaveText("150 m");
+    const pillBg = await radiusPill.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(pillBg).not.toBe("rgb(255, 255, 255)");
 
     const openTelemetry = await getTelemetry(page);
     expect(openTelemetry.loadedPlugins).toContain("AMap.CircleEditor");
@@ -148,6 +153,7 @@ test.describe("HA AMap Phase 3 visual zone editor and timeline polish", () => {
       await page.mouse.move(rBox.x + rBox.width / 2 + 55, rBox.y + rBox.height / 2);
       await page.mouse.up();
     }
+    await expect(radiusPill).not.toHaveText("150 m");
 
     await page.locator("ha-amap-card .amap-container").click({ position: { x: 760, y: 420 } });
     await page.waitForTimeout(100);
@@ -157,6 +163,7 @@ test.describe("HA AMap Phase 3 visual zone editor and timeline polish", () => {
     await page.locator('amap-overview input[data-zone-field="name"]').fill("测试咖啡店");
     await page.locator('amap-overview button[data-zone-icon="mdi:cart"]').click();
     await page.locator('amap-overview input[data-zone-field="radius-number"]').fill("220");
+    await expect(radiusPill).toHaveText("220 m");
     await page.locator('amap-overview input[data-zone-field="passive"]').check();
     await page.locator('amap-overview button[data-action="zone-save"]').click();
 
