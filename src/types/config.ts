@@ -50,6 +50,8 @@ export interface HaAmapCardConfig {
   enable_geocoder?: boolean;
   geocoder_grid_meters?: number;
   geocoder_daily_cap?: number;
+  enable_road_snap?: boolean;
+  road_snap_daily_cap?: number;
   enable_zone_edit?: boolean;
   navigation_provider?: NavigationProvider;
 }
@@ -80,6 +82,8 @@ export interface ResolvedHaAmapCardConfig {
   enable_geocoder: boolean;
   geocoder_grid_meters: number;
   geocoder_daily_cap: number;
+  enable_road_snap: boolean;
+  road_snap_daily_cap: number;
   enable_zone_edit: boolean;
   navigation_provider: NavigationProvider;
 }

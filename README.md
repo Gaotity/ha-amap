@@ -25,6 +25,9 @@
 - The card opens navigation links in AMap or Apple Maps from entity views.
 - The card gets entity history from Home Assistant, shows gradient tracks on the map, and shows when entities stay in zones.
 - The card moves a marker at steady distance speed along the history track with 6h, 12h, 24h, and 48h ranges.
+- The card fits history tracks with Centripetal Catmull-Rom curves, separates trips by brightness, and shows long data gaps as dashed lines.
+- When `enable_road_snap` is `true`, the card aligns dense track parts to roads and keeps sparse parts on fitted curves.
+- History playback pulls out to a cruise zoom, keeps the marker inside a central viewport box, and pauses follow on user input.
 - When `enable_geocoder` is `true`, the card uses zones, grid cells, a 24-hour local cache, and daily browser limits.
 - The visual editor gives a standard fallback form, per-entity `coord_type` settings, and a check for AMap key connection.
 - When `enable_zone_edit` is `true`, administrators can add, move, change the radius of, and delete zones on the map.
@@ -66,7 +69,7 @@ Keep `enable_geocoder` at `false` unless you want `AMap.Geocoder` calls.
 
 When `use_proxy` is `true` (default), the integration registers `/_AMapService` on Home Assistant.
 The WebSocket endpoint `ha_amap/config` returns `service_host: "/_AMapService"` and omits `security_js_code`.
-The backend adds `jscode` only to allowlisted AMap style, count, and `v3` requests that match the configured key.
+The backend adds `jscode` only to allowlisted AMap style, count, `v3`, and `v4/grasproad/driving` requests that match the configured key.
 When `use_proxy` is `false`, browsers send requests directly to AMap with `security_js_code`.
 
 ## Card Configuration
@@ -111,6 +114,8 @@ show_all: true
 | `enable_geocoder` | `boolean` | `false` | Lets the card call `AMap.Geocoder` for street names. |
 | `geocoder_grid_meters` | `number` | `100` | Grid dimension in meters for geocoder cache keys. |
 | `geocoder_daily_cap` | `number` | `100` | Daily browser limit for `AMap.Geocoder` with a maximum of `200`. |
+| `enable_road_snap` | `boolean` | `false` | Aligns dense history track parts to AMap roads. The panel enables this option by default. |
+| `road_snap_daily_cap` | `number` | `60` | Daily browser limit for AMap road alignment calls with a maximum of `150`. |
 | `enable_zone_edit` | `boolean` | `false` | Enables the administrator zone editor on the map. The panel enables this option by default. |
 | `navigation_provider` | `amap \| apple \| both` | `both` | Navigation buttons on entity views. |
 

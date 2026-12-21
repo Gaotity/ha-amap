@@ -54,6 +54,9 @@ export interface MockAmapTelemetry {
   polylineSegments: Array<{
     path: Array<[number, number]>;
     strokeColor?: string;
+    strokeWeight?: number;
+    strokeOpacity?: number;
+    isOutline?: boolean;
     showDir?: boolean;
     zIndex?: number;
     extData?: unknown;
@@ -61,6 +64,16 @@ export interface MockAmapTelemetry {
   geocoderCalls: Array<{
     lnglat: [number, number];
   }>;
+  drivingCalls: Array<{
+    origin: [number, number];
+    dest: [number, number];
+    waypoints: Array<[number, number]>;
+  }>;
+  walkingCalls: Array<{
+    origin: [number, number];
+    dest: [number, number];
+  }>;
+  graspRoadCalls: number;
   clusterRenderCount: number;
   circleEditorOpenCount: number;
   circleEditorCloseCount: number;
@@ -129,6 +142,9 @@ function createEmptyTelemetry(): MockAmapTelemetry {
     polylineCount: 0,
     polylineSegments: [],
     geocoderCalls: [],
+    drivingCalls: [],
+    walkingCalls: [],
+    graspRoadCalls: 0,
     clusterRenderCount: 0,
     circleEditorOpenCount: 0,
     circleEditorCloseCount: 0,
@@ -1237,6 +1253,9 @@ class MockMap extends MockEventEmitter implements AMapMap {
     this.telemetry.polylineSegments = polylines.map((poly) => ({
       path: poly.getPath().map((pt) => [pt.getLng(), pt.getLat()] as [number, number]),
       strokeColor: poly.getStyleOptions().strokeColor,
+      strokeWeight: poly.getStyleOptions().strokeWeight,
+      strokeOpacity: poly.getStyleOptions().strokeOpacity,
+      isOutline: poly.getStyleOptions().isOutline,
       showDir: poly.getStyleOptions().showDir,
       zIndex: poly.getStyleOptions().zIndex,
       extData: poly.getExtData(),
@@ -1546,6 +1565,10 @@ class MockMap extends MockEventEmitter implements AMapMap {
       } else if (overlay instanceof MockCircle) {
         const pos = overlay.getCenter();
         points.push([pos.getLng(), pos.getLat()]);
+      } else if (overlay instanceof MockPolyline) {
+        for (const pt of overlay.getPath()) {
+          points.push([pt.getLng(), pt.getLat()]);
+        }
       } else if (overlay.getPosition) {
         const pos = overlay.getPosition();
         points.push([pos.getLng(), pos.getLat()]);
@@ -1816,6 +1839,59 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
           amapNamespace.Geocoder = class extends MockGeocoder {
             constructor() {
               super(telemetry, failureConfig);
+            }
+          };
+        } else if (name === "AMap.Driving") {
+          amapNamespace.Driving = class {
+            search(
+              origin: AMapLngLatLike,
+              dest: AMapLngLatLike,
+              opts: { waypoints?: AMapLngLatLike[] },
+              callback: (status: string, result: unknown) => void,
+            ): void {
+              const a = toLngLatTuple(origin);
+              const b = toLngLatTuple(dest);
+              const wps = (opts?.waypoints ?? []).map(toLngLatTuple);
+              telemetry.drivingCalls.push({ origin: a, dest: b, waypoints: wps });
+              const anchors = [a, ...wps, b];
+              const path: Array<[number, number]> = [];
+              for (let i = 0; i < anchors.length - 1; i += 1) {
+                const p0 = anchors[i]!;
+                const p1 = anchors[i + 1]!;
+                if (i === 0) {
+                  path.push(p0);
+                }
+                path.push([(p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2 + 0.0005]);
+                path.push(p1);
+              }
+              callback("complete", { routes: [{ steps: [{ path }] }] });
+            }
+          };
+        } else if (name === "AMap.Walking") {
+          amapNamespace.Walking = class {
+            search(
+              origin: AMapLngLatLike,
+              dest: AMapLngLatLike,
+              callback: (status: string, result: unknown) => void,
+            ): void {
+              const a = toLngLatTuple(origin);
+              const b = toLngLatTuple(dest);
+              telemetry.walkingCalls.push({ origin: a, dest: b });
+              callback("complete", {
+                routes: [{ steps: [{ path: [a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + 0.001], b] }] }],
+              });
+            }
+          };
+        } else if (name === "AMap.GraspRoad") {
+          amapNamespace.GraspRoad = class {
+            driving(
+              originPath: Array<{ x: number; y: number }>,
+              callback: (err: unknown, result: unknown) => void,
+            ): void {
+              telemetry.graspRoadCalls += 1;
+              callback(null, {
+                data: { points: originPath.map((p) => ({ x: p.x, y: p.y + 0.0005 })) },
+              });
             }
           };
         }

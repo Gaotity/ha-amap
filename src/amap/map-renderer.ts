@@ -9,6 +9,7 @@ import {
   type CameraLayoutMode,
   type ViewportOffsets
 } from "../geo/camera-math";
+import { haversineDistanceMeters } from "../geo/coord-transform";
 import { ICON_PATHS, resolveEntityIconPath } from "../icons";
 import type {
   AMapCircle,
@@ -44,6 +45,7 @@ export interface AmapRendererCallbacks {
   onMapError?: (error: Error) => void;
   onContextLost?: () => void;
   onZoomChange?: (zoom: number) => void;
+  onUserMapInteraction?: () => void;
   onZoneDraftGeometryChange?: (geometry: { gcjLng: number; gcjLat: number; radius: number }) => void;
 }
 
@@ -141,6 +143,28 @@ function createMarkerPixel(amap: AMapNamespace, x: number, y: number): AMapPixel
   return { x, y, getX: () => x, getY: () => y };
 }
 
+const tryDo = (fn: () => void): void => {
+  try {
+    fn();
+  } catch {
+    // Ignore errors during overlay removal or editor close.
+  }
+};
+const isLoc = (e: ParsedMapEntity | null | undefined): e is ParsedMapEntity =>
+  Boolean(e?.hasLocation && e.gcjLng !== null && e.gcjLat !== null);
+
+const FLEX_CTR = "display:flex;align-items:center;justify-content:center;box-sizing:border-box;";
+const mkBox = (cls: string, entity: ParsedMapEntity, cssText: string): HTMLElement => {
+  const root = document.createElement("div");
+  root.className = cls;
+  root.setAttribute("data-entity-id", entity.entityId);
+  root.title = entity.displayName;
+  root.style.cssText = cssText;
+  return root;
+};
+const shd = (isDark: boolean): string =>
+  isDark ? "0 2px 8px rgba(0,0,0,0.42)" : "0 2px 8px rgba(15,23,42,0.18)";
+
 export function buildPersonAvatarContent(
   entity: ParsedMapEntity,
   selected: boolean,
@@ -148,36 +172,16 @@ export function buildPersonAvatarContent(
   size = 34,
   stacked = false
 ): HTMLElement {
-  const root = document.createElement("div");
-  root.className = "ha-amap-marker ha-amap-marker-person";
-  root.setAttribute("data-entity-id", entity.entityId);
-  root.title = entity.displayName;
   const border = selected
     ? "2px solid #38bdf8"
     : stacked
       ? `1.5px solid ${isDark ? "#181a20" : "#ffffff"}`
       : `1px solid ${isDark ? "rgba(255,255,255,0.22)" : "rgba(15,23,42,0.14)"}`;
-  const boxShadow = isDark
-    ? "0 2px 8px rgba(0,0,0,0.42)"
-    : "0 2px 8px rgba(15,23,42,0.18)";
-  root.style.cssText = [
-    `width:${size}px`,
-    `height:${size}px`,
-    "border-radius:10px",
-    "display:flex",
-    "align-items:center",
-    "justify-content:center",
-    "overflow:hidden",
-    "cursor:pointer",
-    "box-sizing:border-box",
-    "font-size:13px",
-    "font-weight:600",
-    "user-select:none",
-    `background:${isDark ? "#1f2430" : "#ffffff"}`,
-    `color:${isDark ? "#f3f4f6" : "#111827"}`,
-    `border:${border}`,
-    `box-shadow:${boxShadow}`
-  ].join(";");
+  const root = mkBox(
+    "ha-amap-marker ha-amap-marker-person",
+    entity,
+    `width:${size}px;height:${size}px;border-radius:10px;${FLEX_CTR}overflow:hidden;cursor:pointer;font-size:13px;font-weight:600;user-select:none;background:${isDark ? "#1f2430" : "#ffffff"};color:${isDark ? "#f3f4f6" : "#111827"};border:${border};box-shadow:${shd(isDark)}`
+  );
 
   if (entity.entityPicture) {
     const img = document.createElement("img");
@@ -186,8 +190,7 @@ export function buildPersonAvatarContent(
     img.style.cssText = "width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;";
     root.appendChild(img);
   } else {
-    const initial = entity.displayName.slice(0, 1) || "人";
-    root.textContent = initial;
+    root.textContent = entity.displayName.slice(0, 1) || "人";
   }
 
   return root;
@@ -198,57 +201,26 @@ export function buildDeviceMarkerContent(
   selected: boolean,
   isDark: boolean
 ): HTMLElement {
-  const root = document.createElement("div");
-  root.className = "ha-amap-marker ha-amap-marker-device";
-  root.setAttribute("data-entity-id", entity.entityId);
-  root.title = entity.displayName;
   const border = selected
     ? "2px solid #38bdf8"
     : `1px solid ${isDark ? "rgba(255,255,255,0.2)" : "rgba(15,23,42,0.14)"}`;
-  const boxShadow = isDark
-    ? "0 2px 8px rgba(0,0,0,0.42)"
-    : "0 2px 8px rgba(15,23,42,0.18)";
-  root.style.cssText = [
-    "width:32px",
-    "height:32px",
-    "border-radius:10px",
-    "display:flex",
-    "align-items:center",
-    "justify-content:center",
-    "cursor:pointer",
-    "box-sizing:border-box",
-    `background:${isDark ? "#1e293b" : "#ffffff"}`,
-    `border:${border}`,
-    `box-shadow:${boxShadow}`
-  ].join(";");
-
-  const iconPath = resolveEntityIconPath(entity.icon ?? undefined, "radar");
-  root.appendChild(createSvgElement(iconPath, 18, isDark ? "#38bdf8" : "#0284c7"));
+  const root = mkBox(
+    "ha-amap-marker ha-amap-marker-device",
+    entity,
+    `width:32px;height:32px;border-radius:10px;${FLEX_CTR}cursor:pointer;background:${isDark ? "#1e293b" : "#ffffff"};border:${border};box-shadow:${shd(isDark)}`
+  );
+  root.appendChild(createSvgElement(resolveEntityIconPath(entity.icon ?? undefined, "radar"), 18, isDark ? "#38bdf8" : "#0284c7"));
   return root;
 }
 
 export function buildZoneMarkerContent(entity: ParsedMapEntity, selected: boolean): HTMLElement {
-  const root = document.createElement("div");
-  root.className = "ha-amap-marker ha-amap-marker-zone";
-  root.setAttribute("data-entity-id", entity.entityId);
-  root.title = entity.displayName;
-  root.style.cssText = [
-    "width:32px",
-    "height:32px",
-    "border-radius:10px",
-    "display:flex",
-    "align-items:center",
-    "justify-content:center",
-    "cursor:pointer",
-    "box-sizing:border-box",
-    `background:${entity.zoneColor}`,
-    `border:${selected ? "2px solid #ffffff" : "none"}`,
-    "box-shadow:0 2px 8px rgba(0,0,0,0.28)"
-  ].join(";");
-
+  const root = mkBox(
+    "ha-amap-marker ha-amap-marker-zone",
+    entity,
+    `width:32px;height:32px;border-radius:10px;${FLEX_CTR}cursor:pointer;background:${entity.zoneColor};border:${selected ? "2px solid #ffffff" : "none"};box-shadow:0 2px 8px rgba(0,0,0,0.28)`
+  );
   const fallback = entity.entityId === "zone.home" ? "home" : "pin";
-  const iconPath = resolveEntityIconPath(entity.icon ?? undefined, fallback);
-  root.appendChild(createSvgElement(iconPath, 18, "#ffffff"));
+  root.appendChild(createSvgElement(resolveEntityIconPath(entity.icon ?? undefined, fallback), 18, "#ffffff"));
   return root;
 }
 
@@ -277,13 +249,9 @@ export function buildZoneOccupantsStackContent(
 
   const container = document.createElement("div");
   container.className = "ha-amap-zone-occupants";
-  container.style.cssText = [
-    "display:inline-flex",
-    "align-items:center"
-  ].join(";");
+  container.style.cssText = "display:inline-flex;align-items:center";
 
-  const visible = occupants.slice(0, 3);
-  visible.forEach((person, index) => {
+  occupants.slice(0, 3).forEach((person, index) => {
     const item = buildPersonAvatarContent(
       person,
       person.entityId === selectedEntityId,
@@ -304,22 +272,7 @@ export function buildZoneOccupantsStackContent(
   if (occupants.length > 3) {
     const extra = document.createElement("div");
     extra.textContent = `+${occupants.length - 3}`;
-    extra.style.cssText = [
-      "margin-left:-4px",
-      "padding:0 6px",
-      "height:24px",
-      "border-radius:8px",
-      "display:flex",
-      "align-items:center",
-      "justify-content:center",
-      "box-sizing:border-box",
-      "font-size:11px",
-      "font-weight:700",
-      `background:${isDark ? "#1f2430" : "#ffffff"}`,
-      `border:1.5px solid ${isDark ? "#181a20" : "#ffffff"}`,
-      `box-shadow:${isDark ? "0 2px 8px rgba(0,0,0,0.42)" : "0 2px 8px rgba(15,23,42,0.18)"}`,
-      `color:${isDark ? "#e5e7eb" : "#1f2937"}`
-    ].join(";");
+    extra.style.cssText = `margin-left:-4px;padding:0 6px;height:24px;border-radius:8px;${FLEX_CTR}font-size:11px;font-weight:700;background:${isDark ? "#1f2430" : "#ffffff"};border:1.5px solid ${isDark ? "#181a20" : "#ffffff"};box-shadow:${shd(isDark)};color:${isDark ? "#e5e7eb" : "#1f2937"}`;
     container.appendChild(extra);
   }
 
@@ -330,114 +283,149 @@ export function buildClusterBubbleContent(count: number, isDark: boolean): HTMLE
   const bubble = document.createElement("div");
   bubble.className = "ha-amap-cluster-bubble";
   bubble.textContent = String(count);
-  bubble.style.cssText = [
-    "min-width:34px",
-    "height:34px",
-    "padding:0 8px",
-    "border-radius:17px",
-    "display:flex",
-    "align-items:center",
-    "justify-content:center",
-    "font-size:13px",
-    "font-weight:700",
-    "cursor:pointer",
-    `background:${isDark ? "#38bdf8" : "#0284c7"}`,
-    "color:#ffffff",
-    "border:1.5px solid rgba(255,255,255,0.85)",
-    "box-shadow:0 2px 8px rgba(0,0,0,0.32)"
-  ].join(";");
+  bubble.style.cssText = `min-width:34px;height:34px;padding:0 8px;border-radius:17px;${FLEX_CTR}font-size:13px;font-weight:700;cursor:pointer;background:${isDark ? "#38bdf8" : "#0284c7"};color:#ffffff;border:1.5px solid rgba(255,255,255,0.85);box-shadow:0 2px 8px rgba(0,0,0,0.32)`;
   return bubble;
+}
+
+/**
+ * Computes a pulled-back cruise zoom for smooth trajectory playback.
+ */
+export function computePlaybackCruiseZoom(
+  points: Array<[number, number]>,
+  currentZoom: number
+): number {
+  if (points.length === 0) {
+    return currentZoom;
+  }
+  let minLng = points[0]![0];
+  let maxLng = minLng;
+  let minLat = points[0]![1];
+  let maxLat = minLat;
+  for (let i = 1; i < points.length; i += 1) {
+    const [lng, lat] = points[i]!;
+    if (lng < minLng) minLng = lng;
+    if (lng > maxLng) maxLng = lng;
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+  }
+  const diag = haversineDistanceMeters(minLng, minLat, maxLng, maxLat);
+  const target = diag >= 12_000 ? 11.2 : diag >= 5_000 ? 11.8 : diag >= 2_000 ? 12.4 : 13.2;
+  const zoom = Number.isFinite(currentZoom) ? currentZoom : target;
+  return zoom > target ? target : Math.max(zoom, target - 1.2);
 }
 
 /**
  * Manages the AMap JS API 2.0 map instance, layers, markers, circles, and camera actions.
  */
 export class AmapMapRenderer {
-  private readonly circuitBreaker: MapInitCircuitBreaker;
-  private readonly callbacks: AmapRendererCallbacks;
-  private readonly trackLayer = new AmapTrackLayer();
+  private readonly _cb: MapInitCircuitBreaker;
+  private readonly _ck: AmapRendererCallbacks;
+  private readonly _tl = new AmapTrackLayer();
 
-  private amap: AMapNamespace | null = null;
-  private map: AMapMap | null = null;
-  private lightHost: HTMLElement | null = null;
+  private _am: AMapNamespace | null = null;
+  private _mp: AMapMap | null = null;
+  private _lh: HTMLElement | null = null;
 
-  private overlays: AMapOverlay[] = [];
-  private entityFitOverlays: AMapOverlay[] = [];
-  private zoneFitOverlays: AMapOverlay[] = [];
-  private cluster: AMapMarkerCluster | null = null;
-  private circleEditor: AMapCircleEditor | null = null;
-  private clusterFitPoints: Array<[number, number]> = [];
-  private draftSessionKey: string | null = null;
-  private draftCircle: AMapCircle | null = null;
-  private draftMarker: AMapMarker | null = null;
-  private draftMapClickHandler: ((event?: unknown) => void) | null = null;
-  private draftEditorCleanup: Array<() => void> = [];
-  private draftSyncGeneration = 0;
+  private _ov: AMapOverlay[] = [];
+  private _ef: AMapOverlay[] = [];
+  private _zf: AMapOverlay[] = [];
+  private _cl: AMapMarkerCluster | null = null;
+  private _ce: AMapCircleEditor | null = null;
+  private _cp: Array<[number, number]> = [];
+  private _dk: string | null = null;
+  private _dc: AMapCircle | null = null;
+  private _dm: AMapMarker | null = null;
+  private _dh: ((event?: unknown) => void) | null = null;
+  private _de: Array<() => void> = [];
+  private _dg = 0;
 
-  private satelliteLayer: AMapTileLayer | null = null;
-  private roadNetLayer: AMapTileLayer | null = null;
-  private trafficLayer: AMapTileLayer | null = null;
-  private activeLayers: LayerVisibility = {
+  private _sl: AMapTileLayer | null = null;
+  private _rl: AMapTileLayer | null = null;
+  private _tr: AMapTileLayer | null = null;
+  private _al: LayerVisibility = {
     satellite: false,
     road_net: false,
     traffic: false
   };
 
-  private currentStyle: string | null = null;
-  private desiredStyle: string | null = null;
-  private desiredLayers: LayerVisibility | null = null;
-  private currentViewMode: ViewMode = "2D";
-  private cleanupHandles: Array<() => void> = [];
-  private initGeneration = 0;
+  private _cs: string | null = null;
+  private _ns: string | null = null;
+  private _nl: LayerVisibility | null = null;
+  private _vm: ViewMode = "2D";
+  private _ch: Array<() => void> = [];
+  private _ig = 0;
+  private _lp = 0;
 
   constructor(
     callbacks: AmapRendererCallbacks = {},
     circuitBreaker: MapInitCircuitBreaker = mapInitCircuitBreaker
   ) {
-    this.callbacks = callbacks;
-    this.circuitBreaker = circuitBreaker;
+    this._ck = callbacks;
+    this._cb = circuitBreaker;
   }
 
   getMap(): AMapMap | null {
-    return this.map;
+    return this._mp;
   }
 
   getAmapNamespace(): AMapNamespace | null {
-    return this.amap;
+    return this._am;
   }
 
   isInitialized(): boolean {
-    return this.map !== null;
+    return this._mp !== null;
   }
 
   setTrack(segments: TrackSegment[]): void {
-    this.trackLayer.setTrack(this.amap, this.map, segments);
+    this._tl.setTrack(this._am, this._mp, segments);
+  }
+
+  updateTrackStyles(segments: TrackSegment[]): void {
+    this._tl.updateSegmentStyles(segments);
+  }
+
+  fitTrackLeg(legIndex: number, params: Omit<FitAllParams, "snapshot" | "activeTab" | "fitZones">): boolean {
+    if (!this._mp) {
+      return false;
+    }
+    const overlays = this._tl.getPolylinesForLeg(legIndex);
+    if (overlays.length === 0) {
+      return false;
+    }
+    const avoid = computeFitViewAvoid({
+      layoutMode: params.layoutMode,
+      halfHeight: params.halfHeight,
+      sidebarWidth: params.sidebarWidth,
+      sidebarCollapsed: params.sidebarCollapsed,
+    });
+    this._mp.setFitView(overlays, Boolean(params.immediately), avoid, FOCUS_MAX_ZOOM);
+    return true;
   }
 
   setPlaybackPoint(sample: PlaybackSample | null, options?: PlaybackMarkerOptions): void {
-    this.trackLayer.setPlaybackSample(this.amap, this.map, sample, options);
+    this._tl.setPlaybackSample(this._am, this._mp, sample, options);
   }
 
   clearTrack(): void {
-    this.trackLayer.clear(this.map);
+    this._tl.clear(this._mp);
     this.clearZoneDraft();
   }
 
   async init(options: AmapRendererInitOptions): Promise<boolean> {
     const trigger = options.trigger ?? "mount";
-    if (!this.circuitBreaker.canAttemptInit(trigger)) {
-      this.callbacks.onCircuitStateChange?.(this.circuitBreaker.getSnapshot());
+    if (!this._cb.canAttemptInit(trigger)) {
+      this._ck.onCircuitStateChange?.(this._cb.getSnapshot());
       return false;
     }
 
-    if (!this.circuitBreaker.recordAttempt(trigger)) {
-      this.callbacks.onCircuitStateChange?.(this.circuitBreaker.getSnapshot());
+    if (!this._cb.recordAttempt(trigger)) {
+      this._ck.onCircuitStateChange?.(this._cb.getSnapshot());
       return false;
     }
 
-    const generation = ++this.initGeneration;
-    this.desiredStyle = options.mapStyle;
-    this.desiredLayers = options.layers ? { ...options.layers } : null;
+    const generation = ++this._ig;
+    this._ns = options.mapStyle;
+    this._nl = options.layers ? { ...options.layers } : null;
     const pluginContext = options.pluginContext ?? {
       enableGeocoder: false,
       enableZoneEdit: false,
@@ -454,19 +442,19 @@ export class AmapMapRenderer {
         pluginContext
       });
 
-      if (generation !== this.initGeneration) {
+      if (generation !== this._ig) {
         return false;
       }
 
-      const resolvedStyle = this.desiredStyle ?? options.mapStyle;
-      const resolvedLayers = this.desiredLayers ?? options.layers;
+      const resolvedStyle = this._ns ?? options.mapStyle;
+      const resolvedLayers = this._nl ?? options.layers;
 
-      this.destroyInternal(false);
-      this.amap = amap;
-      this.lightHost = options.lightHost;
-      this.currentStyle = resolvedStyle;
-      this.desiredStyle = resolvedStyle;
-      this.currentViewMode = options.viewMode;
+      this._dI(false);
+      this._am = amap;
+      this._lh = options.lightHost;
+      this._cs = resolvedStyle;
+      this._ns = resolvedStyle;
+      this._vm = options.viewMode;
 
       // Keep zoomEnable true because AMap 2.0 blocks programmatic zoom when false.
       const map = new amap.Map(options.lightHost, {
@@ -481,42 +469,56 @@ export class AmapMapRenderer {
         pitch: options.viewMode === "3D" ? 45 : 0,
         showBuildingBlock: options.viewMode === "3D"
       });
-      this.map = map;
+      this._mp = map;
 
       const handleComplete = () => {
-        this.circuitBreaker.recordSuccess();
-        this.callbacks.onCircuitStateChange?.(this.circuitBreaker.getSnapshot());
-        this.callbacks.onMapReady?.();
+        this._cb.recordSuccess();
+        this._ck.onCircuitStateChange?.(this._cb.getSnapshot());
+        this._ck.onMapReady?.();
       };
 
       const handleZoomEnd = () => {
-        if (this.map) {
-          this.callbacks.onZoomChange?.(this.map.getZoom());
+        if (this._mp) {
+          this._ck.onZoomChange?.(this._mp.getZoom());
         }
       };
 
       const handleError = (event?: unknown) => {
         const failure = toFailureInfo(event);
-        this.circuitBreaker.recordFailure(failure);
-        this.callbacks.onCircuitStateChange?.(this.circuitBreaker.getSnapshot());
+        this._cb.recordFailure(failure);
+        this._ck.onCircuitStateChange?.(this._cb.getSnapshot());
+      };
+
+      const handleUserInteraction = () => {
+        this._ck.onUserMapInteraction?.();
       };
 
       map.on("complete", handleComplete);
       map.on("zoomend", handleZoomEnd);
       map.on("error", handleError);
+      map.on("dragstart", handleUserInteraction);
+
+      const hostEvents = ["wheel", "pointerdown", "touchstart"] as const;
+      for (const name of hostEvents) {
+        options.lightHost.addEventListener(name, handleUserInteraction, { passive: true });
+      }
 
       const unbindContextLoss = attachWebGLContextLossHandlers({
         lightHost: options.lightHost,
         onContextLost: () => {
-          this.callbacks.onContextLost?.();
+          this._ck.onContextLost?.();
         }
       });
 
-      this.cleanupHandles = [
+      this._ch = [
         () => {
           map.off("complete", handleComplete);
           map.off("zoomend", handleZoomEnd);
           map.off("error", handleError);
+          map.off("dragstart", handleUserInteraction);
+          for (const name of hostEvents) {
+            options.lightHost.removeEventListener(name, handleUserInteraction);
+          }
         },
         unbindContextLoss
       ];
@@ -525,16 +527,16 @@ export class AmapMapRenderer {
         this.setLayers(resolvedLayers);
       }
 
-      this.callbacks.onCircuitStateChange?.(this.circuitBreaker.getSnapshot());
+      this._ck.onCircuitStateChange?.(this._cb.getSnapshot());
       return true;
     } catch (error) {
-      if (generation !== this.initGeneration) {
+      if (generation !== this._ig) {
         return false;
       }
-      this.destroyInternal(false);
-      this.circuitBreaker.recordFailure(toFailureInfo(error));
-      this.callbacks.onCircuitStateChange?.(this.circuitBreaker.getSnapshot());
-      this.callbacks.onMapError?.(error instanceof Error ? error : new Error(String(error)));
+      this._dI(false);
+      this._cb.recordFailure(toFailureInfo(error));
+      this._ck.onCircuitStateChange?.(this._cb.getSnapshot());
+      this._ck.onMapError?.(error instanceof Error ? error : new Error(String(error)));
       return false;
     }
   }
@@ -543,12 +545,12 @@ export class AmapMapRenderer {
     if (!mapStyle) {
       return;
     }
-    this.desiredStyle = mapStyle;
-    if (!this.map || this.currentStyle === mapStyle) {
+    this._ns = mapStyle;
+    if (!this._mp || this._cs === mapStyle) {
       return;
     }
-    this.map.setMapStyle(mapStyle);
-    this.currentStyle = mapStyle;
+    this._mp.setMapStyle(mapStyle);
+    this._cs = mapStyle;
   }
 
   setTheme(isDark: boolean, darkStyle: string, lightStyle: string): void {
@@ -556,9 +558,9 @@ export class AmapMapRenderer {
   }
 
   setLayers(layers: LayerVisibility): void {
-    this.desiredLayers = { ...layers };
-    if (!this.map || !this.amap) {
-      this.activeLayers = { ...layers };
+    this._nl = { ...layers };
+    if (!this._mp || !this._am) {
+      this._al = { ...layers };
       return;
     }
 
@@ -571,80 +573,80 @@ export class AmapMapRenderer {
       if (enabled) {
         const layer = existing ?? createLayer();
         if (!currentEnabled || !existing) {
-          this.map?.add(layer);
+          this._mp?.add(layer);
         }
         layer.show();
         return layer;
       }
       if (existing && currentEnabled) {
         existing.hide();
-        this.map?.remove(existing);
+        this._mp?.remove(existing);
       }
       return existing;
     };
 
-    const TileLayer = this.amap.TileLayer;
+    const TileLayer = this._am.TileLayer;
     if (!TileLayer) {
-      this.activeLayers = { ...layers };
+      this._al = { ...layers };
       return;
     }
 
-    this.satelliteLayer = syncLayer(
+    this._sl = syncLayer(
       layers.satellite,
-      this.activeLayers.satellite,
-      this.satelliteLayer,
+      this._al.satellite,
+      this._sl,
       () => new TileLayer.Satellite()
     );
-    this.roadNetLayer = syncLayer(
+    this._rl = syncLayer(
       layers.road_net,
-      this.activeLayers.road_net,
-      this.roadNetLayer,
+      this._al.road_net,
+      this._rl,
       () => new TileLayer.RoadNet()
     );
-    this.trafficLayer = syncLayer(
+    this._tr = syncLayer(
       layers.traffic,
-      this.activeLayers.traffic,
-      this.trafficLayer,
+      this._al.traffic,
+      this._tr,
       () => new TileLayer.Traffic({ autoRefresh: true, interval: 180 })
     );
 
-    this.activeLayers = { ...layers };
+    this._al = { ...layers };
   }
 
   async ensureClusterPluginReady(pluginContext: PluginAllowlistContext): Promise<boolean> {
-    if (!this.amap) {
+    if (!this._am) {
       return false;
     }
-    if (typeof this.amap.MarkerCluster === "function") {
+    if (typeof this._am.MarkerCluster === "function") {
       return true;
     }
     try {
-      await loadAllowedPlugins(this.amap, ["AMap.MarkerCluster"], pluginContext);
-      return typeof this.amap.MarkerCluster === "function";
+      await loadAllowedPlugins(this._am, ["AMap.MarkerCluster"], pluginContext);
+      return typeof this._am.MarkerCluster === "function";
     } catch {
       return false;
     }
   }
 
   getViewMode(): ViewMode {
-    return this.currentViewMode;
+    return this._vm;
   }
 
   resize(): void {
-    this.map?.resize();
+    this._mp?.resize();
   }
 
   zoomIn(): void {
-    this.map?.zoomIn();
+    this._mp?.zoomIn();
   }
 
   zoomOut(): void {
-    this.map?.zoomOut();
+    this._mp?.zoomOut();
   }
 
   getMapCenter(): [number, number] {
-    if (this.map) {
-      const center = this.map.getCenter();
+    if (this._mp) {
+      const center = this._mp.getCenter();
       const lng = center?.getLng?.();
       const lat = center?.getLat?.();
       if (Number.isFinite(lng) && Number.isFinite(lat)) {
@@ -654,22 +656,10 @@ export class AmapMapRenderer {
     return [DEFAULT_CENTER[0], DEFAULT_CENTER[1]];
   }
 
-  private buildDraftMarkerContent(icon: string, zoneColor: string, isHome: boolean): HTMLElement {
+  private _bDM(icon: string, zoneColor: string, isHome: boolean): HTMLElement {
     const root = document.createElement("div");
     root.className = "ha-amap-marker ha-amap-marker-zone ha-amap-marker-zone-draft";
-    root.style.cssText = [
-      "width:32px",
-      "height:32px",
-      "border-radius:10px",
-      "display:flex",
-      "align-items:center",
-      "justify-content:center",
-      "box-sizing:border-box",
-      "pointer-events:none",
-      `background:${zoneColor}`,
-      "border:2px solid #ffffff",
-      "box-shadow:0 2px 10px rgba(0,0,0,0.36)"
-    ].join(";");
+    root.style.cssText = `width:32px;height:32px;border-radius:10px;${FLEX_CTR}pointer-events:none;background:${zoneColor};border:2px solid #ffffff;box-shadow:0 2px 10px rgba(0,0,0,0.36)`;
     const fallback = isHome ? "home" : "pin";
     const iconPath = resolveEntityIconPath(icon || undefined, fallback);
     root.appendChild(createSvgElement(iconPath, 18, "#ffffff"));
@@ -677,83 +667,65 @@ export class AmapMapRenderer {
   }
 
   clearZoneDraft(): void {
-    this.draftSyncGeneration += 1;
-    const cleanupList = this.draftEditorCleanup;
-    this.draftEditorCleanup = [];
-    for (const fn of cleanupList) {
-      try {
-        fn();
-      } catch {
-        // Ignore event cleanup errors while closing draft editor.
-      }
+    this._dg += 1;
+    const cleanupList = this._de;
+    this._de = [];
+    cleanupList.forEach(tryDo);
+    if (this._ce) {
+      tryDo(() => this._ce!.close());
+      this._ce = null;
     }
-    if (this.circleEditor) {
-      try {
-        this.circleEditor.close();
-      } catch {
-        // Ignore close errors if editor is already inactive.
-      }
-      this.circleEditor = null;
+    if (this._mp && this._dh) {
+      tryDo(() => this._mp!.off("click", this._dh!));
     }
-    if (this.map && this.draftMapClickHandler) {
-      try {
-        this.map.off("click", this.draftMapClickHandler);
-      } catch {
-        // Ignore click listener removal errors.
-      }
-    }
-    this.draftMapClickHandler = null;
-    if (this.map) {
-      const toRemove = [this.draftCircle, this.draftMarker].filter(
+    this._dh = null;
+    if (this._mp) {
+      const toRemove = [this._dc, this._dm].filter(
         (item): item is AMapCircle | AMapMarker => item !== null
       );
       if (toRemove.length > 0) {
-        try {
-          this.map.remove(toRemove);
-        } catch {
-          // Ignore draft overlay removal errors when map is inactive.
-        }
+        tryDo(() => this._mp!.remove(toRemove));
       }
     }
-    this.draftCircle = null;
-    this.draftMarker = null;
-    this.draftSessionKey = null;
+    this._dc = null;
+    this._dm = null;
+    this._dk = null;
   }
 
   async syncZoneDraft(
     draft: ZoneDraftRenderParams | null,
     pluginContext: PluginAllowlistContext
   ): Promise<void> {
-    if (!draft || !this.map || !this.amap || !pluginContext.enableZoneEdit || !pluginContext.isAdmin) {
+    if (!draft || !this._mp || !this._am || !pluginContext.enableZoneEdit || !pluginContext.isAdmin) {
       this.clearZoneDraft();
       return;
     }
 
-    const gen = ++this.draftSyncGeneration;
-    if (this.draftSessionKey === draft.sessionKey && this.draftCircle && this.draftMarker) {
-      const currentCenter = this.draftCircle.getCenter();
+    const gen = ++this._dg;
+    if (this._dk === draft.sessionKey && this._dc && this._dm) {
+      const currentCenter = this._dc.getCenter();
       if (
         Math.abs(currentCenter.getLng() - draft.gcjLng) > 1e-7
         || Math.abs(currentCenter.getLat() - draft.gcjLat) > 1e-7
       ) {
-        this.draftCircle.setCenter([draft.gcjLng, draft.gcjLat]);
-        this.draftMarker.setPosition([draft.gcjLng, draft.gcjLat]);
+        this._dc.setCenter([draft.gcjLng, draft.gcjLat]);
+        this._dm.setPosition([draft.gcjLng, draft.gcjLat]);
       }
-      if (Math.abs(this.draftCircle.getRadius() - draft.radius) >= 0.5) {
-        this.draftCircle.setRadius(draft.radius);
+      if (Math.abs(this._dc.getRadius() - draft.radius) >= 0.5) {
+        this._dc.setRadius(draft.radius);
       }
-      this.draftCircle.setOptions({
+      this._dc.setOptions({
         strokeColor: draft.zoneColor,
         fillColor: draft.zoneColor,
       });
-      this.draftMarker.setContent(
-        this.buildDraftMarkerContent(draft.icon, draft.zoneColor, draft.isHome)
+      this._dm.setContent(
+        this._bDM(draft.icon, draft.zoneColor, draft.isHome)
       );
       return;
     }
 
-    const amap = this.amap;
-    const map = this.map;
+    const amap = this._am;
+    const map = this._mp;
     if (typeof amap.CircleEditor !== "function") {
       try {
         await loadAllowedPlugins(amap, ["AMap.CircleEditor"], pluginContext);
@@ -761,16 +733,16 @@ export class AmapMapRenderer {
         return;
       }
     }
-    if (gen !== this.draftSyncGeneration || !this.map || !this.amap || this.map !== map) {
+    if (gen !== this._dg || !this._mp || !this._am || this._mp !== map) {
       return;
     }
 
     // Clear any previous draft session and preserve this async generation.
     this.clearZoneDraft();
-    this.draftSyncGeneration = gen;
-    this.draftSessionKey = draft.sessionKey;
+    this._dg = gen;
+    this._dk = draft.sessionKey;
 
-    const circle = this.createCircleOverlay([draft.gcjLng, draft.gcjLat], draft.radius, {
+    const circle = this._cC([draft.gcjLng, draft.gcjLat], draft.radius, {
       strokeColor: draft.zoneColor,
       fillColor: draft.zoneColor,
       fillOpacity: 0.24,
@@ -782,29 +754,29 @@ export class AmapMapRenderer {
     });
     const marker = new amap.Marker({
       position: [draft.gcjLng, draft.gcjLat],
-      content: this.buildDraftMarkerContent(draft.icon, draft.zoneColor, draft.isHome),
+      content: this._bDM(draft.icon, draft.zoneColor, draft.isHome),
       anchor: "center",
       zIndex: 165,
       extData: "zone:draft-center",
       clickable: false,
     });
     map.add([circle, marker]);
-    this.draftCircle = circle;
-    this.draftMarker = marker;
+    this._dc = circle;
+    this._dm = marker;
 
     const emitGeometry = () => {
-      if (!this.draftCircle) {
+      if (!this._dc) {
         return;
       }
-      const center = this.draftCircle.getCenter();
+      const center = this._dc.getCenter();
       const lng = center.getLng();
       const lat = center.getLat();
-      const radius = this.draftCircle.getRadius();
+      const radius = this._dc.getRadius();
       if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(radius)) {
         return;
       }
-      this.draftMarker?.setPosition([lng, lat]);
-      this.callbacks.onZoneDraftGeometryChange?.({
+      this._dm?.setPosition([lng, lat]);
+      this._ck.onZoneDraftGeometryChange?.({
         gcjLng: lng,
         gcjLat: lat,
         radius: Math.max(1, Math.round(radius)),
@@ -823,14 +795,14 @@ export class AmapMapRenderer {
         lng = typeof obj.getLng === "function" ? obj.getLng() : Number(obj.lng);
         lat = typeof obj.getLat === "function" ? obj.getLat() : Number(obj.lat);
       }
-      if (!Number.isFinite(lng) || !Number.isFinite(lat) || !this.draftCircle) {
+      if (!Number.isFinite(lng) || !Number.isFinite(lat) || !this._dc) {
         return;
       }
-      this.draftCircle.setCenter([lng, lat]);
-      this.draftMarker?.setPosition([lng, lat]);
+      this._dc.setCenter([lng, lat]);
+      this._dm?.setPosition([lng, lat]);
       emitGeometry();
     };
-    this.draftMapClickHandler = onMapClick;
+    this._dh = onMapClick;
     map.on("click", onMapClick);
 
     if (typeof amap.CircleEditor === "function") {
@@ -839,46 +811,38 @@ export class AmapMapRenderer {
       editor.on("move", handleMoveOrAdjust);
       editor.on("adjust", handleMoveOrAdjust);
       editor.on("end", handleMoveOrAdjust);
-      this.draftEditorCleanup = [
+      this._de = [
         () => {
           editor.off("move", handleMoveOrAdjust);
           editor.off("adjust", handleMoveOrAdjust);
           editor.off("end", handleMoveOrAdjust);
         },
       ];
-      this.circleEditor = editor;
+      this._ce = editor;
       editor.open();
     }
   }
 
-  private clearOverlays(): void {
-    try {
-      this.cluster?.setMap(null);
-    } catch {
-      // Ignore cluster removal errors when the map clears overlays.
-    }
-    this.cluster = null;
-    this.clusterFitPoints = [];
+  private _cO(): void {
+    tryDo(() => this._cl?.setMap(null));
+    this._cl = null;
+    this._cp = [];
 
-    if (this.map && this.overlays.length > 0) {
-      try {
-        this.map.remove(this.overlays);
-      } catch {
-        // Ignore overlay removal errors if map is inactive.
-      }
+    if (this._mp && this._ov.length > 0) {
+      tryDo(() => this._mp!.remove(this._ov));
     }
-    this.overlays = [];
-    this.entityFitOverlays = [];
-    this.zoneFitOverlays = [];
+    this._ov = [];
+    this._ef = [];
+    this._zf = [];
   }
 
-  private createEntityMarker(
+  private _cM(
     entity: ParsedMapEntity,
     content: HTMLElement,
     zIndex: number,
     offset?: AMapPixel
   ): AMapMarker {
-    const amap = this.amap!;
+    const amap = this._am!;
     const marker = new amap.Marker({
       position: [entity.gcjLng!, entity.gcjLat!],
       content,
@@ -890,12 +854,12 @@ export class AmapMapRenderer {
       clickable: true
     });
     marker.on("click", () => {
-      this.callbacks.onSelectEntity?.(entity.entityId);
+      this._ck.onSelectEntity?.(entity.entityId);
     });
     return marker;
   }
 
-  private createCircleOverlay(
+  private _cC(
     center: [number, number],
     radius: number,
     options: {
@@ -909,7 +873,7 @@ export class AmapMapRenderer {
       extData?: unknown;
     }
   ): AMapCircle {
-    const amap = this.amap!;
+    const amap = this._am!;
     return new amap.Circle({
       center,
       radius,
@@ -926,15 +890,15 @@ export class AmapMapRenderer {
   }
 
   renderEntities(params: RenderEntitiesParams): void {
-    if (!this.map || !this.amap) {
+    if (!this._mp || !this._am) {
       return;
     }
 
     const { snapshot, activeTab, selectedEntityId, editingZoneEntityId, config, isDark } = params;
-    const amap = this.amap;
-    const map = this.map;
+    const amap = this._am;
+    const map = this._mp;
 
-    this.clearOverlays();
+    this._cO();
 
     const selectedEntity = selectedEntityId ? snapshot.allById.get(selectedEntityId) ?? null : null;
     const nextOverlays: AMapOverlay[] = [];
@@ -944,17 +908,9 @@ export class AmapMapRenderer {
 
     // 1. Zone circles follow tab and selection rules.
     for (const zone of snapshot.zones) {
-      if (!zone.hasLocation || zone.gcjLng === null || zone.gcjLat === null) {
-        continue;
-      }
-      if (editingZoneEntityId && zone.entityId === editingZoneEntityId) {
-        continue;
-      }
+      if (!isLoc(zone) || (editingZoneEntityId && zone.entityId === editingZoneEntityId)) continue;
       const isSelectedZone = zone.entityId === selectedEntityId;
-      const isOccupiedBySelected = Boolean(
-        selectedEntity && selectedEntity.currentZoneId === zone.entityId
-      );
-      const isHighlighted = isSelectedZone || isOccupiedBySelected;
+      const isHighlighted = isSelectedZone || Boolean(selectedEntity?.currentZoneId === zone.entityId);
 
       const shouldShowCircle =
         activeTab === "zones"
@@ -962,7 +918,7 @@ export class AmapMapRenderer {
           : config.show_zone_radius || isHighlighted;
 
       if (shouldShowCircle) {
-        const circle = this.createCircleOverlay([zone.gcjLng, zone.gcjLat], zone.radius, {
+        const circle = this._cC([zone.gcjLng!, zone.gcjLat!], zone.radius, {
           strokeColor: zone.zoneColor,
           fillColor: zone.zoneColor,
           fillOpacity: isHighlighted ? 0.28 : activeTab === "zones" ? 0.14 : 0.12,
@@ -978,16 +934,13 @@ export class AmapMapRenderer {
 
     // 2. Selected entity GPS accuracy circle.
     if (
-      selectedEntity
+      isLoc(selectedEntity)
       && selectedEntity.domain !== "zone"
-      && selectedEntity.hasLocation
-      && selectedEntity.gcjLng !== null
-      && selectedEntity.gcjLat !== null
       && selectedEntity.gpsAccuracy !== null
       && selectedEntity.gpsAccuracy > 0
     ) {
-      const accuracyCircle = this.createCircleOverlay(
-        [selectedEntity.gcjLng, selectedEntity.gcjLat],
+      nextOverlays.push(this._cC(
+        [selectedEntity.gcjLng!, selectedEntity.gcjLat!],
         selectedEntity.gpsAccuracy,
         {
           strokeColor: "#38bdf8",
@@ -999,20 +952,14 @@ export class AmapMapRenderer {
           zIndex: 20,
           extData: `${selectedEntity.entityId}:accuracy`
         }
-      );
-      nextOverlays.push(accuracyCircle);
+      ));
     }
 
     // 3. Zone center badge markers (visible across tabs).
     for (const zone of snapshot.zones) {
-      if (!zone.hasLocation || zone.gcjLng === null || zone.gcjLat === null) {
-        continue;
-      }
-      if (editingZoneEntityId && zone.entityId === editingZoneEntityId) {
-        continue;
-      }
+      if (!isLoc(zone) || (editingZoneEntityId && zone.entityId === editingZoneEntityId)) continue;
       const isSelected = zone.entityId === selectedEntityId;
-      const zoneMarker = this.createEntityMarker(
+      const zoneMarker = this._cM(
         zone,
         buildZoneMarkerContent(zone, isSelected),
         isSelected ? 120 : 80
@@ -1028,10 +975,10 @@ export class AmapMapRenderer {
             locatedOccupants,
             selectedEntityId,
             isDark,
-            this.callbacks.onSelectEntity
+            this._ck.onSelectEntity
           );
           const stackMarker = new amap.Marker({
-            position: [zone.gcjLng, zone.gcjLat],
+            position: [zone.gcjLng!, zone.gcjLat!],
             content: stackContent,
             anchor: "bottom-center",
             offset: createMarkerPixel(amap, 0, -22),
@@ -1042,7 +989,7 @@ export class AmapMapRenderer {
           stackMarker.on("click", () => {
             const first = locatedOccupants[0];
             if (first) {
-              this.callbacks.onSelectEntity?.(first.entityId);
+              this._ck.onSelectEntity?.(first.entityId);
             }
           });
           nextOverlays.push(stackMarker);
@@ -1054,81 +1001,36 @@ export class AmapMapRenderer {
     // 4. Markers for people and devices by active tab.
     const canCluster = Boolean(config.cluster_markers && typeof amap.MarkerCluster === "function");
 
+    const addEl = (e: ParsedMapEntity, c: HTMLElement, z = 140) => {
+      const m = this._cM(e, c, z);
+      nextOverlays.push(m);
+      entityFit.push(m);
+    };
     if (activeTab === "people") {
-      const unzonedPeople = snapshot.people.filter(
-        (person) => person.hasLocation && person.currentZoneId === null
-      );
-      for (const person of unzonedPeople) {
-        if (canCluster) {
-          clusterTargets.push(person);
-        } else {
-          const isSelected = person.entityId === selectedEntityId;
-          const marker = this.createEntityMarker(
-            person,
-            buildPersonAvatarContent(person, isSelected, isDark),
-            isSelected ? 140 : 100
-          );
-          nextOverlays.push(marker);
-          entityFit.push(marker);
-        }
+      for (const person of snapshot.people) {
+        if (!person.hasLocation || person.currentZoneId !== null) continue;
+        if (canCluster) clusterTargets.push(person);
+        else addEl(person, buildPersonAvatarContent(person, person.entityId === selectedEntityId, isDark), person.entityId === selectedEntityId ? 140 : 100);
       }
     } else if (activeTab === "devices") {
       for (const device of snapshot.devices) {
-        if (!device.hasLocation) {
-          continue;
-        }
-        if (canCluster) {
-          clusterTargets.push(device);
-        } else {
-          const isSelected = device.entityId === selectedEntityId;
-          const marker = this.createEntityMarker(
-            device,
-            buildDeviceMarkerContent(device, isSelected, isDark),
-            isSelected ? 140 : 100
-          );
-          nextOverlays.push(marker);
-          entityFit.push(marker);
-        }
+        if (!device.hasLocation) continue;
+        if (canCluster) clusterTargets.push(device);
+        else addEl(device, buildDeviceMarkerContent(device, device.entityId === selectedEntityId, isDark), device.entityId === selectedEntityId ? 140 : 100);
       }
-      if (
-        selectedEntity
-        && selectedEntity.domain === "person"
-        && selectedEntity.hasLocation
-        && selectedEntity.gcjLng !== null
-        && selectedEntity.gcjLat !== null
-      ) {
-        const marker = this.createEntityMarker(
-          selectedEntity,
-          buildPersonAvatarContent(selectedEntity, true, isDark),
-          140
-        );
-        nextOverlays.push(marker);
-        entityFit.push(marker);
+      if (isLoc(selectedEntity) && selectedEntity.domain === "person") {
+        addEl(selectedEntity, buildPersonAvatarContent(selectedEntity, true, isDark));
       }
-    } else if (activeTab === "zones") {
-      if (
-        selectedEntity
-        && selectedEntity.domain !== "zone"
-        && selectedEntity.hasLocation
-        && selectedEntity.gcjLng !== null
-        && selectedEntity.gcjLat !== null
-      ) {
-        const content =
-          selectedEntity.domain === "person"
-            ? buildPersonAvatarContent(selectedEntity, true, isDark)
-            : buildDeviceMarkerContent(selectedEntity, true, isDark);
-        const marker = this.createEntityMarker(selectedEntity, content, 140);
-        nextOverlays.push(marker);
-        entityFit.push(marker);
-      }
+    } else if (activeTab === "zones" && isLoc(selectedEntity) && selectedEntity.domain !== "zone") {
+      addEl(selectedEntity, selectedEntity.domain === "person" ? buildPersonAvatarContent(selectedEntity, true, isDark) : buildDeviceMarkerContent(selectedEntity, true, isDark));
     }
 
     if (nextOverlays.length > 0) {
       map.add(nextOverlays);
     }
-    this.overlays = nextOverlays;
-    this.entityFitOverlays = entityFit;
-    this.zoneFitOverlays = zoneFit;
+    this._ov = nextOverlays;
+    this._ef = entityFit;
+    this._zf = zoneFit;
 
     // 5. Feed un-zoned clustered points through AMap.MarkerCluster without duplicate markers.
     if (canCluster && clusterTargets.length > 0 && amap.MarkerCluster) {
@@ -1138,8 +1040,8 @@ export class AmapMapRenderer {
         entityId: entity.entityId
       }));
 
-      this.clusterFitPoints = clusterTargets.map((entity) => [entity.gcjLng!, entity.gcjLat!]);
-      this.cluster = new amap.MarkerCluster(map, clusterData, {
+      this._cp = clusterTargets.map((entity) => [entity.gcjLng!, entity.gcjLat!]);
+      this._cl = new amap.MarkerCluster(map, clusterData, {
         gridSize: 60,
         maxZoom: 16,
         averageCenter: true,
@@ -1157,7 +1059,7 @@ export class AmapMapRenderer {
               : buildDeviceMarkerContent(entity, isSelected, isDark);
           content.addEventListener("click", (event) => {
             event.stopPropagation();
-            this.callbacks.onSelectEntity?.(entity.entityId);
+            this._ck.onSelectEntity?.(entity.entityId);
           });
           context.marker.setContent(content);
           context.marker.setExtData?.(entity.entityId);
@@ -1177,7 +1079,7 @@ export class AmapMapRenderer {
   }
 
   fitAll(params: FitAllParams): void {
-    if (!this.map) {
+    if (!this._mp) {
       return;
     }
     const avoid = computeFitViewAvoid({
@@ -1188,31 +1090,26 @@ export class AmapMapRenderer {
     });
 
     const makeClusterFitOverlays = (): AMapOverlay[] =>
-      this.amap ? this.clusterFitPoints.map((position) => new this.amap!.Marker({ position })) : [];
+      this._am ? this._cp.map((position) => new this._am!.Marker({ position })) : [];
 
     const targets: AMapOverlay[] = [];
     if (params.activeTab === "zones" || params.fitZones) {
-      targets.push(...this.entityFitOverlays, ...makeClusterFitOverlays(), ...this.zoneFitOverlays);
-    } else if (this.entityFitOverlays.length > 0 || this.clusterFitPoints.length > 0) {
-      targets.push(...this.entityFitOverlays, ...makeClusterFitOverlays());
+      targets.push(...this._ef, ...makeClusterFitOverlays(), ...this._zf);
+    } else if (this._ef.length > 0 || this._cp.length > 0) {
+      targets.push(...this._ef, ...makeClusterFitOverlays());
     } else {
-      targets.push(...this.zoneFitOverlays);
+      targets.push(...this._zf);
     }
 
     if (targets.length === 0) {
       return;
     }
 
-    this.map.setFitView(targets, Boolean(params.immediately), avoid, FOCUS_MAX_ZOOM);
+    this._mp.setFitView(targets, Boolean(params.immediately), avoid, FOCUS_MAX_ZOOM);
   }
 
-  focusEntity(entity: ParsedMapEntity, params: FocusEntityParams): boolean {
-    if (!this.map || !entity.hasLocation || entity.gcjLng === null || entity.gcjLat === null) {
-      return false;
-    }
-
-    const targetZoom = clampFocusZoom(params.zoom ?? entity.focusZoom);
-    const viewportOffsets =
+  private _off(params: FocusEntityParams): ViewportOffsets {
+    return (
       params.viewportOffsets
       ?? computeViewportOffsetsForLayout({
         layoutMode: params.layoutMode,
@@ -1220,17 +1117,23 @@ export class AmapMapRenderer {
         halfHeight: params.halfHeight,
         sidebarWidth: params.sidebarWidth,
         sidebarCollapsed: params.sidebarCollapsed
-      });
+      })
+    );
+  }
 
+  focusEntity(entity: ParsedMapEntity, params: FocusEntityParams): boolean {
+    if (!this._mp || !isLoc(entity)) return false;
+
+    const targetZoom = clampFocusZoom(params.zoom ?? entity.focusZoom);
     const compensatedCenter = computeCompensatedCenter(
-      this.map,
-      [entity.gcjLng, entity.gcjLat],
+      this._mp,
+      [entity.gcjLng!, entity.gcjLat!],
       targetZoom,
-      viewportOffsets,
-      this.amap?.Pixel
+      this._off(params),
+      this._am?.Pixel
     );
 
-    this.map.setZoomAndCenter(
+    this._mp.setZoomAndCenter(
       targetZoom,
       compensatedCenter,
       Boolean(params.immediately),
@@ -1239,58 +1142,124 @@ export class AmapMapRenderer {
     return true;
   }
 
-  private destroyInternal(bumpGeneration: boolean): void {
-    if (bumpGeneration) {
-      this.initGeneration += 1;
+  startPlaybackFollow(
+    points: Array<[number, number]>,
+    initialSample: [number, number],
+    params: FocusEntityParams
+  ): number {
+    if (!this._mp) {
+      return computePlaybackCruiseZoom(points, params.zoom ?? 12);
     }
-    const cleanupList = this.cleanupHandles;
-    this.cleanupHandles = [];
+    const cruiseZoom = computePlaybackCruiseZoom(points, this._mp.getZoom());
+    const compensated = computeCompensatedCenter(
+      this._mp,
+      initialSample,
+      cruiseZoom,
+      this._off(params),
+      this._am?.Pixel
+    );
+    this._mp.setZoomAndCenter(cruiseZoom, compensated, false, 420);
+    this._lp = Date.now();
+    return cruiseZoom;
+  }
 
-    if (this.map) {
-      const layerOverlays = [this.satelliteLayer, this.roadNetLayer, this.trafficLayer].filter(
+  followPlaybackSample(
+    point: [number, number],
+    lookAhead: [number, number] | null,
+    cruiseZoom: number,
+    params: FocusEntityParams
+  ): boolean {
+    if (!this._mp) {
+      return false;
+    }
+    const map = this._mp;
+    const zoom = map.getZoom();
+    // Project relative to the current center so world and container pixels match.
+    const ptPx = map.lngLatToPixel(point, zoom);
+    const cPx = map.lngLatToPixel(map.getCenter(), zoom);
+    const pxX = (p: AMapPixel) => (typeof p.getX === "function" ? p.getX() : p.x);
+    const pxY = (p: AMapPixel) => (typeof p.getY === "function" ? p.getY() : p.y);
+    const sz = map.getSize();
+    const w = Math.max(1, typeof sz.getWidth === "function" ? sz.getWidth() : sz.width);
+    const h = Math.max(1, typeof sz.getHeight === "function" ? sz.getHeight() : sz.height);
+    const sx = w / 2 + (pxX(ptPx) - pxX(cPx));
+    const sy = h / 2 + (pxY(ptPx) - pxY(cPx));
+
+    const offsets = this._off(params);
+    const l = Math.max(0, offsets.left ?? 0);
+    const r = Math.max(0, offsets.right ?? 0);
+    const t = Math.max(0, offsets.top ?? 0);
+    const b = Math.max(0, offsets.bottom ?? 0);
+    const mx = Math.max(1, w - l - r) * 0.24;
+    const my = Math.max(1, h - t - b) * 0.24;
+    if (sx >= l + mx && sx <= w - r - mx && sy >= t + my && sy <= h - b - my) {
+      return false;
+    }
+
+    const now = Date.now();
+    if (now - this._lp < 360) {
+      return false;
+    }
+    const la = lookAhead ?? point;
+    const target: [number, number] = [
+      point[0] * 0.65 + la[0] * 0.35,
+      point[1] * 0.65 + la[1] * 0.35
+    ];
+    const compensated = computeCompensatedCenter(map, target, cruiseZoom, offsets, this._am?.Pixel);
+    map.setZoomAndCenter(cruiseZoom, compensated, false, 380);
+    this._lp = now;
+    return true;
+  }
+
+  private _dI(bumpGeneration: boolean): void {
+    if (bumpGeneration) {
+      this._ig += 1;
+    }
+    const cleanupList = this._ch;
+    this._ch = [];
+
+    if (this._mp) {
+      const layerOverlays = [this._sl, this._rl, this._tr].filter(
         (layer): layer is AMapTileLayer => layer !== null
       );
       if (layerOverlays.length > 0) {
-        try {
-          this.map.remove(layerOverlays);
-        } catch {
-          // Ignore tile layer removal errors during map removal.
-        }
+        tryDo(() => this._mp!.remove(layerOverlays));
       }
     }
 
-    this.trackLayer.clear(this.map);
+    this._tl.clear(this._mp);
     this.clearZoneDraft();
 
     destroyAmapInstance({
-      map: this.map,
-      lightHost: this.lightHost,
-      overlays: this.overlays,
-      cluster: this.cluster,
-      circleEditor: this.circleEditor,
+      map: this._mp,
+      lightHost: this._lh,
+      overlays: this._ov,
+      cluster: this._cl,
+      circleEditor: this._ce,
       cleanupListeners: cleanupList
     });
 
-    this.map = null;
-    this.amap = null;
-    this.lightHost = null;
-    this.overlays = [];
-    this.entityFitOverlays = [];
-    this.zoneFitOverlays = [];
-    this.cluster = null;
-    this.circleEditor = null;
-    this.clusterFitPoints = [];
-    this.satelliteLayer = null;
-    this.roadNetLayer = null;
-    this.trafficLayer = null;
-    this.activeLayers = { satellite: false, road_net: false, traffic: false };
-    this.currentStyle = null;
-    this.desiredStyle = null;
-    this.desiredLayers = null;
+    this._mp = null;
+    this._am = null;
+    this._lh = null;
+    this._ov = [];
+    this._ef = [];
+    this._zf = [];
+    this._cl = null;
+    this._ce = null;
+    this._cp = [];
+    this._sl = null;
+    this._rl = null;
+    this._tr = null;
+    this._al = { satellite: false, road_net: false, traffic: false };
+    this._cs = null;
+    this._ns = null;
+    this._nl = null;
+    this._lp = 0;
   }
 
   destroy(): void {
-    this.destroyInternal(true);
+    this._dI(true);
   }
 }
 

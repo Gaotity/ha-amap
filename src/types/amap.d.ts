@@ -102,6 +102,9 @@ export interface AMapPolylineOptions {
   strokeStyle?: "solid" | "dashed";
   lineJoin?: "miter" | "round" | "bevel";
   lineCap?: "butt" | "round" | "square";
+  isOutline?: boolean;
+  outlineColor?: string;
+  borderWeight?: number;
   showDir?: boolean;
   dirColor?: string;
   zIndex?: number;
@@ -148,6 +151,38 @@ export interface AMapCircleEditor extends AMapEventTarget {
 
 export interface AMapGeocoder {
   getAddress(lnglat: AMapLngLatLike, callback: (status: string, result: unknown) => void): void;
+}
+
+export interface AMapDriving {
+  search(
+    origin: AMapLngLatLike,
+    destination: AMapLngLatLike,
+    opts: { waypoints?: AMapLngLatLike[] },
+    callback: (status: string, result: unknown) => void,
+  ): void;
+}
+
+export interface AMapWalking {
+  search(
+    origin: AMapLngLatLike,
+    destination: AMapLngLatLike,
+    callback: (status: string, result: unknown) => void,
+  ): void;
+}
+
+export interface AMapGraspRoadPoint {
+  x: number;
+  y: number;
+  sp: number;
+  ag: number;
+  tm: number;
+}
+
+export interface AMapGraspRoad {
+  driving(
+    originPath: AMapGraspRoadPoint[],
+    callback: (err: unknown, result: unknown) => void,
+  ): void;
 }
 
 export interface AMapMapOptions {
@@ -239,6 +274,14 @@ export interface AMapNamespace {
     extensions?: string;
     batch?: boolean;
   }) => AMapGeocoder;
+  Driving?: new (options?: {
+    policy?: number;
+    hideMarkers?: boolean;
+  }) => AMapDriving;
+  Walking?: new (options?: {
+    hideMarkers?: boolean;
+  }) => AMapWalking;
+  GraspRoad?: new () => AMapGraspRoad;
   TileLayer: AMapTileLayerConstructors;
   plugin: (plugins: string | string[], callback: () => void) => void;
 }

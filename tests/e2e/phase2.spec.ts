@@ -83,13 +83,12 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     expect(histCall?.no_attributes).toBe(false);
     expect(histCall?.significant_changes_only).toBe(false);
 
-    // Make sure that 16 to 24 polyline segments use showDir: true.
+    // Make sure that 16 to 24 polyline segments use multi-trip hierarchy.
     const telemetry = await getTelemetry(page);
     expect(telemetry.polylineCount).toBeGreaterThanOrEqual(16);
     expect(telemetry.polylineCount).toBeLessThanOrEqual(24);
-    for (const seg of telemetry.polylineSegments) {
-      expect(seg.showDir).toBe(true);
-    }
+    expect(telemetry.polylineSegments.some((seg) => seg.showDir === true && seg.strokeOpacity === 0.86)).toBe(true);
+    expect(telemetry.polylineSegments.some((seg) => seg.showDir === false && seg.strokeOpacity === 0.28)).toBe(true);
     await expect(page.locator('ha-amap-card svg.amap-vectors polyline[data-mock-polyline="true"]')).toHaveCount(
       telemetry.polylineCount,
     );
@@ -134,6 +133,164 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     await expect(page.locator("amap-timeline")).toHaveCount(0);
     expect((await getWsCalls(page)).filter((c) => c.type === "history/history_during_period")).toHaveLength(0);
     expect((await getTelemetry(page)).polylineCount).toBe(0);
+
+    expect(guards.blockedAmapUrls).toEqual([]);
+    expect(guards.pageErrors).toEqual([]);
+  });
+
+  test("sparse 24h history skips road matching while dense corridor uses MockDriving, cache toggle, and leg solo", async ({
+    page,
+  }) => {
+    const guards = await setupPageGuards(page);
+    await openHarness(page, "layout=panel&theme=dark&enableRoadSnap=1");
+    await waitForMapReady(page);
+
+    // Sparse 24h history (~75 min spacing) must render spline curves and make zero AMap.Driving calls.
+    await page.locator('amap-overview button.entity-row[data-entity-id="person.suqing"]').click();
+    const timeline = page.locator("amap-timeline");
+    const snapBtn = timeline.locator('button[data-action="timeline-road-snap"]');
+    await expect(timeline.locator('[data-timeline-status="ready"]')).toBeVisible();
+    await expect(snapBtn).toBeVisible();
+    await expect(snapBtn).toHaveText("贴路");
+    await page.waitForTimeout(160);
+    const sparseTelemetry = await getTelemetry(page);
+    expect(sparseTelemetry.polylineCount).toBeGreaterThanOrEqual(16);
+    expect(sparseTelemetry.drivingCalls).toHaveLength(0);
+    expect(sparseTelemetry.walkingCalls).toHaveLength(0);
+
+    // Inject dense vehicle corridors (<=90 s and ~512 m per step) to test confidence-gated Driving.
+    await page.evaluate(() => {
+      const win = window as unknown as {
+        __HARNESS__: {
+          card: { hass: { callWS?: (msg: Record<string, unknown>) => Promise<unknown>; [k: string]: unknown } };
+        };
+      };
+      const baseHass = win.__HARNESS__.card.hass;
+      const origCallWS = baseHass.callWS?.bind(baseHass);
+      const t0 = Date.now() - 40 * 60_000;
+      const mk = (offsetMs: number, state: string, lat: number, lng: number) => ({
+        s: state,
+        a: { latitude: lat, longitude: lng },
+        lu: (t0 + offsetMs) / 1000,
+      });
+      const denseHistory = [
+        mk(0, "home", 39.98412, 116.30749),
+        mk(360_000, "home", 39.98412, 116.30749),
+        // Leg 0: moves east past zone.home at 20 to 31 km/h.
+        mk(480_000, "not_home", 39.984, 116.3195),
+        mk(570_000, "not_home", 39.984, 116.3255),
+        mk(660_000, "not_home", 39.984, 116.3315),
+        mk(750_000, "not_home", 39.984, 116.3375),
+        mk(840_000, "not_home", 39.984, 116.3435),
+        // Gap > 10 min splits leg 0 and leg 1.
+        mk(1_500_000, "not_home", 39.984, 116.3435),
+        mk(1_590_000, "not_home", 39.984, 116.3495),
+        mk(1_680_000, "not_home", 39.984, 116.3555),
+        mk(1_770_000, "not_home", 39.984, 116.3615),
+        mk(1_860_000, "not_home", 39.984, 116.3675),
+        mk(1_950_000, "not_home", 39.984, 116.3735),
+      ];
+      win.__HARNESS__.card.hass = {
+        ...baseHass,
+        callWS: async (msg: Record<string, unknown>) => {
+          if (msg.type === "history/history_during_period") {
+            return { "person.suqing": denseHistory };
+          }
+          return origCallWS ? origCallWS(msg) : [];
+        },
+      };
+    });
+
+    await page.locator('amap-overview button[data-action="back"]').click();
+    await page.locator('amap-overview button.entity-row[data-entity-id="person.suqing"]').click();
+    await expect(snapBtn).toHaveText("贴路");
+    await page.waitForFunction(() => {
+      const win = window as unknown as { __AMAP_TELEMETRY__: MockAmapTelemetry };
+      return win.__AMAP_TELEMETRY__.drivingCalls.length > 0;
+    });
+
+    const snappedTelemetry = await getTelemetry(page);
+    const callCountAfterSnap = snappedTelemetry.drivingCalls.length;
+    expect(callCountAfterSnap).toBeGreaterThanOrEqual(1);
+    expect(snappedTelemetry.loadedPlugins).toContain("AMap.Driving");
+
+    // Toggle off -> raw track, then toggle back on -> cache hit with 0 extra drivingCalls.
+    await snapBtn.click();
+    await expect(snapBtn).toHaveText("原轨");
+    await snapBtn.click();
+    await expect(snapBtn).toHaveText("贴路");
+    await page.waitForTimeout(80);
+    expect((await getTelemetry(page)).drivingCalls.length).toBe(callCountAfterSnap);
+
+    // Click an away ("离家") activity row to solo that trip leg and fit the camera.
+    const fitsBefore = (await getTelemetry(page)).fitViewCalls.length;
+    const awayRow = timeline.locator(".act-row", { hasText: "离家" }).first();
+    await awayRow.click();
+    await expect(awayRow).toHaveClass(/\bon\b/);
+    await page.waitForTimeout(100);
+    const afterSolo = await getTelemetry(page);
+    expect(afterSolo.fitViewCalls.length).toBeGreaterThan(fitsBefore);
+    expect(afterSolo.polylineSegments.some((s) => s.strokeOpacity === 0.15)).toBe(true);
+
+    expect(guards.blockedAmapUrls).toEqual([]);
+    expect(guards.pageErrors).toEqual([]);
+  });
+
+  test("playback follow pulls back zoom, pauses on wheel interaction, and resumes on follow click", async ({
+    page,
+  }) => {
+    const guards = await setupPageGuards(page);
+    await openHarness(page, "layout=panel&theme=dark");
+    await waitForMapReady(page);
+
+    await page.locator('amap-overview button.entity-row[data-entity-id="person.suqing"]').click();
+    const timeline = page.locator("amap-timeline");
+    await expect(timeline.locator('[data-timeline-status="ready"]')).toBeVisible();
+
+    const followBtn = timeline.locator('button[data-action="timeline-follow"]');
+    await expect(followBtn).toHaveClass(/\bon\b/);
+
+    const readMap = () =>
+      page.evaluate(() => {
+        const win = window as unknown as {
+          __HARNESS__: {
+            card: { _rn: { getMap: () => { getZoom: () => number; getCenter: () => { getLng: () => number; getLat: () => number }; setCenter: (c: [number, number]) => void } } };
+          };
+        };
+        const map = win.__HARNESS__.card._rn.getMap();
+        const center = map.getCenter();
+        return { zoom: map.getZoom(), lng: center.getLng(), lat: center.getLat() };
+      });
+
+    expect((await readMap()).zoom).toBe(15);
+
+    await timeline.locator('button[data-action="timeline-play"]').click();
+    await page.waitForTimeout(80);
+    expect((await readMap()).zoom).toBeLessThanOrEqual(13.2);
+
+    // Wheel interaction pauses auto-follow immediately and preserves manual center.
+    await page.locator("ha-amap-card .amap-light-host").dispatchEvent("wheel", { deltaY: 120, bubbles: true });
+    await expect(followBtn).not.toHaveClass(/\bon\b/);
+
+    await page.evaluate(() => {
+      const win = window as unknown as {
+        __HARNESS__: {
+          card: { _rn: { getMap: () => { setCenter: (c: [number, number]) => void } } };
+        };
+      };
+      win.__HARNESS__.card._rn.getMap().setCenter([116.52, 39.84]);
+    });
+    const manualCenter = await readMap();
+    await page.waitForTimeout(450);
+    const afterWait = await readMap();
+    expect(afterWait.lng).toBeCloseTo(manualCenter.lng, 5);
+    expect(afterWait.lat).toBeCloseTo(manualCenter.lat, 5);
+
+    // Click the follow button to restore auto-follow and center on the playback point.
+    await followBtn.click();
+    await expect(followBtn).toHaveClass(/\bon\b/);
+    const resumed = await readMap();
+    expect(Math.abs(resumed.lng - manualCenter.lng) + Math.abs(resumed.lat - manualCenter.lat)).toBeGreaterThan(0.01);
 
     expect(guards.blockedAmapUrls).toEqual([]);
     expect(guards.pageErrors).toEqual([]);
@@ -285,6 +442,59 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     await expect(statusBox).toHaveAttribute("data-diagnostic-code", "10000");
 
     expect(diagRequestUrls).toHaveLength(4);
+    expect(guards.blockedAmapUrls).toEqual([]);
+    expect(guards.pageErrors).toEqual([]);
+  });
+
+  test("aligns desktop entity detail header buttons and body margins", async ({ page }) => {
+    const guards = await setupPageGuards(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openHarness(page, "layout=panel&theme=dark");
+    await waitForMapReady(page);
+
+    await page.locator('amap-overview button.entity-row[data-entity-id="person.suqing"]').click();
+    await expect(page.locator("amap-overview .desktop-header.detail")).toBeVisible();
+    await expect(page.locator("amap-overview .detail-meta-list")).toBeVisible();
+
+    // Wait until the sidebar width transition stops.
+    await expect
+      .poll(() =>
+        page
+          .locator("amap-overview .desktop-sidebar")
+          .evaluate((el) => el.getBoundingClientRect().width >= 359 && el.getAnimations().length === 0),
+      )
+      .toBe(true);
+
+    const backBox = await page.locator('amap-overview button[data-action="back"]').boundingBox();
+    const avatarBox = await page.locator("amap-overview .detail-header .avatar-box").boundingBox();
+    const settingsBox = await page.locator('amap-overview button[data-action="entity-settings"]').boundingBox();
+    const collapseBox = await page.locator('amap-overview button[data-action="toggle-collapse"]').boundingBox();
+    const metaBox = await page.locator("amap-overview .detail-meta-list").boundingBox();
+
+    expect(backBox).not.toBeNull();
+    expect(avatarBox).not.toBeNull();
+    expect(settingsBox).not.toBeNull();
+    expect(collapseBox).not.toBeNull();
+    expect(metaBox).not.toBeNull();
+
+    // Make sure that all three header buttons are 34px squares.
+    for (const box of [backBox!, settingsBox!, collapseBox!]) {
+      expect(Math.abs(box.width - 34)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(box.height - 34)).toBeLessThanOrEqual(0.5);
+    }
+
+    // Make sure that the vertical centers of the header controls match within 0.5px.
+    const centerY = (box: { y: number; height: number }) => box.y + box.height / 2;
+    const refCenterY = centerY(backBox!);
+    for (const box of [avatarBox!, settingsBox!, collapseBox!]) {
+      expect(Math.abs(centerY(box) - refCenterY)).toBeLessThanOrEqual(0.5);
+    }
+
+    // Make sure that the header edges align with the body card and keep an 8px gap.
+    expect(Math.abs(backBox!.x - metaBox!.x)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(collapseBox!.x + collapseBox!.width - (metaBox!.x + metaBox!.width))).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(collapseBox!.x - (settingsBox!.x + settingsBox!.width) - 8)).toBeLessThanOrEqual(0.5);
+
     expect(guards.blockedAmapUrls).toEqual([]);
     expect(guards.pageErrors).toEqual([]);
   });

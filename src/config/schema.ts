@@ -24,6 +24,8 @@ export const DEFAULT_HOURS_TO_SHOW = 24;
 export const DEFAULT_GEOCODER_GRID_METERS = 100;
 export const DEFAULT_DAILY_GEOCODER_CAP = 100;
 export const MAX_DAILY_GEOCODER_CAP = 200;
+export const DEFAULT_DAILY_ROAD_SNAP_CAP = 60;
+export const MAX_DAILY_ROAD_SNAP_CAP = 150;
 
 export const HA_AMAP_GRID_OPTIONS: LovelaceGridOptions = {
   columns: "full",
@@ -206,6 +208,11 @@ export function normalizeConfig(raw: unknown): ResolvedHaAmapCardConfig {
     geocoderDailyCapRaw === undefined
       ? DEFAULT_DAILY_GEOCODER_CAP
       : Math.max(0, Math.min(MAX_DAILY_GEOCODER_CAP, Math.floor(geocoderDailyCapRaw)));
+  const roadSnapDailyCapRaw = readOptionalNumber(raw, "road_snap_daily_cap");
+  const roadSnapDailyCap =
+    roadSnapDailyCapRaw === undefined
+      ? DEFAULT_DAILY_ROAD_SNAP_CAP
+      : Math.max(0, Math.min(MAX_DAILY_ROAD_SNAP_CAP, Math.floor(roadSnapDailyCapRaw)));
 
   const resolved: ResolvedHaAmapCardConfig = {
     type,
@@ -233,6 +240,8 @@ export function normalizeConfig(raw: unknown): ResolvedHaAmapCardConfig {
       readOptionalNumber(raw, "geocoder_grid_meters", 10) ??
       DEFAULT_GEOCODER_GRID_METERS,
     geocoder_daily_cap: geocoderDailyCap,
+    enable_road_snap: readOptionalBoolean(raw, "enable_road_snap") ?? false,
+    road_snap_daily_cap: roadSnapDailyCap,
     enable_zone_edit: readOptionalBoolean(raw, "enable_zone_edit") ?? false,
     navigation_provider:
       readOptionalEnum(raw, "navigation_provider", NAVIGATION_PROVIDERS) ?? "both",
@@ -287,9 +296,11 @@ const FIELD_LABELS: Record<string, string> = {
   navigation_provider: "Navigation App",
   hours_to_show: "History Hours",
   enable_geocoder: "Enable Reverse Geocoding",
+  enable_road_snap: "Align History Tracks to Roads",
   enable_zone_edit: "Enable Administrator Zone Editor",
   geocoder_grid_meters: "Geocoder Cache Grid (meters)",
   geocoder_daily_cap: "Daily Geocoder Limit per Browser",
+  road_snap_daily_cap: "Daily Road Request Limit per Browser",
 };
 
 const FIELD_HELPERS: Record<string, string> = {
@@ -304,12 +315,16 @@ const FIELD_HELPERS: Record<string, string> = {
   light_map_style: "Default is amap://styles/whitesmoke.",
   enable_geocoder:
     "Default is false to use zero LBS quota. When true, browser cache and a daily limit (100 default, 200 maximum) keep calls in limits.",
+  enable_road_snap:
+    "Default is false on standalone cards. When true, local cache and a daily limit (60 default, 150 maximum) control requests.",
   enable_zone_edit:
     "When true, Home Assistant administrators can add, move, change the radius of, and delete zones on the map.",
   geocoder_grid_meters:
     "Dimension in meters for grid cells in the local cache. Larger cells decrease geocoder requests.",
   geocoder_daily_cap:
     "Maximum geocoder calls each day on one browser. Code keeps this value in the limit of 200. If you erase browser storage, the count starts from zero again.",
+  road_snap_daily_cap:
+    "Maximum road requests each day on one browser. Code keeps this value in the limit of 150.",
 };
 
 function isFieldSchema(schema: HaFormSchema): schema is HaFormFieldSchema {
@@ -535,6 +550,24 @@ export function getHaAmapCardConfigForm(): HaConfigForm {
             number: {
               min: 0,
               max: MAX_DAILY_GEOCODER_CAP,
+              step: 10,
+              mode: "box",
+            },
+          },
+        },
+        {
+          name: "enable_road_snap",
+          default: false,
+          selector: { boolean: {} },
+        },
+        {
+          name: "road_snap_daily_cap",
+          default: DEFAULT_DAILY_ROAD_SNAP_CAP,
+          visible: (data) => Boolean(data.enable_road_snap),
+          selector: {
+            number: {
+              min: 0,
+              max: MAX_DAILY_ROAD_SNAP_CAP,
               step: 10,
               mode: "box",
             },

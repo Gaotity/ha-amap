@@ -3,7 +3,10 @@ import type { AMapNamespace } from "../types/amap";
 export const ALLOWED_AMAP_PLUGINS = [
   "AMap.MarkerCluster",
   "AMap.CircleEditor",
-  "AMap.Geocoder"
+  "AMap.Geocoder",
+  "AMap.Driving",
+  "AMap.Walking",
+  "AMap.GraspRoad"
 ] as const;
 
 export type AllowedAmapPlugin = (typeof ALLOWED_AMAP_PLUGINS)[number];
@@ -12,12 +15,14 @@ export interface PluginAllowlistContext {
   enableGeocoder: boolean;
   enableZoneEdit: boolean;
   isAdmin: boolean;
+  enableRoadSnap?: boolean;
 }
 
 export type PluginRejectionReason =
   | "not_allowlisted"
   | "geocoder_disabled"
-  | "zone_edit_requires_admin";
+  | "zone_edit_requires_admin"
+  | "road_snap_disabled";
 
 export class PluginNotAllowedError extends Error {
   readonly plugin: string;
@@ -29,7 +34,9 @@ export class PluginNotAllowedError extends Error {
         ? `AMap plugin "${plugin}" is not in ALLOWED_AMAP_PLUGINS`
         : reason === "geocoder_disabled"
           ? `AMap plugin "${plugin}" requires enable_geocoder: true`
-          : `AMap plugin "${plugin}" requires enable_zone_edit: true and admin permissions`;
+          : reason === "road_snap_disabled"
+            ? `AMap plugin "${plugin}" requires enable_road_snap: true`
+            : `AMap plugin "${plugin}" requires enable_zone_edit: true and admin permissions`;
     super(detail);
     this.name = "PluginNotAllowedError";
     this.plugin = plugin;
@@ -58,6 +65,12 @@ export function validateRequestedPlugins(
     if (plugin === "AMap.CircleEditor" && !(context.enableZoneEdit && context.isAdmin)) {
       throw new PluginNotAllowedError(plugin, "zone_edit_requires_admin");
     }
+    if (
+      (plugin === "AMap.Driving" || plugin === "AMap.Walking" || plugin === "AMap.GraspRoad")
+      && !context.enableRoadSnap
+    ) {
+      throw new PluginNotAllowedError(plugin, "road_snap_disabled");
+    }
     if (!seen.has(plugin)) {
       seen.add(plugin);
       unique.push(plugin);
@@ -75,6 +88,12 @@ function isPluginLoaded(amap: AMapNamespace, plugin: AllowedAmapPlugin): boolean
       return typeof amap.CircleEditor === "function";
     case "AMap.Geocoder":
       return typeof amap.Geocoder === "function";
+    case "AMap.Driving":
+      return typeof amap.Driving === "function";
+    case "AMap.Walking":
+      return typeof amap.Walking === "function";
+    case "AMap.GraspRoad":
+      return typeof amap.GraspRoad === "function";
   }
 }
 

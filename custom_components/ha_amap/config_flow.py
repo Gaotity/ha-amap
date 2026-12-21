@@ -34,6 +34,7 @@ from .const import (
     CONF_DEFAULT_TAB,
     CONF_DEFAULT_ZOOM,
     CONF_ENABLE_GEOCODER,
+    CONF_ENABLE_ROAD_SNAP,
     CONF_ENABLE_ZONE_EDIT,
     CONF_FIT_ZONES,
     CONF_GEOCODER_DAILY_CAP,
@@ -42,6 +43,7 @@ from .const import (
     CONF_LIGHT_MAP_STYLE,
     CONF_NAVIGATION_PROVIDER,
     CONF_REQUIRE_ADMIN,
+    CONF_ROAD_SNAP_DAILY_CAP,
     CONF_SECURITY_JS_CODE,
     CONF_SHOW_ALL,
     CONF_SHOW_ZONE_RADIUS,
@@ -58,6 +60,7 @@ from .const import (
     DEFAULT_DEFAULT_TAB,
     DEFAULT_DEFAULT_ZOOM,
     DEFAULT_ENABLE_GEOCODER,
+    DEFAULT_ENABLE_ROAD_SNAP,
     DEFAULT_ENABLE_ZONE_EDIT,
     DEFAULT_FIT_ZONES,
     DEFAULT_GEOCODER_DAILY_CAP,
@@ -66,6 +69,7 @@ from .const import (
     DEFAULT_LIGHT_MAP_STYLE,
     DEFAULT_NAVIGATION_PROVIDER,
     DEFAULT_REQUIRE_ADMIN,
+    DEFAULT_ROAD_SNAP_DAILY_CAP,
     DEFAULT_SHOW_ALL,
     DEFAULT_SHOW_ZONE_RADIUS,
     DEFAULT_SIDEBAR_ENABLED,
@@ -77,6 +81,7 @@ from .const import (
     DOMAIN,
     MAX_GEOCODER_DAILY_CAP,
     MAX_GEOCODER_GRID_METERS,
+    MAX_ROAD_SNAP_DAILY_CAP,
     MIN_GEOCODER_GRID_METERS,
 )
 
@@ -301,6 +306,10 @@ def _build_options_schema(current: dict[str, Any]) -> vol.Schema:
                 default=current.get(CONF_ENABLE_GEOCODER, DEFAULT_ENABLE_GEOCODER),
             ): BooleanSelector(),
             vol.Optional(
+                CONF_ENABLE_ROAD_SNAP,
+                default=current.get(CONF_ENABLE_ROAD_SNAP, DEFAULT_ENABLE_ROAD_SNAP),
+            ): BooleanSelector(),
+            vol.Optional(
                 CONF_ENABLE_ZONE_EDIT,
                 default=current.get(CONF_ENABLE_ZONE_EDIT, DEFAULT_ENABLE_ZONE_EDIT),
             ): BooleanSelector(),
@@ -322,6 +331,17 @@ def _build_options_schema(current: dict[str, Any]) -> vol.Schema:
                 NumberSelectorConfig(
                     min=0,
                     max=MAX_GEOCODER_DAILY_CAP,
+                    step=10,
+                    mode=NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Optional(
+                CONF_ROAD_SNAP_DAILY_CAP,
+                default=current.get(CONF_ROAD_SNAP_DAILY_CAP, DEFAULT_ROAD_SNAP_DAILY_CAP),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=0,
+                    max=MAX_ROAD_SNAP_DAILY_CAP,
                     step=10,
                     mode=NumberSelectorMode.BOX,
                 )
