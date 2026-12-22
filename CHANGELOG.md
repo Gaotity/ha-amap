@@ -1,0 +1,78 @@
+# Changelog
+
+All notable changes to `ha-amap` appear in this file.
+
+## Versioning and Release Policy
+
+Before `1.0.0`, `ha-amap` uses these rules:
+
+- `0.Y.0`: new features, layout changes, or configuration changes.
+- `0.y.Z`: bug fixes, proxy fixes, and small visual improvements.
+- A signed `vX.Y.Z` tag on `main` triggers `.github/workflows/release.yml`, which publishes `ha_amap.zip` and
+  `ha-amap.js` for HACS releases.
+
+## [0.7.0] - 2026-12-22
+
+- Add `AMap.PlaceSearch` to the plugin allowlist and connect overview and zone editor search with a 60-entry 24-hour
+  local cache, a `120` daily browser limit, and a `/_AMapService/v3/place/text` fallback.
+- Add a 3-tier layout (`mobile <= 600px`, `tablet 601px..1024px`, `desktop > 1024px`) plus `compact` grid mode.
+- Fit panel height to content, keep headers and controls fixed, and use `4px` rounded scrollbars for nested lists.
+- Keep playback marker updates locked to animation frames and remove short zone occupancy error states under `45s`
+  between identical states.
+- Use `es-toolkit`, `nanostores`, `@nanostores/lit`, and `ofetch` for shared utilities, state, and HTTP requests.
+- Add `oxlint` (`.oxlintrc.json`, `pnpm lint`), `AGENTS.md`, open-source governance files, `.editorconfig`,
+  `renovate.json`, and GitHub issue and pull request templates.
+- Replace README preview images with a 2x2 showcase of four dark-mode AMap Retina screenshots.
+- Change the default sidebar and panel title to `地图 · 高德` and sync integration entry titles on options updates.
+
+## [0.6.5] - 2026-12-22
+
+- Render a continuous Retina Canvas2D gradient trajectory ribbon through `AMap.CustomLayer`.
+- Replace circle editing handles with Shadow-DOM pointer-capture drag handles for zone center and radius.
+
+## [0.6.4] - 2026-12-22
+
+- Keep AMap U-turns in snapped routes, add a playback speed selector, and smooth marker playback motion.
+
+## [0.6.3] - 2026-12-22
+
+- Prevent route loops in road alignment and improve playback interaction controls.
+
+## [0.6.2] - 2026-12-22
+
+- Serve JSONP proxy responses as `application/javascript` and add a JSON fallback path.
+
+## [0.6.1] - 2026-12-21
+
+- Fit history trajectories to AMap navigation routes.
+
+## [0.6.0] - 2026-12-21
+
+- Add four-layer trajectory fusion and confidence-aware road segment rendering.
+- Separate timeline switches, refine the zone editor, and score multi-route candidates.
+- Fit tracks with centripetal curves, gated road alignment, and playback camera follow.
+
+## [0.4.1] - 2026-12-21
+
+- Pace history playback by distance and compress stationary dwells.
+
+## [0.4.0] - 2026-12-21
+
+- Add the visual zone editor for administrators and improve the timeline detail layout.
+
+## [0.3.1] - 2026-12-21
+
+- Hide exposed map grids, refine logo spacing, and add integration brand assets.
+
+## [0.3.0] - 2026-12-21
+
+- Upgrade to a Home Assistant custom integration with a sidebar panel, `/_AMapService` proxy, and Shadow DOM style
+  mirroring.
+
+## [0.2.0] - 2026-12-21
+
+- Add the MIT License, refine marker borders, history playback, cached reverse geocoding, and the visual card editor.
+
+## [0.1.0] - 2026-12-15
+
+- Add the initial `ha-amap-card` MVP, quota safety checks, startup dark style sync, and release workflow.

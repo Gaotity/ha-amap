@@ -116,11 +116,9 @@ function createMockAmapNamespace() {
   const createdMarkers: Array<Record<string, unknown>> = [];
   const createdCircles: Array<Record<string, unknown>> = [];
 
-  class MockMap {
-    constructor(_el: HTMLElement, opts?: Record<string, unknown>) {
-      mapOptionsSeen.push(opts ?? {});
-      return mockMapInstance;
-    }
+  function MockMap(_el: HTMLElement, opts?: Record<string, unknown>) {
+    mapOptionsSeen.push(opts ?? {});
+    return mockMapInstance;
   }
 
   class MockPixel {
@@ -668,7 +666,8 @@ describe("quota-guardrails", () => {
         "AMap.Geocoder",
         "AMap.Driving",
         "AMap.Walking",
-        "AMap.GraspRoad"
+        "AMap.GraspRoad",
+        "AMap.PlaceSearch"
       ]);
 
       const pluginSpy = vi.fn((_plugins: string | string[], cb: () => void) => cb());
@@ -688,7 +687,16 @@ describe("quota-guardrails", () => {
           enableZoneEdit: true,
           isAdmin: true
         })
-      ).rejects.toBeInstanceOf(PluginNotAllowedError);
+      ).rejects.toMatchObject({ reason: "place_search_disabled" });
+
+      await expect(
+        loadAllowedPlugins(mockAmap, ["AMap.PlaceSearch"], {
+          enableGeocoder: true,
+          enableZoneEdit: true,
+          isAdmin: true,
+          enablePlaceSearch: false
+        })
+      ).rejects.toMatchObject({ reason: "place_search_disabled" });
 
       await expect(
         loadAllowedPlugins(mockAmap, ["AMap.Geocoder"], {
@@ -737,6 +745,16 @@ describe("quota-guardrails", () => {
         }
       );
       expect(pluginSpy).toHaveBeenCalledTimes(1);
+      pluginSpy.mockClear();
+
+      await loadAllowedPlugins(mockAmap, ["AMap.PlaceSearch"], {
+        enableGeocoder: false,
+        enableZoneEdit: false,
+        isAdmin: false,
+        enablePlaceSearch: true
+      });
+      expect(pluginSpy).toHaveBeenCalledTimes(1);
+      expect(pluginSpy.mock.calls[0]?.[0]).toEqual(["AMap.PlaceSearch"]);
       pluginSpy.mockClear();
 
       await loadAllowedPlugins(mockAmap, ["AMap.MarkerCluster"], {
@@ -915,7 +933,6 @@ describe("quota-guardrails", () => {
 
       const forbiddenTokens = [
         "AMap.convertFrom",
-        "PlaceSearch",
         "AutoComplete",
         "Autocomplete",
         "Riding",
@@ -929,6 +946,11 @@ describe("quota-guardrails", () => {
       const roadSnapAllowedFiles = new Set([
         "src/amap/plugin-allowlist.ts",
         "src/amap/road-snap-service.ts",
+        "src/types/amap.d.ts"
+      ]);
+      const placeSearchAllowedFiles = new Set([
+        "src/amap/plugin-allowlist.ts",
+        "src/amap/place-search-service.ts",
         "src/types/amap.d.ts"
       ]);
 
@@ -945,6 +967,9 @@ describe("quota-guardrails", () => {
           for (const token of roadSnapOnlyTokens) {
             expect(content, `${relPath} must not contain ${token}`).not.toContain(token);
           }
+        }
+        if (!placeSearchAllowedFiles.has(relPath)) {
+          expect(content, `${relPath} must not contain PlaceSearch`).not.toContain("PlaceSearch");
         }
 
         expect(content, `${relPath} must not disable zoomEnable`).not.toMatch(

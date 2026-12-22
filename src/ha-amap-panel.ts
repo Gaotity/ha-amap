@@ -255,7 +255,7 @@ export class HaAmapPanel extends LitElement {
   }
 
   protected render() {
-    const title = this.panel?.config?.title || this.panel?.title || this._title || "高德地图";
+    const title = this.panel?.config?.title || this.panel?.title || this._title || "地图 · 高德";
     const isAdmin = Boolean(this._hass?.user?.is_admin);
     const hasHaMenuBtn =
       typeof customElements !== "undefined" && Boolean(customElements.get("ha-menu-button"));
@@ -302,7 +302,7 @@ export class HaAmapPanel extends LitElement {
             ? html`
                 <div class="state-box" data-panel-state="loading">
                   <div class="state-card">
-                    <h4 class="state-title">正在加载高德地图</h4>
+                    <h4 class="state-title">正在加载${title}</h4>
                     <p class="state-desc">正在读取 HA AMap 集成配置...</p>
                   </div>
                 </div>
@@ -310,7 +310,7 @@ export class HaAmapPanel extends LitElement {
             : html`
                 <div class="state-box" data-panel-state="error">
                   <div class="state-card">
-                    <h4 class="state-title">高德地图暂不可用</h4>
+                    <h4 class="state-title">${title}暂不可用</h4>
                     <p class="state-desc">${this._err ?? "请检查 HA AMap 集成配置。"}</p>
                     ${isAdmin
                       ? html`

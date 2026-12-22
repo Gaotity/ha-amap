@@ -27,6 +27,8 @@ jobs:
           python-version: "3.13"
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Lint with oxlint
+        run: pnpm lint
       - name: Typecheck
         run: pnpm typecheck
       - name: Build single-file ESM bundle
@@ -43,8 +45,8 @@ jobs:
 
           gzip_bytes=$(gzip -c dist/ha-amap.js | wc -c | tr -d ' ')
           echo "dist/ha-amap.js gzip size: ${gzip_bytes} bytes"
-          if [ "$gzip_bytes" -ge 92160 ]; then
-            echo "Expected gzip size < 92160 bytes, got ${gzip_bytes}"
+          if [ "$gzip_bytes" -ge 112640 ]; then
+            echo "Expected gzip size < 112640 bytes, got ${gzip_bytes}"
             exit 1
           fi
 
@@ -55,9 +57,13 @@ jobs:
             exit 1
           fi
 
-          for img in docs/images/preview-mobile-dark.png docs/images/preview-desktop-dark.png; do
+          for img in docs/images/preview-mobile-dark.png docs/images/preview-desktop-dark.png docs/images/preview-trajectory-dark.png docs/images/preview-zone-editor-dark.png; do
             test -f "$img"
             grep -qF "$img" README.md
+          done
+
+          for doc in LICENSE README.md AGENTS.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md SUPPORT.md CHANGELOG.md .github/PULL_REQUEST_TEMPLATE.md .github/ISSUE_TEMPLATE/config.yml .github/ISSUE_TEMPLATE/bug_report.yml .github/ISSUE_TEMPLATE/feature_request.yml; do
+            test -f "$doc"
           done
       - name: Run frontend unit tests
         run: pnpm test:unit

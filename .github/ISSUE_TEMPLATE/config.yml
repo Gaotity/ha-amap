@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and Ideas (GitHub Discussions)
+    url: https://github.com/Gaotity/ha-amap/discussions
+    about: Ask setup questions or share feature ideas before opening an issue.
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/Gaotity/ha-amap/security/advisories/new
+    about: Report security problems privately. Do not open a public issue.

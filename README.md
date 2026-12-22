@@ -5,9 +5,11 @@
 
 ## Preview
 
-| Mobile (Dark) | Desktop (Dark) |
+| Desktop Overview (Dark) | Mobile Overview (Dark) |
 | --- | --- |
-| ![Mobile Dark Preview](docs/images/preview-mobile-dark.png) | ![Desktop Dark Preview](docs/images/preview-desktop-dark.png) |
+| ![Desktop Overview Dark Preview](docs/images/preview-desktop-dark.png) | ![Mobile Overview Dark Preview](docs/images/preview-mobile-dark.png) |
+| History Trajectory Playback (Dark) | Zone Editor with Drag Handles (Dark) |
+| ![History Trajectory Playback Dark Preview](docs/images/preview-trajectory-dark.png) | ![Zone Editor Dark Preview](docs/images/preview-zone-editor-dark.png) |
 
 ## Features
 
@@ -15,26 +17,37 @@
 - The integration loads `ha-amap-card` automatically, so dashboard cards can use the shared integration credentials.
 - The optional `/_AMapService` backend proxy keeps `securityJsCode` on the Home Assistant server and out of browsers.
 - The card renders `person`, `device_tracker`, and `zone` entities on an AMap WebGL vector map.
-- The card adapts the layout at `600px` width for phones, tablets, and desktops.
+- The card uses a 3-tier layout: `mobile` (`<= 600px`), `tablet` (`601px` to `1024px`), and `desktop` (`> 1024px`).
+- Short grid cards use a `compact` map mode.
+- Panels adjust height to their content, keep headers and controls fixed, and use `4px` rounded scrollbars for nested
+  lists.
 - The card shows a touch bottom sheet with `collapsed`, `half`, and `full` positions on narrow screens.
-- The card shows a collapsible left panel on wide screens, and it shows a compact map in short grid cards.
 - The card changes between dark and light map styles from the Home Assistant theme at zero quota cost.
-- The card mirrors AMap dynamic styles into enclosing Shadow DOM roots so drag and wheel controls work.
+- The card mirrors AMap dynamic styles into enclosing Shadow DOM roots so drag and wheel controls operate correctly.
 - The card adds controls for zoom, marker cluster toggle, viewport center, satellite tiles, road networks, and traffic.
 - The card changes `wgs84`, `gcj02`, and `bd09` coordinates locally with zero AMap API requests.
 - The card opens navigation links in AMap or Apple Maps from entity views.
-- The card gets entity history from Home Assistant, shows gradient tracks on the map, and shows when entities stay in zones.
+- The overview list and zone editor include `AMap.PlaceSearch` only on direct user search.
+- Place search uses a 60-entry 24-hour local cache, a `120` daily browser limit, and a `/_AMapService/v3/place/text`
+  fallback.
+- The card gets entity history from Home Assistant, draws tracks on the map, and shows when entities stay in zones.
+- Zone occupancy timelines remove short error states under `45s` between identical states.
 - The card moves a marker at steady distance speed along the history track with 6h, 12h, 24h, and 48h ranges.
+- The card renders a continuous Retina Canvas2D gradient ribbon through `AMap.CustomLayer`.
+- The track ribbon shows simulated road segments with a soft outline and includes a color and confidence legend.
+- Track playback locks marker updates to animation frames and pauses follow mode on user input.
 - The card filters track positions and heading with an RTS smoother, and it uses G1 Clothoid curves as a fallback.
 - The card keeps 7 days of local entity history in a cache to find usual waypoints and adjust sparse route scores.
-- When `enable_road_snap` is `true`, the card scores each candidate route with GPS anchors, heading, turn count, travel time, and history.
-- The card shows high-confidence roads as solid lines and simulated roads as dashed lines, with GPS anchor dots and a confidence strip.
+- When `enable_road_snap` is `true`, the card scores each candidate route with GPS anchors, heading, turn count, travel
+  time, and history.
 - The card separates trips by brightness and shows long data gaps without road matches as dashed lines.
-- History playback pulls out to a cruise zoom, keeps the marker inside a central viewport box, and pauses follow on user input.
 - When `enable_geocoder` is `true`, the card uses zones, grid cells, a 24-hour local cache, and daily browser limits.
-- The visual editor gives a standard fallback form, per-entity `coord_type` settings, and a check for AMap key connection.
-- When `enable_zone_edit` is `true`, administrators can add, move, change the radius of, and delete zones on the map.
-- The card uses a circuit breaker for map initialization, an allowlist for plugins, and a browser geocoder limit.
+- The visual editor gives a standard fallback form, per-entity `coord_type` settings, and a check for AMap key
+  connection.
+- When `enable_zone_edit` is `true`, administrators can add, move, resize, and delete zones on the map.
+- The zone editor uses Shadow-DOM drag handles for zone center and radius changes.
+- Zone circles decrease opacity smoothly at small pixel sizes, and lower-priority badges hide on overlap.
+- The card uses a circuit breaker for map initialization, an allowlist for plugins, and daily browser quota limits.
 
 ## Quota and Network Notices
 
@@ -47,7 +60,8 @@ Keep the AMap Referer whitelist empty on private Tailnet or LAN networks because
 
 Make a key of type `Web端(JS API)` in the AMap console. Record both `amap_key` and `security_js_code`.
 
-Keep `enable_geocoder` at `false` unless you want `AMap.Geocoder` calls.
+Keep `enable_geocoder` at `false` unless you want `AMap.Geocoder` calls. `AMap.PlaceSearch` makes requests only after a
+user submits a query, with a `120` daily browser limit.
 
 ## Installation
 
@@ -59,7 +73,7 @@ Keep `enable_geocoder` at `false` unless you want `AMap.Geocoder` calls.
 4. Restart Home Assistant.
 5. Open **Settings -> Devices & Services -> Add Integration**, and select **HA AMap**.
 6. Enter your `amap_key` and `security_js_code`.
-7. Open the sidebar entry (default title: `高德地图`).
+7. Open the sidebar entry (default title: `地图 · 高德`).
 
 ### Manual Installation
 
@@ -72,7 +86,9 @@ Keep `enable_geocoder` at `false` unless you want `AMap.Geocoder` calls.
 
 When `use_proxy` is `true` (default), the integration registers `/_AMapService` on Home Assistant.
 The WebSocket endpoint `ha_amap/config` returns `service_host: "/_AMapService"` and omits `security_js_code`.
-The backend adds `jscode` only to allowlisted AMap style, count, `v3`, and `v4/grasproad/driving` requests that match the configured key.
+The backend adds `jscode` only to allowlisted requests that match the configured key.
+Allowlisted paths cover AMap styles (`v4/map/styles` and `v4/map/styles2`), `count`, `v4/grasproad/driving`, and `v3`
+endpoints (including `v3/place/text` and `v3/direction/*`).
 When `use_proxy` is `false`, browsers send requests directly to AMap with `security_js_code`.
 
 ## Card Configuration
@@ -122,14 +138,29 @@ show_all: true
 | `enable_zone_edit` | `boolean` | `false` | Enables the administrator zone editor on the map. The panel enables this option by default. |
 | `navigation_provider` | `amap \| apple \| both` | `both` | Navigation buttons on entity views. |
 
+`AMap.PlaceSearch` does not need a card flag. It uses a 60-entry 24-hour local cache and a `120` daily browser limit.
+
 ### Visual Editor
 
 Open the card editor in Home Assistant to set card overrides, per-entity `coord_type`, and geocoder settings.
 
 - If `ha-form` is not available, the editor shows a standard fallback form for the same fields.
 - Use the `entities.coord_type` section to set `auto`, `wgs84`, `gcj02`, or `bd09` for each entity.
-- Select **测试高德 Key 与样式连通性** to do a check of the AMap style endpoint and see error code help (`10006`, `10008`, `10009`).
+- Select **测试高德 Key 与样式连通性** to do a check of the AMap style endpoint and see error code help (`10006`, `10008`,
+  `10009`).
+
+## Open-Source Governance
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
+- Read [SECURITY.md](SECURITY.md) to report a security vulnerability privately.
+- Read [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community behavior rules.
+- Read [SUPPORT.md](SUPPORT.md) for troubleshooting steps and support channels.
+- Read [CHANGELOG.md](CHANGELOG.md) for version history and the release policy.
+- Read [AGENTS.md](AGENTS.md) for repository architecture, library rules, and local checks.
 
 ## License
 
-This repository uses the MIT License. Refer to [LICENSE](LICENSE).
+The source code and documentation in this repository use the MIT License. Refer to [LICENSE](LICENSE).
+AMap JS API 2.0, map tiles, Web services, and AMap brand marks belong to AutoNavi / AMap and follow the AMap Open
+Platform Terms of Service. Users supply their own AMap key and must keep `.amap-logo` and `.amap-copyright` visible and
+unaltered.

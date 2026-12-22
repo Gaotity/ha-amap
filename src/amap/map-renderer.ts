@@ -134,6 +134,7 @@ export interface FocusEntityParams {
   immediately?: boolean;
   durationMs?: number;
   smooth?: boolean;
+  frameDtMs?: number;
 }
 
 function toFailureInfo(error: unknown): MapInitErrorInfo {
@@ -171,6 +172,9 @@ function createMarkerPixel(amap: AMapNamespace, x: number, y: number): AMapPixel
   }
   return { x, y, getX: () => x, getY: () => y };
 }
+const mkFloatPx = (x: number, y: number): AMapPixel => ({ x, y, getX: () => x, getY: () => y });
+const pxX = (p: AMapPixel): number => (typeof p.getX === "function" ? p.getX() : p.x);
+const pxY = (p: AMapPixel): number => (typeof p.getY === "function" ? p.getY() : p.y);
 
 const tryDo = (fn: () => void): void => {
   try {
@@ -373,6 +377,7 @@ export class AmapMapRenderer {
   private _zbm: Array<{ el: HTMLElement; lng: number; lat: number; pri: number; sel: boolean; occStack: boolean; occ: boolean }> = [];
   private _cl: AMapMarkerCluster | null = null;
   private _cp: Array<[number, number]> = [];
+  private _pm: AMapMarker | null = null;
   private _dk: string | null = null;
   private _dc: AMapCircle | null = null;
   private _dm: AMapMarker | null = null;
@@ -402,7 +407,9 @@ export class AmapMapRenderer {
   private _ig = 0;
   private _lp = 0;
   private _fc: [number, number] | null = null;
+  private _fd: [number, number] | null = null;
   private _ft = 0;
+  private _fs = false;
 
   constructor(
     callbacks: AmapRendererCallbacks = {},
@@ -463,6 +470,33 @@ export class AmapMapRenderer {
   clearTrack(): void {
     this._tl.clear(this._mp);
     this.clearZoneDraft();
+  }
+
+  setPickedPlace(place: { name: string; gcjLng: number; gcjLat: number } | null, isDark: boolean): void {
+    if (this._pm && this._mp) {
+      tryDo(() => this._mp!.remove(this._pm!));
+    }
+    this._pm = null;
+    if (!place || !this._mp || !this._am || !Number.isFinite(place.gcjLng) || !Number.isFinite(place.gcjLat)) {
+      return;
+    }
+    const el = document.createElement("div");
+    el.setAttribute("data-picked-place-marker", "true");
+    el.title = place.name;
+    const ring = isDark ? "rgba(6,182,212,0.34)" : "rgba(79,70,229,0.24)";
+    el.style.cssText = `width:34px;height:34px;border-radius:11px;${FLEX_CTR}pointer-events:none;background:linear-gradient(135deg,#06b6d4,#4f46e5);border:2px solid #ffffff;box-shadow:0 0 0 4px ${ring},0 4px 14px rgba(0,0,0,0.38)`;
+    el.appendChild(createSvgElement(ICON_PATHS.pin, 18, "#ffffff"));
+    const marker = new this._am.Marker({
+      position: [place.gcjLng, place.gcjLat],
+      content: el,
+      anchor: "center",
+      zIndex: 155,
+      extData: "picked-place",
+      title: place.name,
+      clickable: false
+    });
+    this._mp.add(marker);
+    this._pm = marker;
   }
 
   async init(options: AmapRendererInitOptions): Promise<boolean> {
@@ -1350,6 +1384,27 @@ export class AmapMapRenderer {
     return true;
   }
 
+  focusPoint(lng: number, lat: number, zoom: number, params: FocusEntityParams): boolean {
+    if (!this._mp || !Number.isFinite(lng) || !Number.isFinite(lat)) return false;
+
+    const targetZoom = clampFocusZoom(zoom);
+    const compensatedCenter = computeCompensatedCenter(
+      this._mp,
+      [lng, lat],
+      targetZoom,
+      this._off(params),
+      this._am?.Pixel
+    );
+
+    this._mp.setZoomAndCenter(
+      targetZoom,
+      compensatedCenter,
+      Boolean(params.immediately),
+      params.durationMs ?? 350
+    );
+    return true;
+  }
+
   startPlaybackFollow(
     points: Array<[number, number]>,
     initialSample: [number, number],
@@ -1370,10 +1425,15 @@ export class AmapMapRenderer {
       this._off(params),
       this._am?.Pixel
     );
+    const cPx = this._mp.lngLatToPixel(this._mp.getCenter(), cruiseZoom);
+    const tPx = this._mp.lngLatToPixel(compensated, cruiseZoom);
+    const distPx = Math.hypot(pxX(tPx) - pxX(cPx), pxY(tPx) - pxY(cPx));
     this._mp.setZoomAndCenter(cruiseZoom, compensated, false, 420);
     this._lp = Date.now();
     this._fc = [compensated.getLng(), compensated.getLat()];
+    this._fd = null;
     this._ft = 0;
+    this._fs = Boolean(preserveZoom && Math.abs(cruiseZoom - currentZoom) <= 0.05 && distPx <= 24);
     return cruiseZoom;
   }
 
@@ -1391,36 +1451,58 @@ export class AmapMapRenderer {
     const activeZoom = Number.isFinite(zoom) ? zoom : cruiseZoom;
     if (params.smooth) {
       const now = Date.now();
-      if (now - this._lp < 430) {
+      if (!this._fs && now - this._lp < 430) {
         this._fc = null;
+        this._fd = null;
         this._ft = now;
         return false;
       }
-      const offsets = this._off(params);
+      const wLa = lookAhead ? 0.25 * Math.max(0, Math.min(1, 1 - Math.max(0, activeZoom - 15) / 1.2)) : 0;
+      const wPt = 1 - wLa;
       const la = lookAhead ?? point;
-      const wPt = activeZoom >= 15.2 ? 0.85 : 0.75;
-      const target: [number, number] = [point[0] * wPt + la[0] * (1 - wPt), point[1] * wPt + la[1] * (1 - wPt)];
-      const desired = computeCompensatedCenter(map, target, activeZoom, offsets, this._am?.Pixel);
-      const dLng = desired.getLng();
-      const dLat = desired.getLat();
+      const target: [number, number] = [point[0] * wPt + la[0] * wLa, point[1] * wPt + la[1] * wLa];
+      const offsets = this._off(params);
+      const dx = (Math.max(0, offsets.left ?? 0) - Math.max(0, offsets.right ?? 0)) * 0.5;
+      const dy = (Math.max(0, offsets.top ?? 0) - Math.max(0, offsets.bottom ?? 0)) * 0.5;
+      let dLng = target[0];
+      let dLat = target[1];
+      if (dx !== 0 || dy !== 0) {
+        const refPx = map.lngLatToPixel(map.getCenter(), activeZoom);
+        const rx = pxX(refPx);
+        const ry = pxY(refPx);
+        const pPlus = map.pixelToLngLat(mkFloatPx(rx + 64, ry + 64), activeZoom);
+        const pMinus = map.pixelToLngLat(mkFloatPx(rx - 64, ry - 64), activeZoom);
+        dLng = target[0] - dx * ((pPlus.getLng() - pMinus.getLng()) / 128);
+        dLat = target[1] - dy * ((pPlus.getLat() - pMinus.getLat()) / 128);
+      }
       let cur = this._fc;
       if (!cur || this._ft === 0 || now - this._ft > 250) {
         const mc = map.getCenter();
         cur = [mc.getLng(), mc.getLat()];
+        this._fd = [dLng, dLat];
       }
-      const dt = Math.min(80, Math.max(4, this._ft ? now - this._ft : 16));
+      const prevD = this._fd ?? [dLng, dLat];
+      const ddLng = dLng - prevD[0];
+      const ddLat = dLat - prevD[1];
+      this._fd = [dLng, dLat];
+      const jump = Math.hypot(ddLng, ddLat) >= 0.02;
+      const predLng = jump ? cur[0] : cur[0] + ddLng;
+      const predLat = jump ? cur[1] : cur[1] + ddLat;
+      const dt = Math.min(80, Math.max(1, params.frameDtMs ?? (this._ft ? now - this._ft : 16)));
       this._ft = now;
-      const a = 1 - Math.exp(-dt / 200);
-      const next: [number, number] = [cur[0] + (dLng - cur[0]) * a, cur[1] + (dLat - cur[1]) * a];
+      const a = 1 - Math.exp(-dt / 140);
+      const next: [number, number] = [predLng + (dLng - predLng) * a, predLat + (dLat - predLat) * a];
       this._fc = next;
-      map.setZoomAndCenter(activeZoom, next, true, 0);
+      if (typeof map.setCenter === "function" && Math.abs(zoom - activeZoom) < 1e-3) {
+        map.setCenter(next, true, 0);
+      } else {
+        map.setZoomAndCenter(activeZoom, next, true, 0);
+      }
       return true;
     }
     // Project relative to the current center so world and container pixels match.
     const ptPx = map.lngLatToPixel(point, activeZoom);
     const cPx = map.lngLatToPixel(map.getCenter(), activeZoom);
-    const pxX = (p: AMapPixel) => (typeof p.getX === "function" ? p.getX() : p.x);
-    const pxY = (p: AMapPixel) => (typeof p.getY === "function" ? p.getY() : p.y);
     const sz = map.getSize();
     const w = Math.max(1, typeof sz.getWidth === "function" ? sz.getWidth() : sz.width);
     const h = Math.max(1, typeof sz.getHeight === "function" ? sz.getHeight() : sz.height);
@@ -1472,6 +1554,7 @@ export class AmapMapRenderer {
 
     this._tl.clear(this._mp);
     this.clearZoneDraft();
+    this.setPickedPlace(null, true);
 
     destroyAmapInstance({
       map: this._mp,
@@ -1501,7 +1584,9 @@ export class AmapMapRenderer {
     this._nl = null;
     this._lp = 0;
     this._fc = null;
+    this._fd = null;
     this._ft = 0;
+    this._fs = false;
   }
 
   destroy(): void {

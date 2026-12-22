@@ -6,7 +6,8 @@ export const ALLOWED_AMAP_PLUGINS = [
   "AMap.Geocoder",
   "AMap.Driving",
   "AMap.Walking",
-  "AMap.GraspRoad"
+  "AMap.GraspRoad",
+  "AMap.PlaceSearch"
 ] as const;
 
 export type AllowedAmapPlugin = (typeof ALLOWED_AMAP_PLUGINS)[number];
@@ -16,13 +17,15 @@ export interface PluginAllowlistContext {
   enableZoneEdit: boolean;
   isAdmin: boolean;
   enableRoadSnap?: boolean;
+  enablePlaceSearch?: boolean;
 }
 
 export type PluginRejectionReason =
   | "not_allowlisted"
   | "geocoder_disabled"
   | "zone_edit_requires_admin"
-  | "road_snap_disabled";
+  | "road_snap_disabled"
+  | "place_search_disabled";
 
 export class PluginNotAllowedError extends Error {
   readonly plugin: string;
@@ -36,7 +39,9 @@ export class PluginNotAllowedError extends Error {
           ? `AMap plugin "${plugin}" requires enable_geocoder: true`
           : reason === "road_snap_disabled"
             ? `AMap plugin "${plugin}" requires enable_road_snap: true`
-            : `AMap plugin "${plugin}" requires enable_zone_edit: true and admin permissions`;
+            : reason === "place_search_disabled"
+              ? `AMap plugin "${plugin}" requires user-triggered place search`
+              : `AMap plugin "${plugin}" requires enable_zone_edit: true and admin permissions`;
     super(detail);
     this.name = "PluginNotAllowedError";
     this.plugin = plugin;
@@ -71,6 +76,9 @@ export function validateRequestedPlugins(
     ) {
       throw new PluginNotAllowedError(plugin, "road_snap_disabled");
     }
+    if (plugin === "AMap.PlaceSearch" && !context.enablePlaceSearch) {
+      throw new PluginNotAllowedError(plugin, "place_search_disabled");
+    }
     if (!seen.has(plugin)) {
       seen.add(plugin);
       unique.push(plugin);
@@ -94,6 +102,8 @@ function isPluginLoaded(amap: AMapNamespace, plugin: AllowedAmapPlugin): boolean
       return typeof amap.Walking === "function";
     case "AMap.GraspRoad":
       return typeof amap.GraspRoad === "function";
+    case "AMap.PlaceSearch":
+      return typeof amap.PlaceSearch === "function";
   }
 }
 

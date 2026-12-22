@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "ha_amap"
-VERSION = "0.6.5"
+VERSION = "0.7.0"
 
 PANEL_URL_PATH = "ha-amap"
 PANEL_COMPONENT_NAME = "ha-amap-panel"
@@ -42,7 +42,7 @@ CONF_ROAD_SNAP_DAILY_CAP = "road_snap_daily_cap"
 
 DEFAULT_USE_PROXY = True
 DEFAULT_SIDEBAR_ENABLED = True
-DEFAULT_SIDEBAR_TITLE = "高德地图"
+DEFAULT_SIDEBAR_TITLE = "地图 · 高德"
 DEFAULT_SIDEBAR_ICON = "mdi:map"
 DEFAULT_REQUIRE_ADMIN = False
 

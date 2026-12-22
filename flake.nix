@@ -75,9 +75,9 @@
 
               jq -e '
                 .name == "ha-amap"
-                and (.scripts | has("dev") and has("build") and has("package:integration") and has("typecheck") and has("test:unit") and has("test:e2e") and has("test"))
-                and (.dependencies | has("lit") and has("@mdi/js"))
-                and (.devDependencies | has("typescript") and has("vite") and has("vitest") and has("happy-dom") and has("@playwright/test"))
+                and (.scripts | has("dev") and has("build") and has("package:integration") and has("lint") and has("typecheck") and has("test:unit") and has("test:e2e") and has("test"))
+                and (.dependencies | has("lit") and has("@mdi/js") and has("es-toolkit") and has("nanostores") and has("@nanostores/lit") and has("ofetch"))
+                and (.devDependencies | has("oxlint") and has("typescript") and has("vite") and has("vitest") and has("happy-dom") and has("@playwright/test"))
               ' ${metadataFiles}/package.json >/dev/null
 
               pkg_version=$(jq -r '.version' ${metadataFiles}/package.json)

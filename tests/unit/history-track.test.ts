@@ -371,6 +371,70 @@ describe("history data and trajectory helpers", () => {
     expect(activity[2]!.durationMs).toBe(1_800_000);
   });
 
+  it("coalesces sub-45s transient empty/away sandwich blips while preserving real departures", () => {
+    const { snapshot } = createTestEntities();
+    const homeZone: ParsedMapEntity = snapshot.allById.get("zone.home")!;
+    const alice = snapshot.allById.get("person.alice")!;
+    const baseSec = Date.parse("2026-12-15T08:00:00Z") / 1000;
+
+    // Zone occupancy: repeated 15s and 30s empty blips collapse into one stay; 60s departure stays split.
+    const zoneEntries = normalizeHistoryEntries([
+      { s: "1", a: { persons: ["person.alice"] }, lu: baseSec },
+      { s: "0", a: { persons: [] }, lu: baseSec + 60 },
+      { s: "1", a: { persons: ["person.alice"] }, lu: baseSec + 75 },
+      { s: "0", a: { persons: [] }, lu: baseSec + 180 },
+      { s: "1", a: { persons: ["person.alice"] }, lu: baseSec + 210 },
+      { s: "0", a: { persons: [] }, lu: baseSec + 300 },
+      { s: "1", a: { persons: ["person.alice"] }, lu: baseSec + 360 },
+    ]);
+    const zoneAct = compressZoneActivity({
+      entity: homeZone,
+      entries: zoneEntries,
+      zones: snapshot.zones,
+      nowMs: (baseSec + 600) * 1000,
+      entityNames: { "person.alice": "Alice" },
+    });
+    expect(zoneAct.map((entry) => entry.label)).toEqual([
+      "1 人（Alice）",
+      "此地无人",
+      "1 人（Alice）",
+    ]);
+    expect(zoneAct[1]!.durationMs).toBe(60_000);
+    expect(zoneAct[2]!.startMs).toBe(baseSec * 1000);
+    expect(zoneAct[2]!.endMs).toBe((baseSec + 300) * 1000);
+
+    // Numeric count:0 sandwich < 45s collapses too.
+    const countAct = compressZoneActivity({
+      entity: homeZone,
+      entries: normalizeHistoryEntries([
+        { s: "2", a: {}, lu: baseSec },
+        { s: "0", a: {}, lu: baseSec + 120 },
+        { s: "2", a: {}, lu: baseSec + 140 },
+      ]),
+      zones: snapshot.zones,
+      nowMs: (baseSec + 300) * 1000,
+    });
+    expect(countAct).toHaveLength(1);
+    expect(countAct[0]!.label).toBe("2 人");
+
+    // Person away: 20s not_home blip collapses; 60s not_home departure remains.
+    const personAct = compressZoneActivity({
+      entity: alice,
+      entries: normalizeHistoryEntries([
+        { s: "home", a: {}, lu: baseSec },
+        { s: "not_home", a: {}, lu: baseSec + 100 },
+        { s: "home", a: {}, lu: baseSec + 120 },
+        { s: "not_home", a: {}, lu: baseSec + 200 },
+        { s: "home", a: {}, lu: baseSec + 260 },
+      ]),
+      zones: snapshot.zones,
+      nowMs: (baseSec + 500) * 1000,
+    });
+    expect(personAct.map((entry) => entry.label)).toEqual(["家", "离家", "家"]);
+    expect(personAct[1]!.durationMs).toBe(60_000);
+    expect(personAct[2]!.durationMs).toBe(200_000);
+  });
+
   it("interpolates track coordinates with binary search and formats time/duration", () => {
     expect(interpolateTrackAtTime([], 1000)).toBeNull();
 
@@ -706,10 +770,8 @@ describe("AmapTrackLayer", () => {
   it("mounts AMap.CustomLayer canvas with one invisible bounds polyline per leg and cleans up on clear", () => {
     const polyOpts: Array<Record<string, unknown>> = [];
     const customLayers: Array<{ canvas: HTMLCanvasElement; opts: Record<string, unknown>; setMap: ReturnType<typeof vi.fn>; render?: () => void }> = [];
-    class MockPolyline {
-      constructor(opts: Record<string, unknown>) {
-        polyOpts.push(opts);
-      }
+    function MockPolyline(opts: Record<string, unknown>) {
+      polyOpts.push(opts);
     }
     class MockCustomLayer {
       setMap = vi.fn();
@@ -762,7 +824,7 @@ describe("AmapTrackLayer", () => {
       opts: Record<string, unknown>;
       handlers: Map<string, () => void>;
     }> = [];
-    class MockPolyline {}
+    function MockPolyline() {}
     class MockMarker {
       opts: Record<string, unknown>;
       handlers = new Map<string, () => void>();
@@ -837,7 +899,7 @@ describe("AmapTrackLayer", () => {
 
   it("hides anchor dots within 22 px of zone badges and restores them when separated", () => {
     const markerInstances: Array<{ opts: Record<string, unknown> }> = [];
-    class MockPolyline {}
+    function MockPolyline() {}
     class MockMarker {
       opts: Record<string, unknown>;
       constructor(opts: Record<string, unknown>) {
@@ -968,7 +1030,7 @@ describe("AmapTrackLayer", () => {
           getX() { return this.x; }
           getY() { return this.y; }
         },
-        TileLayer: { Satellite: class {}, RoadNet: class {}, Traffic: class {} },
+        TileLayer: { Satellite: function Satellite() {}, RoadNet: function RoadNet() {}, Traffic: function Traffic() {} },
       } as unknown as AMapNamespace;
 
       const hass: HomeAssistant = {
@@ -1503,5 +1565,121 @@ describe("<amap-timeline>", () => {
 
     layer.updateSegmentStyles(changed.map((s) => ({ ...s })));
     expect(setOptions).toHaveBeenCalledTimes(1);
+  });
+
+  it("draws a sub-pixel canvas playback puck, keeps DOM dot transparent while CustomLayer is active, and redraws on position-only changes", async () => {
+    const arcCalls: Array<[number, number, number]> = [];
+    const mockCtx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      fill: vi.fn(),
+      arc: vi.fn((x: number, y: number, r: number) => {
+        arcCalls.push([x, y, r]);
+      }),
+      drawImage: vi.fn(),
+      createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineCap: "round",
+      lineJoin: "round",
+      globalAlpha: 1,
+      shadowColor: "",
+      shadowBlur: 0,
+      shadowOffsetY: 0,
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => mockCtx as unknown as CanvasRenderingContext2D) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    try {
+      class MockPolyline {
+        constructor(public opts: Record<string, unknown>) {}
+      }
+      class MockCustomLayer {
+        setMap = vi.fn();
+        render?: () => void;
+        constructor(public canvas: HTMLCanvasElement, public opts: Record<string, unknown>) {}
+      }
+      class MockMarker {
+        setPosition = vi.fn();
+        constructor(public opts: Record<string, unknown>) {}
+      }
+      const mockMap = {
+        add: vi.fn(),
+        remove: vi.fn(),
+        getZoom: () => 16,
+        getCenter: () => ({ getLng: () => 116.4, getLat: () => 39.9 }),
+        getSize: () => ({ width: 800, height: 600, getWidth: () => 800, getHeight: () => 600 }),
+        lngLatToPixel: (ll: [number, number] | { getLng: () => number; getLat: () => number }) => {
+          const [lng, lat] = Array.isArray(ll) ? ll : [ll.getLng(), ll.getLat()];
+          return {
+            x: Math.round(lng * 1e5),
+            y: Math.round(-lat * 1e5),
+          };
+        },
+      } as unknown as AMapMap;
+      const mockAmap = {
+        Polyline: MockPolyline,
+        CustomLayer: MockCustomLayer,
+        Marker: MockMarker,
+      } as unknown as AMapNamespace;
+
+      const pts = makePoints(4, 1_700_000_000_000, 60_000);
+      const legs: HistoryTripLeg[] = [
+        { index: 0, startMs: pts[0]!.timestampMs, endMs: pts[3]!.timestampMs, distanceMeters: 500, points: pts },
+      ];
+      const layer = new AmapTrackLayer();
+      layer.setTrack(mockAmap, mockMap, buildLegTrackSegments(legs), undefined, true, undefined, { legs, isDark: true });
+
+      const baseLng = pts[1]!.gcjLng;
+      const baseLat = pts[1]!.gcjLat;
+      layer.setPlaybackSample(mockAmap, mockMap, {
+        timestampMs: pts[1]!.timestampMs,
+        gcjLng: baseLng,
+        gcjLat: baseLat,
+        state: "not_home",
+        zoneId: null,
+        zoneLabel: null,
+      }, { isDark: true });
+      await Promise.resolve();
+
+      const addCalls = (mockMap.add as ReturnType<typeof vi.fn>).mock.calls;
+      const markerArg = addCalls.flat().find((x: { opts?: { extData?: string } }) => x?.opts?.extData === "track:playback");
+      const dotEl = markerArg.opts.content as HTMLElement;
+      expect(dotEl.style.background).toBe("transparent");
+      expect(dotEl.style.borderColor).toBe("transparent");
+      expect(dotEl.style.boxShadow).toBe("none");
+      expect(dotEl.style.width).toBe("16px");
+      expect(dotEl.style.height).toBe("16px");
+      expect(arcCalls.map((c) => c[2])).toEqual([11, 8, 5]);
+      const firstX = arcCalls[2]![0];
+
+      // Position-only change (same timestampMs) still schedules canvas redraw with fractional sub-1e-6 interpolation.
+      arcCalls.length = 0;
+      layer.setPlaybackSample(mockAmap, mockMap, {
+        timestampMs: pts[1]!.timestampMs,
+        gcjLng: baseLng + 0.0000004,
+        gcjLat: baseLat,
+        state: "not_home",
+        zoneId: null,
+        zoneLabel: null,
+      }, { isDark: true });
+      await Promise.resolve();
+      expect(arcCalls.map((c) => c[2])).toEqual([11, 8, 5]);
+      expect(arcCalls[2]![0]).not.toBe(firstX);
+
+      // Switching to polyline fallback restores visible DOM dot styling.
+      layer.setTrack({ Polyline: MockPolyline } as unknown as AMapNamespace, mockMap, buildLegTrackSegments(legs), undefined, true);
+      expect(dotEl.style.background).toBe("#03a9f4");
+      expect(dotEl.style.borderColor).toBe("#f8fafc");
+      expect(dotEl.style.boxShadow).toContain("rgba(3,169,244,.28)");
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
   });
 });

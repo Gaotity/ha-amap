@@ -1,6 +1,6 @@
 {
   "name": "ha-amap",
-  "version": "0.6.5",
+  "version": "0.7.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -10,6 +10,7 @@
     "dev": "vite",
     "build": "vite build",
     "package:integration": "bash scripts/package-integration.sh",
+    "lint": "oxlint --deny-warnings src tests vite.config.ts playwright.config.ts",
     "typecheck": "tsc --noEmit",
     "test:unit": "vitest run",
     "test:e2e": "playwright test",
@@ -17,12 +18,17 @@
   },
   "dependencies": {
     "@mdi/js": "^7.4.47",
-    "lit": "^3.3.0"
+    "@nanostores/lit": "^0.2.3",
+    "es-toolkit": "^1.54.0",
+    "lit": "^3.3.0",
+    "nanostores": "^1.5.5",
+    "ofetch": "^1.5.1"
   },
   "devDependencies": {
     "@playwright/test": "~1.65.0",
     "@types/node": "^24.0.0",
     "happy-dom": "^21.0.0",
+    "oxlint": "^1.99.0",
     "typescript": "^5.9.3",
     "vite": "^7.3.0",
     "vitest": "^5.1.2"

@@ -1,3 +1,4 @@
+import { clamp, isPlainObject, uniq } from "es-toolkit";
 import { fitClothoidTrack } from "../geo/clothoid";
 import { haversineDistanceMeters, toGcj02, toWgs84 } from "../geo/coord-transform";
 import { extractMotionAttrs, smoothTrackRts } from "../geo/kinematics";
@@ -166,10 +167,12 @@ const DWELL_RADIUS_M = 45;
 const DWELL_ZONE_RADIUS_M = 250;
 const GAP_SPLIT_MS = 10 * 60_000;
 const MIN_LEG_METERS = 45;
+const TRANSIENT_BLIP_MAX_MS = 45_000;
+const isTransientAwayKey = (k: string) =>
+  k === "persons:" || k === "count:0" || k === "state:not_home" || k === "state:unavailable" || k === "state:unknown";
 
 const isFin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
-const isRec = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
 function parseTs(raw: Record<string, unknown>): number | null {
   if (isFin(raw.lu)) {
@@ -193,7 +196,7 @@ function parseTs(raw: Record<string, unknown>): number | null {
 export function normalizeHistoryEntries(rawEntries: unknown[]): NormalizedHistoryEntry[] {
   const out: NormalizedHistoryEntry[] = [];
   for (const item of rawEntries) {
-    if (!isRec(item)) {
+    if (!isPlainObject(item)) {
       continue;
     }
     const timestampMs = parseTs(item);
@@ -203,7 +206,7 @@ export function normalizeHistoryEntries(rawEntries: unknown[]): NormalizedHistor
     out.push({
       timestampMs,
       state: typeof item.s === "string" ? item.s : typeof item.state === "string" ? item.state : "",
-      attributes: isRec(item.a) ? item.a : isRec(item.attributes) ? item.attributes : {},
+      attributes: isPlainObject(item.a) ? item.a : isPlainObject(item.attributes) ? item.attributes : {},
     });
   }
   return out.sort((a, b) => a.timestampMs - b.timestampMs);
@@ -291,6 +294,34 @@ function buildActivityItems<T extends { k: string; label: string; zoneId: string
     .reverse();
 }
 
+function coalesceTransientBlips<T extends { k: string; startMs: number; lastMs: number; lng: number | null; lat: number | null }>(groups: T[]): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < groups.length; i += 1) {
+    const cur = groups[i]!;
+    const prev = out[out.length - 1];
+    const nxt = groups[i + 1];
+    if (
+      prev
+      && nxt
+      && isTransientAwayKey(cur.k)
+      && !isTransientAwayKey(prev.k)
+      && prev.k === nxt.k
+      && nxt.startMs - cur.startMs >= 0
+      && nxt.startMs - cur.startMs < TRANSIENT_BLIP_MAX_MS
+    ) {
+      prev.lastMs = nxt.lastMs;
+      if (prev.lng === null && nxt.lng !== null) {
+        prev.lng = nxt.lng;
+        prev.lat = nxt.lat;
+      }
+      i += 1;
+      continue;
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
 /** Merges adjacent history entries with the same location or occupancy state, newest first. */
 export function compressZoneActivity(params: CompressZoneActivityParams): ZoneActivityItem[] {
   const sorted = [...params.entries].sort((a, b) => a.timestampMs - b.timestampMs);
@@ -301,7 +332,7 @@ export function compressZoneActivity(params: CompressZoneActivityParams): ZoneAc
       let snap: [string, string] | null = null;
       const persons = e.attributes.persons;
       if (Array.isArray(persons)) {
-        const ids = [...new Set(persons.map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean))].sort();
+        const ids = uniq(persons.map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean)).sort();
         snap = ids.length ? [`persons:${ids.join(",")}`, `${ids.length} 人（${ids.map((id) => entityNames?.[id] || id.replace(/^person\./, "")).join("、")}）`] : ["persons:", "此地无人"];
       } else {
         const t = e.state.trim(), r = Math.round(Number(t));
@@ -311,7 +342,7 @@ export function compressZoneActivity(params: CompressZoneActivityParams): ZoneAc
       }
       if (snap) pushAct(groups, { k: snap[0], label: snap[1], zoneId: entity.entityId, zoneColor: entity.zoneColor, startMs: e.timestampMs, lastMs: e.timestampMs, lng: entity.gcjLng, lat: entity.gcjLat });
     }
-    return buildActivityItems(groups, `${entity.entityId}:`, nowMs);
+    return buildActivityItems(coalesceTransientBlips(groups), `${entity.entityId}:`, nowMs);
   }
   for (const e of sorted) {
     const raw = validCoords(e.attributes);
@@ -325,14 +356,13 @@ export function compressZoneActivity(params: CompressZoneActivityParams): ZoneAc
       prev.lat = lat;
     }
   }
-  return buildActivityItems(groups, "", nowMs);
+  return buildActivityItems(coalesceTransientBlips(groups), "", nowMs);
 }
 
-const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 const hex2 = (a: number, b: number, f: number) => Math.round(clamp(a + (b - a) * f, 0, 255)).toString(16).padStart(2, "0");
 
 function interpColor(stops: readonly [string, string, string], ratio: number): string {
-  const t = clamp(ratio);
+  const t = clamp(ratio, 0, 1);
   const [a, b, f] = t <= 0.5 ? [stops[0], stops[1], t * 2] : [stops[1], stops[2], (t - 0.5) * 2];
   const c1 = Number.parseInt(a.slice(1), 16);
   const c2 = Number.parseInt(b.slice(1), 16);
@@ -674,7 +704,7 @@ function summarizeSpanConfidence(
     const sb = isFin(b.confidenceScore) ? b.confidenceScore : null;
     if (sa !== null || sb !== null) {
       const sVal = sa !== null && sb !== null ? (sa + sb) * 0.5 : (sa ?? sb)!;
-      scoreSum += w * clamp(sVal);
+      scoreSum += w * clamp(sVal, 0, 1);
       scoreWeight += w;
     }
   }
@@ -713,7 +743,7 @@ export function computeTrackConfidenceSummary(legs: HistoryTripLeg[]): TrackConf
       const sb = isFin(b.confidenceScore) ? b.confidenceScore : null;
       if (sa !== null || sb !== null) {
         const val = sa !== null && sb !== null ? (sa + sb) * 0.5 : (sa ?? sb)!;
-        scoreSum += d * clamp(val);
+        scoreSum += d * clamp(val, 0, 1);
         scoredWeight += d;
       }
       const conf = a.confidence ?? b.confidence;
@@ -727,10 +757,10 @@ export function computeTrackConfidenceSummary(legs: HistoryTripLeg[]): TrackConf
   if (scoredWeight <= 0 || totalWeight <= 0) {
     return null;
   }
-  const verifiedPct = Math.round(clamp(verifiedWeight / totalWeight) * 100);
+  const verifiedPct = Math.round(clamp(verifiedWeight / totalWeight, 0, 1) * 100);
   const simulatedPct = simulatedWeight > 0 ? Math.max(0, 100 - verifiedPct) : 0;
   return {
-    overallPct: Math.round(clamp(scoreSum / scoredWeight) * 100),
+    overallPct: Math.round(clamp(scoreSum / scoredWeight, 0, 1) * 100),
     verifiedPct,
     simulatedPct,
     historyAssisted: legs.some((l) => Boolean(l.historyAssisted)),
@@ -993,7 +1023,7 @@ const lerpPt = (l: HistoryTrackPoint, r: HistoryTrackPoint, f: number, ts = Math
 /** Finds and linearly interpolates a track sample for normalized playback progress in [0, 1]. */
 export function interpolateTrackAtProgress(points: HistoryTrackPoint[], progress: number, schedule?: PlaybackSchedule): PlaybackSample | null {
   if (!points.length) return null;
-  const c = clamp(progress);
+  const c = clamp(progress, 0, 1);
   if (points.length === 1 || c <= 0) return mkSample(points[0]!);
   if (c >= 1) return mkSample(points[points.length - 1]!);
   const sched = schedOf(points, schedule);
@@ -1071,7 +1101,7 @@ export async function fetchEntityHistory(params: FetchEntityHistoryParams): Prom
     significant_changes_only: false,
   });
 
-  const rawList: unknown[] = isRec(response)
+  const rawList: unknown[] = isPlainObject(response)
     ? Array.isArray(response[entity.entityId])
       ? (response[entity.entityId] as unknown[])
       : []

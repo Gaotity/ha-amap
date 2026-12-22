@@ -37,6 +37,7 @@ function installStubMap(opts: {
   width?: number;
   height?: number;
   containerPixels?: boolean;
+  withSetCenter?: boolean;
 }) {
   let zoom = opts.zoom ?? 15;
   let center = opts.center ?? [116.4, 39.9];
@@ -45,6 +46,11 @@ function installStubMap(opts: {
   const listeners = new Map<string, Set<(event?: unknown) => void>>();
   const zoomAndCenterCalls: Array<{
     zoom: number;
+    center: [number, number];
+    immediately?: boolean;
+    duration?: number;
+  }> = [];
+  const setCenterCalls: Array<{
     center: [number, number];
     immediately?: boolean;
     duration?: number;
@@ -111,6 +117,13 @@ function installStubMap(opts: {
     destroy() {}
     remove() {}
   }
+  if (opts.withSetCenter) {
+    (StubMap.prototype as unknown as { setCenter: (c: AMapLngLatLike, immediately?: boolean, duration?: number) => void }).setCenter =
+      function (c: AMapLngLatLike, immediately?: boolean, duration?: number) {
+        center = toTuple(c);
+        setCenterCalls.push({ center, immediately, duration });
+      };
+  }
 
   window.AMap = {
     Map: StubMap,
@@ -120,14 +133,15 @@ function installStubMap(opts: {
       getLng() { return this.lng; }
       getLat() { return this.lat; }
     },
-    Marker: class {},
-    Circle: class {},
-    TileLayer: { Satellite: class {}, RoadNet: class {}, Traffic: class {} },
+    Marker: function StubMarker() {},
+    Circle: function StubCircle() {},
+    TileLayer: { Satellite: function Satellite() {}, RoadNet: function RoadNet() {}, Traffic: function Traffic() {} },
     plugin: (_p: string | string[], cb: () => void) => cb(),
   } as unknown as AMapNamespace;
 
   return {
     zoomAndCenterCalls,
+    setCenterCalls,
     emit: (name: string) => {
       for (const fn of Array.from(listeners.get(name) ?? [])) {
         fn({});
@@ -347,5 +361,52 @@ describe("AmapMapRenderer playback follow", () => {
       expect(dist).toBeGreaterThan(0);
       prevDist = dist;
     }
+  });
+
+  it("tracks zoomed-in (zoom 17.5) smooth ramps with zero look-ahead, frameDtMs, and setCenter without resetting zoom", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(60_000);
+    const stub = installStubMap({
+      zoom: 17.5,
+      center: [116.4, 39.9],
+      width: 1000,
+      height: 800,
+      withSetCenter: true,
+    });
+    const { renderer } = await createInitializedRenderer();
+    const baseParams = { layoutMode: "compact" as const, smooth: true };
+
+    const cruiseZoom = renderer.startPlaybackFollow(
+      [[116.4, 39.9], [116.405, 39.902]],
+      [116.4, 39.9],
+      baseParams,
+      true,
+    );
+    expect(cruiseZoom).toBe(17.5);
+    expect(stub.zoomAndCenterCalls).toHaveLength(1);
+
+    // preserveZoom with distPx <= 24 enables immediate smooth tracking without the 430 ms hold.
+    const step = 0.0002;
+    const p1: [number, number] = [116.4 + step, 39.9];
+    expect(
+      renderer.followPlaybackSample(p1, [116.4 + 0.01, 39.9 + 0.01], cruiseZoom, { ...baseParams, frameDtMs: 16 }),
+    ).toBe(true);
+    expect(stub.zoomAndCenterCalls).toHaveLength(1);
+    expect(stub.setCenterCalls).toHaveLength(1);
+    expect(stub.setCenterCalls[0]?.immediately).toBe(true);
+    expect(stub.setCenterCalls[0]?.duration).toBe(0);
+    // At zoom 17.5, wLa = 0 so lookAhead (+0.01, +0.01) has zero effect on latitude.
+    expect(stub.setCenterCalls[0]?.center[1]).toBeCloseTo(39.9, 10);
+
+    // Subsequent constant-velocity ramp steps track exact velocity without lag accumulation.
+    const p2: [number, number] = [116.4 + step * 2, 39.9];
+    const p3: [number, number] = [116.4 + step * 3, 39.9];
+    renderer.followPlaybackSample(p2, [116.4 + 0.01, 39.9 + 0.01], cruiseZoom, { ...baseParams, frameDtMs: 16 });
+    const err2 = Math.abs(p2[0] - stub.setCenterCalls.at(-1)!.center[0]);
+    renderer.followPlaybackSample(p3, [116.4 + 0.01, 39.9 + 0.01], cruiseZoom, { ...baseParams, frameDtMs: 16 });
+    const err3 = Math.abs(p3[0] - stub.setCenterCalls.at(-1)!.center[0]);
+    expect(err3).toBeLessThan(err2);
+    expect(stub.setCenterCalls.at(-1)!.center[1]).toBeCloseTo(39.9, 10);
+    expect(stub.zoomAndCenterCalls).toHaveLength(1);
   });
 });

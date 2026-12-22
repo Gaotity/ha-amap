@@ -18,6 +18,7 @@ import type {
   AMapNamespace,
   AMapOverlay,
   AMapPixel,
+  AMapPlaceSearch,
   AMapPolyline,
   AMapPolylineOptions,
   AMapSecurityConfig,
@@ -78,6 +79,7 @@ export interface MockAmapTelemetry {
     dest: [number, number];
   }>;
   graspRoadCalls: number;
+  placeSearchCalls: string[];
   clusterRenderCount: number;
   customLayerRenderCount: number;
   circleEditorOpenCount: number;
@@ -150,6 +152,7 @@ function createEmptyTelemetry(): MockAmapTelemetry {
     drivingCalls: [],
     walkingCalls: [],
     graspRoadCalls: 0,
+    placeSearchCalls: [],
     clusterRenderCount: 0,
     customLayerRenderCount: 0,
     circleEditorOpenCount: 0,
@@ -996,6 +999,71 @@ class MockGeocoder implements AMapGeocoder {
     callback("complete", {
       regeocode: {
         formattedAddress: "北京市海淀区中关村大街1号",
+      },
+    });
+  }
+}
+
+class MockPlaceSearch implements AMapPlaceSearch {
+  private readonly telemetry: MockAmapTelemetry;
+
+  constructor(telemetry: MockAmapTelemetry) {
+    this.telemetry = telemetry;
+  }
+
+  search(keyword: string, callback: (status: string, result: unknown) => void): void {
+    this.telemetry.placeSearchCalls.push(keyword);
+    const trimmed = keyword.trim();
+    if (!trimmed) {
+      callback("no_data", { poiList: { pois: [] } });
+      return;
+    }
+    if (trimmed.includes("咖啡")) {
+      callback("complete", {
+        poiList: {
+          pois: [
+            {
+              id: "mock-poi-coffee-1",
+              name: "星河精品咖啡",
+              cityname: "北京市",
+              adname: "朝阳区",
+              address: "光辉路 18 号",
+              location: new MockLngLat(116.4215, 39.9324),
+            },
+          ],
+        },
+      });
+      return;
+    }
+    if (trimmed.includes("科技园")) {
+      callback("complete", {
+        poiList: {
+          pois: [
+            {
+              id: "mock-poi-park-1",
+              name: "中关村软件园",
+              cityname: "北京市",
+              adname: "海淀区",
+              address: "软件园广场 1 号",
+              location: new MockLngLat(116.2985, 40.0482),
+            },
+          ],
+        },
+      });
+      return;
+    }
+    callback("complete", {
+      poiList: {
+        pois: [
+          {
+            id: "mock-poi-generic-1",
+            name: `${trimmed}广场`,
+            cityname: "北京市",
+            adname: "东城区",
+            address: "示例大道 1 号",
+            location: new MockLngLat(116.4102, 39.9218),
+          },
+        ],
       },
     });
   }
@@ -2029,7 +2097,7 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
             ): void {
               const isCb = typeof optsOrCb === "function";
               const opts = isCb ? undefined : optsOrCb;
-              const callback = isCb ? optsOrCb : maybeCb!;
+              const cb = isCb ? optsOrCb : maybeCb!;
               const a = toLngLatTuple(origin);
               const b = toLngLatTuple(dest);
               const wps = (opts?.waypoints ?? []).map(toLngLatTuple);
@@ -2045,7 +2113,7 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
                 path.push([(p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2 + 0.0005]);
                 path.push(p1);
               }
-              callback("complete", { routes: [{ steps: [{ path }] }] });
+              cb("complete", { routes: [{ steps: [{ path }] }] });
             }
           };
         } else if (name === "AMap.Walking") {
@@ -2053,12 +2121,12 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
             search(
               origin: AMapLngLatLike,
               dest: AMapLngLatLike,
-              callback: (status: string, result: unknown) => void,
+              cb: (status: string, result: unknown) => void,
             ): void {
               const a = toLngLatTuple(origin);
               const b = toLngLatTuple(dest);
               telemetry.walkingCalls.push({ origin: a, dest: b });
-              callback("complete", {
+              cb("complete", {
                 routes: [{ steps: [{ path: [a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + 0.001], b] }] }],
               });
             }
@@ -2067,12 +2135,18 @@ export function installMockAMap(options: InstallMockAmapOptions = {}): MockAmapH
           amapNamespace.GraspRoad = class {
             driving(
               originPath: Array<{ x: number; y: number }>,
-              callback: (err: unknown, result: unknown) => void,
+              cb: (err: unknown, result: unknown) => void,
             ): void {
               telemetry.graspRoadCalls += 1;
-              callback(null, {
+              cb(null, {
                 data: { points: originPath.map((p) => ({ x: p.x, y: p.y + 0.0005 })) },
               });
+            }
+          };
+        } else if (name === "AMap.PlaceSearch") {
+          amapNamespace.PlaceSearch = class extends MockPlaceSearch {
+            constructor() {
+              super(telemetry);
             }
           };
         }

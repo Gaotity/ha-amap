@@ -13,6 +13,7 @@ export interface ViewModeChangeDetail {
 export class AmapControls extends LitElement {
   static properties = {
     darkMode: { type: Boolean },
+    deviceTier: { type: String, reflect: true, attribute: "data-tier" },
     clusterEnabled: { type: Boolean },
     layers: { type: Object },
     viewMode: { type: String },
@@ -153,9 +154,26 @@ export class AmapControls extends LitElement {
     .layer-item.active .dot {
       opacity: 1;
     }
+
+    :host([data-tier="mobile"]) .ctrl-btn,
+    :host([data-tier="tablet"]) .ctrl-btn {
+      width: 40px;
+      height: 40px;
+    }
+
+    :host([data-tier="mobile"]) .popover,
+    :host([data-tier="tablet"]) .popover {
+      inset-inline-end: 48px;
+    }
+
+    :host([data-tier="mobile"]) .layer-item,
+    :host([data-tier="tablet"]) .layer-item {
+      min-height: 38px;
+    }
   `;
 
   darkMode = true;
+  deviceTier = "desktop";
   clusterEnabled = true;
   layers: LayerVisibility = { satellite: false, road_net: false, traffic: false };
   viewMode: ViewMode = "2D";
@@ -176,6 +194,9 @@ export class AmapControls extends LitElement {
   protected updated(changed: Map<string, unknown>): void {
     if (changed.has("darkMode")) {
       this.setAttribute("data-theme", this.darkMode ? "dark" : "light");
+    }
+    if (changed.has("deviceTier") || !this.hasAttribute("data-tier")) {
+      this.setAttribute("data-tier", this.deviceTier);
     }
   }
 

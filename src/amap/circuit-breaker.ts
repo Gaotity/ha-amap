@@ -1,3 +1,5 @@
+import { atom, type WritableAtom } from "nanostores";
+
 export const MAX_MAP_INIT_PER_MINUTE = 10;
 export const MAX_CONSECUTIVE_INIT_FAILURES = 3;
 export const OVER_LIMIT_INFOCODE = "10003";
@@ -75,11 +77,30 @@ export class MapInitCircuitBreaker {
   private _at: number[] = [];
   private _lt: InitTrigger | null = null;
 
+  readonly store: WritableAtom<CircuitBreakerSnapshot>;
+
   constructor(options: MapInitCircuitBreakerOptions = {}) {
     this._n = options.now ?? (() => Date.now());
     this._mp = options.maxPerMinute ?? MAX_MAP_INIT_PER_MINUTE;
     this._mf = options.maxConsecutiveFailures ?? MAX_CONSECUTIVE_INIT_FAILURES;
     this._w = options.windowMs ?? INIT_RATE_WINDOW_MS;
+    this.store = atom<CircuitBreakerSnapshot>(this._buildSnapshot());
+  }
+
+  private _buildSnapshot(): CircuitBreakerSnapshot {
+    return {
+      state: this._s,
+      reason: this._r,
+      message: this._m,
+      infocode: this._i,
+      consecutiveFailures: this._cf,
+      attemptsInWindow: this._at.length,
+      lastTrigger: this._lt
+    };
+  }
+
+  private _syncStore(): void {
+    this.store.set(this._buildSnapshot());
   }
 
   private _pr(currentMs: number): void {
@@ -96,11 +117,13 @@ export class MapInitCircuitBreaker {
     this._r = reason;
     this._m = message;
     this._i = infocode;
+    this._syncStore();
   }
 
   private _chk(trigger: InitTrigger, push: boolean): boolean {
     this._lt = trigger;
     if (this._s === "OPEN") {
+      this._syncStore();
       return false;
     }
     const nowMs = this._n();
@@ -112,6 +135,7 @@ export class MapInitCircuitBreaker {
     if (push) {
       this._at.push(nowMs);
     }
+    this._syncStore();
     return true;
   }
 
@@ -125,6 +149,7 @@ export class MapInitCircuitBreaker {
 
   recordSuccess(): void {
     this._cf = 0;
+    this._syncStore();
   }
 
   recordFailure(error?: MapInitErrorInfo | string): CircuitBreakerState {
@@ -136,6 +161,8 @@ export class MapInitCircuitBreaker {
     }
     if (this._cf >= this._mf) {
       this._tr("consecutive_failures", message ?? `地图连续初始化失败 ${this._cf} 次，已暂停自动重试`, infocode);
+    } else {
+      this._syncStore();
     }
     return this._s;
   }
@@ -148,6 +175,7 @@ export class MapInitCircuitBreaker {
     this._i = null;
     this._cf = 0;
     this._at = [];
+    this._syncStore();
   }
 
   getState(): CircuitBreakerState {
@@ -158,15 +186,7 @@ export class MapInitCircuitBreaker {
     if (this._s === "CLOSED") {
       this._pr(this._n());
     }
-    return {
-      state: this._s,
-      reason: this._r,
-      message: this._m,
-      infocode: this._i,
-      consecutiveFailures: this._cf,
-      attemptsInWindow: this._at.length,
-      lastTrigger: this._lt
-    };
+    return this._buildSnapshot();
   }
 }
 

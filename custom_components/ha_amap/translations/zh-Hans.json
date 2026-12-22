@@ -20,7 +20,7 @@
           "amap_key": "高德 Web JS API Key",
           "security_js_code": "高德安全密钥 (securityJsCode)",
           "use_proxy": "启用 Home Assistant /_AMapService 代理（不在浏览器暴露 securityJsCode）",
-          "sidebar_enabled": "在侧边栏显示全屏高德地图面板",
+          "sidebar_enabled": "在侧边栏显示全屏地图面板",
           "sidebar_title": "侧边栏标题",
           "sidebar_icon": "侧边栏图标",
           "require_admin": "仅限管理员可见"
@@ -46,7 +46,7 @@
           "amap_key": "高德 Web JS API Key",
           "security_js_code": "高德安全密钥 (securityJsCode)",
           "use_proxy": "启用 Home Assistant /_AMapService 代理（不在浏览器暴露 securityJsCode）",
-          "sidebar_enabled": "在侧边栏显示全屏高德地图面板",
+          "sidebar_enabled": "在侧边栏显示全屏地图面板",
           "sidebar_title": "侧边栏标题",
           "sidebar_icon": "侧边栏图标",
           "require_admin": "仅限管理员可见",

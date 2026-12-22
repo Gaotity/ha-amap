@@ -454,6 +454,14 @@ class HaAmapOptionsFlow(OptionsFlow):
                     str(user_input.get(CONF_LIGHT_MAP_STYLE, DEFAULT_LIGHT_MAP_STYLE)).strip()
                     or DEFAULT_LIGHT_MAP_STYLE
                 )
+                if (
+                    cleaned[CONF_SIDEBAR_TITLE] != getattr(self.config_entry, "title", None)
+                    and hasattr(self.hass, "config_entries")
+                    and hasattr(self.hass.config_entries, "async_update_entry")
+                ):
+                    self.hass.config_entries.async_update_entry(
+                        self.config_entry, title=cleaned[CONF_SIDEBAR_TITLE]
+                    )
                 return self.async_create_entry(title="", data=cleaned)
             current = {**current, **user_input}
 

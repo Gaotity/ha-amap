@@ -423,7 +423,7 @@ class SetupLifecycleTests(unittest.TestCase):
                 const.CONF_SECURITY_JS_CODE: "test-scode",
                 const.CONF_USE_PROXY: True,
                 const.CONF_SIDEBAR_ENABLED: True,
-                const.CONF_SIDEBAR_TITLE: "高德地图",
+                const.CONF_SIDEBAR_TITLE: "地图 · 高德",
                 const.CONF_SIDEBAR_ICON: "mdi:map",
                 const.CONF_REQUIRE_ADMIN: False,
             }
@@ -440,6 +440,7 @@ class SetupLifecycleTests(unittest.TestCase):
         panel_kwargs = RECORDED["panels"][0]
         self.assertEqual(panel_kwargs["frontend_url_path"], "ha-amap")
         self.assertEqual(panel_kwargs["webcomponent_name"], "ha-amap-panel")
+        self.assertEqual(panel_kwargs["sidebar_title"], "地图 · 高德")
         self.assertEqual(len(entry.unload_cbs), 1)
 
         ok_unload = asyncio.run(ha_amap.async_unload_entry(hass, entry))

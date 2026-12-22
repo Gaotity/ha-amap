@@ -378,7 +378,7 @@
                 security_js_code: "",
                 service_host: "/_AMapService",
                 use_proxy: true,
-                sidebar_title: "高德地图",
+                sidebar_title: "地图 · 高德",
                 theme_mode: currentOptions.theme,
                 show_all: true,
                 auto_fit: true,
@@ -417,7 +417,7 @@
 
         const panel = document.createElement("ha-amap-panel");
         panel.narrow = window.innerWidth <= 600;
-        panel.panel = { title: "高德地图", config: { title: "高德地图", entry_id: "e1", version: "0.4.0" } };
+        panel.panel = { title: "地图 · 高德", config: { title: "地图 · 高德", entry_id: "e1", version: "0.4.0" } };
         panel.hass = currentHass;
         customPanelSim.appendChild(panel);
         viewHostEl.appendChild(customPanelSim);

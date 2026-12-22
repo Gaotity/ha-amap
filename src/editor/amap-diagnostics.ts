@@ -1,3 +1,6 @@
+import { isPlainObject } from "es-toolkit";
+import { fetchAmapRaw } from "../amap/http-client";
+
 export type AmapKnownErrorCode =
   | "10001"
   | "10002"
@@ -70,10 +73,6 @@ const INFO_TO_CODE = Object.fromEntries(
 
 const CODE_RE = /\b(10001|10002|10003|10004|10006|10008|10009|10012)\b/;
 
-function isRec(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
-}
-
 function mkErr(
   code: string,
   info: string,
@@ -96,7 +95,7 @@ function classifyText(raw: string): AmapDiagnosticResult {
   if (s.startsWith("{")) {
     try {
       const parsed = JSON.parse(s) as unknown;
-      if (isRec(parsed)) {
+      if (isPlainObject(parsed)) {
         return classifyObj(parsed);
       }
     } catch {
@@ -161,10 +160,24 @@ export function classifyAmapDiagnosticError(input: unknown): AmapDiagnosticResul
   if (typeof input === "string") {
     return classifyText(input);
   }
-  return isRec(input) ? classifyObj(input) : classifyText("");
+  return isPlainObject(input) ? classifyObj(input) : classifyText("");
 }
 
-async function readBody(response: Response): Promise<{ json: unknown; rawText: string }> {
+async function readBody(response: Response & { _data?: unknown }): Promise<{ json: unknown; rawText: string }> {
+  if (typeof response._data === "string") {
+    const rawText = response._data;
+    if (!rawText.trim()) {
+      return { json: null, rawText };
+    }
+    try {
+      return { json: JSON.parse(rawText) as unknown, rawText };
+    } catch {
+      return { json: null, rawText };
+    }
+  }
+  if (response._data !== undefined) {
+    return { json: response._data, rawText: "" };
+  }
   try {
     if (typeof response.text === "function") {
       const rawText = await response.text();
@@ -204,12 +217,11 @@ export async function runAmapConnectivityDiagnostic(
   const base = host ? host.replace(/\/+$/, "") : DEFAULT_HOST;
   const styleId = rawStyle ? rawStyle.slice(STYLE_PREFIX.length).trim() || "dark" : "dark";
   const endpoint = `${base}/v4/map/styles`;
-  const parts = [`key=${encodeURIComponent(key)}`];
+  const query: Record<string, string> = { key };
   if (scode) {
-    parts.push(`jscode=${encodeURIComponent(scode)}`);
+    query.jscode = scode;
   }
-  parts.push(`styleid=${encodeURIComponent(styleId)}`);
-  const url = `${endpoint}?${parts.join("&")}`;
+  query.styleid = styleId;
 
   const fetcher = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetcher !== "function") {
@@ -233,14 +245,16 @@ export async function runAmapConnectivityDiagnostic(
   });
 
   const probe = async (): Promise<AmapDiagnosticResult> => {
-    const res = await fetcher(url, {
-      method: "GET",
+    const res = await fetchAmapRaw(endpoint, {
+      query,
       referrerPolicy: "no-referrer",
+      responseType: "text",
+      fetchImpl: fetcher,
       ...(ctrl ? { signal: ctrl.signal } : {}),
     });
     const { json, rawText } = await readBody(res);
 
-    if (isRec(json)) {
+    if (isPlainObject(json)) {
       const st = json.status !== undefined ? String(json.status) : undefined;
       const code = json.infocode !== undefined ? String(json.infocode) : undefined;
       if (st === "0" || (code !== undefined && code !== "10000")) {
