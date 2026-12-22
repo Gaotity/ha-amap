@@ -7,6 +7,7 @@ import type {
   AmapTimeline,
   HistoryHoursChangeDetail,
   TimelineFocusPointDetail,
+  TimelinePlayStateDetail,
   TimelineSampleDetail,
 } from "../../src/components/amap-timeline";
 import { parseEntities, type ParsedMapEntity } from "../../src/data/entities";
@@ -1216,43 +1217,85 @@ describe("<amap-timeline>", () => {
     await el.updateComplete;
     expect(el.getAttribute("data-theme")).toBe("light");
 
-    // Speed picker opens popover, preserves speed on dismiss, and selects 4×
+    // Inline speed bar supports continuous slider, steppers, wheel, custom input, and octave ticks without stopping playback.
+    const speedBar = el.shadowRoot!.querySelector("[data-speed-bar]");
+    expect(speedBar).not.toBeNull();
+    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).toBeNull();
+
     const speedBtn = el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement;
+    const speedSlider = el.shadowRoot!.querySelector('[data-control="timeline-speed-slider"]') as HTMLInputElement;
+    const speedDown = el.shadowRoot!.querySelector('[data-action="timeline-speed-down"]') as HTMLButtonElement;
+    const speedUp = el.shadowRoot!.querySelector('[data-action="timeline-speed-up"]') as HTMLButtonElement;
     expect(speedBtn.textContent?.trim()).toBe("1×");
-    expect(speedBtn.getAttribute("aria-expanded")).toBe("false");
-    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).toBeNull();
+    const tickBtns = Array.from(speedBar!.querySelectorAll("[data-speed]")) as HTMLButtonElement[];
+    expect(tickBtns.map((btn) => btn.dataset.speed)).toEqual(["0.25", "0.5", "1", "2", "4", "8"]);
+    expect(speedBar!.querySelector('[data-speed="1"]')?.getAttribute("aria-pressed")).toBe("true");
 
+    // Speed slider stops pointerdown & touchstart propagation
+    speedSlider.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
+    speedSlider.dispatchEvent(new Event("touchstart", { bubbles: true, composed: true }));
+    expect(parentPointerSpy).not.toHaveBeenCalled();
+    expect(parentTouchSpy).not.toHaveBeenCalled();
+
+    // Non-preset slider positions map smoothly to intermediate speeds (e.g. 1.35× and 0.35×)
+    speedSlider.value = "487";
+    speedSlider.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(speedBtn.textContent?.trim()).toBe("1.35×");
+    expect(speedBtn.classList.contains("on")).toBe(true);
+
+    speedSlider.value = "97";
+    speedSlider.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(speedBtn.textContent?.trim()).toBe("0.35×");
+
+    // Steppers adjust speed by tiered increments
+    speedUp.click();
+    await el.updateComplete;
+    expect(speedBtn.textContent?.trim()).toBe("0.4×");
+    speedDown.click();
+    await el.updateComplete;
+    expect(speedBtn.textContent?.trim()).toBe("0.35×");
+
+    // Inline numeric input commits on Enter and blur, cancels on Escape
     speedBtn.click();
     await el.updateComplete;
-    expect(speedBtn.getAttribute("aria-expanded")).toBe("true");
-    const menu = el.shadowRoot!.querySelector("[data-speed-menu]");
-    expect(menu).not.toBeNull();
-    const opts = Array.from(menu!.querySelectorAll("[data-speed]")) as HTMLButtonElement[];
-    expect(opts.map((btn) => btn.dataset.speed)).toEqual(["0.25", "0.5", "1", "2", "4"]);
-    expect(speedBtn.textContent?.trim()).toBe("1×");
-    expect(menu!.querySelector('[data-speed="1"]')?.getAttribute("aria-selected")).toBe("true");
+    let speedInput = el.shadowRoot!.querySelector('[data-control="timeline-speed-input"]') as HTMLInputElement;
+    expect(speedInput).not.toBeNull();
+    speedInput.value = "2.75";
+    speedInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-control="timeline-speed-input"]')).toBeNull();
+    expect((el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement).textContent?.trim()).toBe("2.75×");
 
-    window.dispatchEvent(new Event("pointerdown"));
+    (el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement).click();
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).toBeNull();
-    expect(speedBtn.getAttribute("aria-expanded")).toBe("false");
-    expect(speedBtn.textContent?.trim()).toBe("1×");
+    speedInput = el.shadowRoot!.querySelector('[data-control="timeline-speed-input"]') as HTMLInputElement;
+    speedInput.value = "9.5";
+    speedInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await el.updateComplete;
+    speedInput.dispatchEvent(new Event("blur"));
+    await el.updateComplete;
+    expect((el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement).textContent?.trim()).toBe("2.75×");
 
-    speedBtn.click();
+    (el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement).click();
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).not.toBeNull();
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    speedInput = el.shadowRoot!.querySelector('[data-control="timeline-speed-input"]') as HTMLInputElement;
+    speedInput.value = "1.65";
+    speedInput.dispatchEvent(new Event("blur"));
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).toBeNull();
-    expect(speedBtn.textContent?.trim()).toBe("1×");
+    expect((el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement).textContent?.trim()).toBe("1.65×");
 
-    speedBtn.click();
+    // Wheel adjusts speed without propagating
+    speedSlider.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true, cancelable: true }));
     await el.updateComplete;
+    expect((el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement).textContent?.trim()).toBe("1.75×");
+
+    // Tick click selects 4×
     (el.shadowRoot!.querySelector('[data-speed="4"]') as HTMLButtonElement).click();
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).toBeNull();
-    expect(speedBtn.getAttribute("aria-expanded")).toBe("false");
-    expect(speedBtn.textContent?.trim()).toBe("4×");
+    expect((el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement).textContent?.trim()).toBe("4×");
+    expect(speedBar!.querySelector('[data-speed="4"]')?.getAttribute("aria-pressed")).toBe("true");
 
     // Activity click emits timeline-sample and timeline-focus-point
     const samples: TimelineSampleDetail[] = [];
@@ -1288,11 +1331,28 @@ describe("<amap-timeline>", () => {
     stepRaf(1000);
     // Large 5000ms gap clamps to 100ms -> progress += 400 / 12000 = 1/30
     stepRaf(6000);
+    await el.updateComplete;
     expect(samples).toHaveLength(2);
     expect(Number(slider.value) || 0).toBeLessThan(1000);
 
-    // Advance 30 steps of 100ms to reach 100% and auto-stop
-    let now = 6000;
+    // Changing speed via slider during active playback keeps rAF running and updates rate live
+    const prevVal = Number(slider.value);
+    const liveSpeedSlider = el.shadowRoot!.querySelector('[data-control="timeline-speed-slider"]') as HTMLInputElement;
+    liveSpeedSlider.value = "1000"; // 8×
+    liveSpeedSlider.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(rafCallbacks.size).toBe(1);
+    stepRaf(6100);
+    await el.updateComplete;
+    const delta8x = Number(slider.value) - prevVal;
+    expect(delta8x).toBeGreaterThan(60); // 800 / 12000 * 1000 = 66.7
+
+    // Restore 4× for completion check
+    (el.shadowRoot!.querySelector('[data-speed="4"]') as HTMLButtonElement).click();
+    await el.updateComplete;
+
+    // Advance steps of 100ms to reach 100% and auto-stop
+    let now = 6100;
     for (let i = 0; i < 35 && rafCallbacks.size > 0; i += 1) {
       now += 100;
       stepRaf(now);
@@ -1361,16 +1421,12 @@ describe("<amap-timeline>", () => {
     const delta1x = Number(slider.value);
     expect(delta1x).toBeGreaterThan(0);
 
-    // Select 0.5× from the speed picker and reset to 0.
+    // Select 0.5× from the inline speed bar and reset to 0.
     playBtn.click();
     await el.updateComplete;
     (el.shadowRoot!.querySelector('[data-action="timeline-reset"]') as HTMLButtonElement).click();
-    speedBtn.click();
-    await el.updateComplete;
-    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).not.toBeNull();
     (el.shadowRoot!.querySelector('[data-speed="0.5"]') as HTMLButtonElement).click();
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector("[data-speed-menu]")).toBeNull();
     expect(speedBtn.textContent?.trim()).toBe("0.5×");
 
     playBtn.click();
@@ -1442,7 +1498,6 @@ describe("<amap-timeline>", () => {
     el.hoursToShow = 24;
     el.points = makePoints(4);
     el.roadSnapAvailable = true;
-    el.roadSnapActive = true;
     el.reportedPointCount = 12;
     el.legCount = 2;
     el.trackConfidence = {
@@ -1454,10 +1509,14 @@ describe("<amap-timeline>", () => {
     document.body.appendChild(el);
     await el.updateComplete;
 
+    expect(el.shadowRoot!.querySelector('[data-action="timeline-road-snap"]')).toBeNull();
     const cf = el.shadowRoot!.querySelector('[data-timeline-confidence="simulated"]') as HTMLElement | null;
     expect(cf).not.toBeNull();
     expect(getComputedStyle(cf!).flexDirection).toBe("column");
     expect(cf!.querySelector(".cfr")).toBeNull();
+    expect(cf!.querySelector(".cfb")).not.toBeNull();
+    expect((cf!.querySelector(".cfb-v") as HTMLElement | null)?.style.width).toBe("60%");
+    expect((cf!.querySelector(".cfb-s") as HTMLElement | null)?.style.width).toBe("40%");
 
     const cfh = cf!.querySelector(".cfh");
     expect(cfh?.textContent).toContain("高德导航拟合");
@@ -1494,9 +1553,10 @@ describe("<amap-timeline>", () => {
     expect(fb!.querySelector(".cfh .cftt")?.textContent).toContain("今日浏览器贴路次数已达上限");
     expect(fb!.querySelector(".cfh .cfn")?.textContent).toContain("当前回退为平滑曲线");
     expect(fb!.querySelector(".cfl .sw.g")).not.toBeNull();
+    expect(fb!.querySelector(".cfb")).toBeNull();
     expect(fb!.querySelector(".cfl")?.textContent).toContain("时间 早→晚");
 
-    el.roadSnapActive = false;
+    el.roadSnapAvailable = false;
     await el.updateComplete;
     expect(el.shadowRoot!.querySelector("[data-timeline-confidence]")).toBeNull();
     const rawLegend = el.shadowRoot!.querySelector('[data-timeline-legend="raw"]');
@@ -1506,6 +1566,169 @@ describe("<amap-timeline>", () => {
     expect(rawLegend?.querySelector(".sw.m")).not.toBeNull();
     expect(rawLegend?.textContent).toContain("时间 早→晚");
     expect(rawLegend?.textContent).toContain("较早行程");
+  });
+
+  it("keeps playback active and preserves timestamp progress across same-window point swaps", async () => {
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const cancelSpy = vi.fn((id: number) => {
+      rafCallbacks.delete(id);
+    });
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", cancelSpy);
+    const stepRaf = (ts: number) => {
+      const entries = Array.from(rafCallbacks.entries());
+      rafCallbacks.clear();
+      for (const [, cb] of entries) {
+        cb(ts);
+      }
+    };
+
+    const t0 = 1_700_000_000_000;
+    const spanMs = 9 * 60_000;
+    const raw = makePoints(10, t0, 60_000);
+    const snapped: HistoryTrackPoint[] = Array.from({ length: 40 }, (_, i) => {
+      const ratio = i / 39;
+      return {
+        timestampMs: t0 + ratio * spanMs,
+        rawLng: 116.39 + ratio * 0.009,
+        rawLat: 39.9 + ratio * 0.009,
+        gcjLng: 116.396 + ratio * 0.009,
+        gcjLat: 39.905 + ratio * 0.009,
+        wgsLng: 116.39 + ratio * 0.009,
+        wgsLat: 39.9 + ratio * 0.009,
+        state: i === 0 ? "home" : "not_home",
+        zoneId: i === 0 ? "zone.home" : null,
+        zoneLabel: i === 0 ? "家" : null,
+      };
+    });
+
+    const el = document.createElement("amap-timeline") as AmapTimeline;
+    el.entityId = "person.alice";
+    el.hoursToShow = 24;
+    el.points = raw;
+    el.roadSnapAvailable = true;
+    el.roadSnapLoading = true;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const statusBefore = el.shadowRoot!.querySelector('[data-timeline-status="ready"]');
+    expect(statusBefore?.textContent).toContain("正在拟合路线…");
+
+    const slider = el.shadowRoot!.querySelector('[data-control="timeline-slider"]') as HTMLInputElement;
+    const playBtn = el.shadowRoot!.querySelector('[data-action="timeline-play"]') as HTMLButtonElement;
+    const speedBtn = el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement;
+
+    const samples: TimelineSampleDetail[] = [];
+    const playStates: TimelinePlayStateDetail[] = [];
+    el.addEventListener("timeline-sample", (e) => {
+      samples.push((e as CustomEvent<TimelineSampleDetail>).detail);
+    });
+    el.addEventListener("timeline-play-state", (e) => {
+      playStates.push((e as CustomEvent<TimelinePlayStateDetail>).detail);
+    });
+
+    // Advance playback at 4x speed to ~47% progress.
+    (el.shadowRoot!.querySelector('[data-speed="4"]') as HTMLButtonElement).click();
+    await el.updateComplete;
+    expect(speedBtn.textContent?.trim()).toBe("4×");
+    playBtn.click();
+    await el.updateComplete;
+    let now = 1000;
+    stepRaf(now);
+    for (let i = 0; i < 14; i += 1) {
+      now += 100;
+      stepRaf(now);
+    }
+    await el.updateComplete;
+    const beforeSample = samples.at(-1)!.sample!;
+    const beforeProgress = Number(slider.value) / 1000;
+    expect(beforeProgress).toBeGreaterThan(0.4);
+    expect(beforeProgress).toBeLessThan(0.55);
+
+    cancelSpy.mockClear();
+    samples.length = 0;
+    playStates.length = 0;
+
+    // Hot-swap to the 40-point snapped track with the same time window.
+    el.points = snapped;
+    el.roadSnapLoading = false;
+    await el.updateComplete;
+
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(playStates.some((s) => !s.playing)).toBe(false);
+    expect(rafCallbacks.size).toBe(1);
+    const expectedProgress = progressForTimestamp(snapped, beforeSample.timestampMs, buildPlaybackSchedule(snapped));
+    expect(Math.abs(Number(slider.value) / 1000 - expectedProgress)).toBeLessThan(0.002);
+    expect(samples).toHaveLength(1);
+    expect(samples[0]!.trackSwapped).toBe(true);
+    expect(Math.abs((samples[0]!.sample?.timestampMs ?? 0) - beforeSample.timestampMs)).toBeLessThan(50);
+    expect((samples[0]!.sample?.gcjLat ?? 0) - beforeSample.gcjLat).toBeCloseTo(0.004, 3);
+    expect(el.shadowRoot!.querySelector('[data-timeline-status="ready"]')?.textContent).not.toContain("正在拟合路线…");
+
+    // Continue rAF frames to verify playback advances to completion.
+    for (let i = 0; i < 30 && rafCallbacks.size > 0; i += 1) {
+      now += 100;
+      stepRaf(now);
+    }
+    await el.updateComplete;
+    expect(rafCallbacks.size).toBe(0);
+    expect(slider.value).toBe("1000");
+    expect(playStates.at(-1)?.playing).toBe(false);
+
+    // Paused scrub at ~60% preserves timestamp progress and emits trackSwapped: true.
+    slider.value = "600";
+    slider.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    await el.updateComplete;
+    const scrubSample = samples.at(-1)!.sample!;
+    samples.length = 0;
+    el.points = raw;
+    await el.updateComplete;
+    const expectedRawProgress = progressForTimestamp(raw, scrubSample.timestampMs, buildPlaybackSchedule(raw));
+    expect(Math.abs(Number(slider.value) / 1000 - expectedRawProgress)).toBeLessThan(0.002);
+    expect(samples).toHaveLength(1);
+    expect(samples[0]!.trackSwapped).toBe(true);
+    expect(scrubSample.gcjLat - (samples[0]!.sample?.gcjLat ?? 0)).toBeCloseTo(0.004, 3);
+
+    // Switching entityId still hard-resets playback and slider to 0.
+    playBtn.click();
+    await el.updateComplete;
+    stepRaf(now + 100);
+    stepRaf(now + 200);
+    await el.updateComplete;
+    expect(Number(slider.value)).toBeGreaterThan(0);
+    cancelSpy.mockClear();
+    playStates.length = 0;
+    el.entityId = "person.bob";
+    await el.updateComplete;
+    expect(cancelSpy).toHaveBeenCalled();
+    expect(playStates.some((s) => !s.playing)).toBe(true);
+    expect(slider.value).toBe("0");
+
+    // Loading a disjoint time window also hard-resets playback and slider to 0.
+    playBtn.click();
+    await el.updateComplete;
+    stepRaf(now + 300);
+    stepRaf(now + 400);
+    await el.updateComplete;
+    expect(Number(slider.value)).toBeGreaterThan(0);
+    cancelSpy.mockClear();
+    playStates.length = 0;
+    el.points = makePoints(10, t0 + 10 * 3_600_000, 60_000);
+    await el.updateComplete;
+    expect(cancelSpy).toHaveBeenCalled();
+    expect(playStates.some((s) => !s.playing)).toBe(true);
+    expect(slider.value).toBe("0");
+
+    // Status suffix disappears when roadSnapAvailable is false even while roadSnapLoading is true.
+    el.roadSnapAvailable = false;
+    el.roadSnapLoading = true;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-timeline-status="ready"]')?.textContent).not.toContain("正在拟合路线…");
   });
 
   it("paces dense <20m moving vertices uniformly while compressing >=60s stationary stays", () => {
@@ -1678,6 +1901,165 @@ describe("<amap-timeline>", () => {
       expect(dotEl.style.background).toBe("#03a9f4");
       expect(dotEl.style.borderColor).toBe("#f8fafc");
       expect(dotEl.style.boxShadow).toContain("rgba(3,169,244,.28)");
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
+  });
+
+  it("uses <= 16 lngLatToContainer calls on a 500-point track and keeps chevrons world-pinned at sub-pixel accuracy", () => {
+    const chevTips: Array<[number, number]> = [];
+    let pendingTip: [number, number] | null = null;
+    let currentLineWidth = 1;
+    const mockCtx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(() => {
+        pendingTip = null;
+      }),
+      moveTo: vi.fn(),
+      lineTo: vi.fn((x: number, y: number) => {
+        if (Math.abs(currentLineWidth - 1.65) < 0.01 && pendingTip === null) {
+          pendingTip = [x, y];
+        }
+      }),
+      stroke: vi.fn(() => {
+        if (pendingTip) {
+          chevTips.push(pendingTip);
+          pendingTip = null;
+        }
+      }),
+      fill: vi.fn(),
+      arc: vi.fn(),
+      drawImage: vi.fn(),
+      createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+      fillStyle: "",
+      strokeStyle: "",
+      get lineWidth() {
+        return currentLineWidth;
+      },
+      set lineWidth(v: number) {
+        currentLineWidth = v;
+      },
+      lineCap: "round",
+      lineJoin: "round",
+      globalAlpha: 1,
+      shadowColor: "",
+      shadowBlur: 0,
+      shadowOffsetY: 0,
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => mockCtx as unknown as CanvasRenderingContext2D) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    try {
+      const mercYDeg = (lat: number) => (180 / Math.PI) * Math.log(Math.tan(Math.PI * 0.25 + (lat * Math.PI) / 360));
+      let cLng = 116.408;
+      let cLat = 39.9;
+      let zoom = 15;
+      const exactProj = (lng: number, lat: number): [number, number] => {
+        const pxPerDeg = (256 * Math.pow(2, zoom)) / 360;
+        return [
+          400 + (lng - cLng) * pxPerDeg,
+          300 - (mercYDeg(lat) - mercYDeg(cLat)) * pxPerDeg,
+        ];
+      };
+      const projSpy = vi.fn((ll: [number, number] | { getLng: () => number; getLat: () => number }) => {
+        const [rawLng, rawLat] = Array.isArray(ll) ? ll : [ll.getLng(), ll.getLat()];
+        // Simulate AMap 1e-6 deg input quantization and integer pixel rounding.
+        const qLng = Math.round(rawLng * 1e6) / 1e6;
+        const qLat = Math.round(rawLat * 1e6) / 1e6;
+        const [x, y] = exactProj(qLng, qLat);
+        return { x: Math.round(x), y: Math.round(y), getX: () => Math.round(x), getY: () => Math.round(y) };
+      });
+      class MockPolyline {
+        constructor(public opts: Record<string, unknown>) {}
+      }
+      let renderFn: (() => void) | undefined;
+      class MockCustomLayer {
+        setMap = vi.fn();
+        set render(fn: (() => void) | undefined) {
+          renderFn = fn;
+        }
+        get render() {
+          return renderFn;
+        }
+        constructor(public canvas: HTMLCanvasElement, public opts: Record<string, unknown>) {}
+      }
+      const mockMap = {
+        add: vi.fn(),
+        remove: vi.fn(),
+        getZoom: () => zoom,
+        getCenter: () => ({ getLng: () => cLng, getLat: () => cLat }),
+        getSize: () => ({ width: 800, height: 600, getWidth: () => 800, getHeight: () => 600 }),
+        lngLatToContainer: projSpy,
+      } as unknown as AMapMap;
+      const mockAmap = {
+        Polyline: MockPolyline,
+        CustomLayer: MockCustomLayer,
+      } as unknown as AMapNamespace;
+
+      const t0 = 1_700_000_000_000;
+      const pts: HistoryTrackPoint[] = Array.from({ length: 500 }, (_, i) => ({
+        timestampMs: t0 + i * 2000,
+        rawLng: 116.4 + i * 0.00004,
+        rawLat: 39.9,
+        wgsLng: 116.4 + i * 0.00004,
+        wgsLat: 39.9,
+        gcjLng: 116.4 + i * 0.00004,
+        gcjLat: 39.9,
+        state: "not_home",
+        zoneId: null,
+        zoneLabel: null,
+      }));
+      const legs: HistoryTripLeg[] = [
+        { index: 0, startMs: pts[0]!.timestampMs, endMs: pts.at(-1)!.timestampMs, distanceMeters: 1700, points: pts },
+      ];
+
+      const layer = new AmapTrackLayer();
+      layer.setTrack(mockAmap, mockMap, buildLegTrackSegments(legs), undefined, true, undefined, { legs, isDark: true });
+      expect(projSpy.mock.calls.length).toBeLessThanOrEqual(16);
+      expect(chevTips.length).toBeGreaterThan(2);
+
+      const invMercYDeg = (my: number) => (180 / Math.PI) * (2 * Math.atan(Math.exp((my * Math.PI) / 180)) - Math.PI * 0.5);
+      const toWorld = (sx: number, sy: number): [number, number] => {
+        const pxPerDeg = (256 * Math.pow(2, zoom)) / 360;
+        return [cLng + (sx - 400) / pxPerDeg, invMercYDeg(mercYDeg(cLat) - (sy - 300) / pxPerDeg)];
+      };
+      const worldFrame1 = chevTips.map(([x, y]) => toWorld(x, y));
+
+      // Fractional pan across integer pixel phases keeps every chevron pinned within 0.75 px.
+      projSpy.mockClear();
+      chevTips.length = 0;
+      cLng = 116.40837;
+      cLat = 39.90013;
+      renderFn?.();
+      expect(projSpy.mock.calls.length).toBeLessThanOrEqual(16);
+      const expectedFrame2 = worldFrame1.map(([lng, lat]) => exactProj(lng, lat));
+      expect(chevTips.length).toBeGreaterThan(2);
+      let matched = 0;
+      for (const [fx, fy] of expectedFrame2) {
+        if (fx < 0 || fx > 800 || fy < 0 || fy > 600) continue;
+        const bestDist = Math.min(...chevTips.map(([cx, cy]) => Math.hypot(cx - fx, cy - fy)));
+        expect(bestDist).toBeLessThan(0.75);
+        matched += 1;
+      }
+      expect(matched).toBeGreaterThan(2);
+
+      // Fractional zoom within the same octave keeps world coordinates pinned within 0.75 px.
+      projSpy.mockClear();
+      chevTips.length = 0;
+      zoom = 15.35;
+      renderFn?.();
+      expect(projSpy.mock.calls.length).toBeLessThanOrEqual(16);
+      const expectedFrame3 = worldFrame1.map(([lng, lat]) => exactProj(lng, lat));
+      let matchedZoom = 0;
+      for (const [fx, fy] of expectedFrame3) {
+        if (fx < 0 || fx > 800 || fy < 0 || fy > 600) continue;
+        const bestDist = Math.min(...chevTips.map(([cx, cy]) => Math.hypot(cx - fx, cy - fy)));
+        expect(bestDist).toBeLessThan(0.75);
+        matchedZoom += 1;
+      }
+      expect(matchedZoom).toBeGreaterThan(2);
     } finally {
       HTMLCanvasElement.prototype.getContext = origGetContext;
     }

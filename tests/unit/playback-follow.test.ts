@@ -17,6 +17,7 @@ import {
   buildPlaybackZoomProfile,
   samplePlaybackTargetZoom,
 } from "../../src/geo/camera-math";
+import { HaAmapCard, registerHaAmapCard } from "../../src/ha-amap-card";
 import type { AMapLngLat, AMapLngLatLike, AMapNamespace, AMapPixel } from "../../src/types/amap";
 
 const SCALE = 10_000;
@@ -419,6 +420,50 @@ describe("AmapMapRenderer playback follow", () => {
     expect(err3).toBeLessThan(err2);
     expect(stub.setCenterCalls.at(-1)!.center[1]).toBeCloseTo(39.9, 10);
     expect(stub.zoomAndCenterCalls).toHaveLength(1);
+  });
+
+  it("suppresses single-frame feedforward teleportation on trackSwapped lateral jumps", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(70_000);
+    const stub = installStubMap({
+      zoom: 16,
+      center: [116.4, 39.9],
+      width: 1000,
+      height: 800,
+      withSetCenter: true,
+    });
+    const { renderer } = await createInitializedRenderer();
+    const baseParams = { layoutMode: "compact" as const, smooth: true };
+
+    const cruiseZoom = renderer.startPlaybackFollow(
+      [[116.4, 39.9], [116.41, 39.9]],
+      [116.4, 39.9],
+      baseParams,
+      true,
+    );
+    expect(
+      renderer.followPlaybackSample([116.4, 39.9], null, cruiseZoom, { ...baseParams, frameDtMs: 16 }),
+    ).toBe(true);
+
+    // 0.004 deg (~445 m) lateral road-snap jump with trackSwapped glides instead of jumping in one frame.
+    renderer.followPlaybackSample([116.4, 39.904], null, cruiseZoom, {
+      ...baseParams,
+      frameDtMs: 16,
+      trackSwapped: true,
+    });
+    const afterSwapLat = stub.setCenterCalls.at(-1)!.center[1];
+    expect(afterSwapLat).toBeGreaterThan(39.9);
+    expect(afterSwapLat).toBeLessThan(39.901);
+
+    let prevDist = Math.abs(39.904 - afterSwapLat);
+    for (let i = 0; i < 4; i += 1) {
+      vi.advanceTimersByTime(16);
+      renderer.followPlaybackSample([116.4, 39.904], null, cruiseZoom, { ...baseParams, frameDtMs: 16 });
+      const dist = Math.abs(39.904 - stub.setCenterCalls.at(-1)!.center[1]);
+      expect(dist).toBeLessThan(prevDist);
+      expect(dist).toBeGreaterThan(0);
+      prevDist = dist;
+    }
   });
 });
 
@@ -842,7 +887,7 @@ describe("buildPlaybackZoomProfile and samplePlaybackTargetZoom", () => {
     expect(midMax - midMin).toBeLessThan(0.08);
   });
 
-  it("damps dynamic zoom range at 2x and 4x playback speeds", () => {
+  it("damps dynamic zoom range smoothly with continuous s^-0.82 curve clamped to [0.22, 1]", () => {
     const pts = buildSyntheticHighwayTrip();
     const profile = buildPlaybackZoomProfile(pts, buildPlaybackSchedule(pts));
     const spread = (speed: number): number => {
@@ -855,12 +900,22 @@ describe("buildPlaybackZoomProfile and samplePlaybackTargetZoom", () => {
       }
       return maxZ - minZ;
     };
+    const s025 = spread(0.25);
     const s1 = spread(1);
+    const s15 = spread(1.5);
     const s2 = spread(2);
     const s4 = spread(4);
+    const s8 = spread(8);
     expect(s1).toBeGreaterThan(1.0);
-    expect(s2 / s1).toBeCloseTo(0.65, 5);
-    expect(s4).toBeLessThan(s1 * 0.4);
+    expect(s025).toBeCloseTo(s1, 6);
+    expect(s15 / s1).toBeCloseTo(Math.pow(1.5, -0.82), 5);
+    expect(s2 / s1).toBeCloseTo(Math.pow(2, -0.82), 5);
+    expect(s4 / s1).toBeCloseTo(Math.pow(4, -0.82), 5);
+    expect(s8 / s1).toBeCloseTo(0.22, 5);
+    expect(s1).toBeGreaterThan(s15);
+    expect(s15).toBeGreaterThan(s2);
+    expect(s2).toBeGreaterThan(s4);
+    expect(s4).toBeGreaterThan(s8);
   });
 
   it("pulls zoom back on sparse-anchor straight macro corridors even at moderate speed", () => {
@@ -1162,5 +1217,173 @@ describe("AmapMapRenderer dynamic zoom follow", () => {
     zoom = 15.06;
     emit("zoomend");
     expect(projSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("updates playback point before followPlaybackSample so synchronous CustomLayer renders draw the current puck once", async () => {
+    registerHaAmapCard();
+    const events: string[] = [];
+    let currentDrawPuckLng: number | null = null;
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const mockCtx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      fill: vi.fn(),
+      arc: vi.fn((x: number, _y: number, r: number) => {
+        if (r === 5) currentDrawPuckLng = x;
+      }),
+      drawImage: vi.fn(),
+      createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineCap: "round",
+      lineJoin: "round",
+      globalAlpha: 1,
+      shadowColor: "",
+      shadowBlur: 0,
+      shadowOffsetY: 0,
+    };
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => mockCtx as unknown as CanvasRenderingContext2D) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    try {
+      let renderCb: (() => void) | undefined;
+      class SyncCustomLayer {
+        setMap = vi.fn();
+        setzIndex = vi.fn();
+        set render(fn: (() => void) | undefined) {
+          renderCb = fn;
+        }
+        get render() {
+          return renderCb;
+        }
+        constructor(public canvas: HTMLCanvasElement, public opts: Record<string, unknown>) {}
+      }
+      class StubPolyline {
+        constructor(public opts: Record<string, unknown>) {}
+      }
+      const toPx = (lnglat: AMapLngLatLike): AMapPixel => {
+        const [lng, lat] = toTuple(lnglat);
+        return new StubPixel((lng - 116.4) * 10_000, (39.9 - lat) * 10_000);
+      };
+      class SyncMap {
+        on() {}
+        off() {}
+        getZoom() { return 16; }
+        getCenter() { return makeLngLat(116.4, 39.9); }
+        getSize() { return { width: 1000, height: 800, getWidth: () => 1000, getHeight: () => 800 }; }
+        lngLatToContainer = toPx;
+        lngLatToPixel = toPx;
+        pixelToLngLat = () => makeLngLat(116.4, 39.9);
+        setCenter() {
+          events.push("setCenter");
+          renderCb?.();
+        }
+        setZoomAndCenter() {
+          events.push("setZoomAndCenter");
+          renderCb?.();
+        }
+        add() {}
+        remove() {}
+        clearMap() {}
+        destroy() {}
+      }
+      window.AMap = {
+        Map: SyncMap,
+        Pixel: StubPixel,
+        LngLat: class {
+          constructor(public lng: number, public lat: number) {}
+          getLng() { return this.lng; }
+          getLat() { return this.lat; }
+        },
+        Marker: class { on = vi.fn(); setPosition = vi.fn(); },
+        Circle: class { setOptions = vi.fn(); },
+        Polyline: StubPolyline,
+        CustomLayer: SyncCustomLayer,
+        TileLayer: { Satellite: function Satellite() {}, RoadNet: function RoadNet() {}, Traffic: function Traffic() {} },
+        plugin: (_p: string | string[], cb: () => void) => cb(),
+      } as unknown as AMapNamespace;
+
+      const card = document.createElement("ha-amap-card") as HaAmapCard;
+      const internal = card as unknown as {
+        _rn: AmapMapRenderer;
+        _pbPl: boolean;
+        _pbFl: boolean;
+        _pbPz: boolean;
+        _pbZm: number;
+        _onSample: (ev: CustomEvent) => void;
+      };
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      await internal._rn.init({
+        lightHost: host,
+        amapKey: "test-key",
+        mapStyle: "amap://styles/dark",
+        viewMode: "2D",
+        zoom: 16,
+        center: [116.4, 39.9],
+        clusterMarkers: false,
+      });
+      const pts: HistoryTrackPoint[] = [
+        { timestampMs: 1_000, rawLng: 116.4, rawLat: 39.9, wgsLng: 116.4, wgsLat: 39.9, gcjLng: 116.4, gcjLat: 39.9, state: "not_home", zoneId: null, zoneLabel: null },
+        { timestampMs: 2_000, rawLng: 116.42, rawLat: 39.9, wgsLng: 116.42, wgsLat: 39.9, gcjLng: 116.42, gcjLat: 39.9, state: "not_home", zoneId: null, zoneLabel: null },
+      ];
+      internal._rn.setTrack(
+        [{ index: 0, path: [[116.4, 39.9], [116.42, 39.9]], startMs: 1_000, endMs: 2_000, strokeColor: "#03a9f4" }],
+        undefined,
+        true,
+        { legs: [], points: pts, isDark: true },
+      );
+
+      const origSetPb = internal._rn.setPlaybackPoint.bind(internal._rn);
+      const origFollow = internal._rn.followPlaybackSample.bind(internal._rn);
+      internal._rn.setPlaybackPoint = (...args) => {
+        events.push("setPlaybackPoint");
+        return origSetPb(...args);
+      };
+      internal._rn.followPlaybackSample = (...args) => {
+        events.push("followPlaybackSample");
+        return origFollow(...args);
+      };
+
+      let drawCount = 0;
+      const origRender = renderCb!;
+      renderCb = () => {
+        drawCount += 1;
+        origRender();
+      };
+
+      internal._pbPl = true;
+      internal._pbFl = true;
+      internal._pbPz = false;
+      internal._pbZm = 16;
+      const sample: PlaybackSample = {
+        timestampMs: 1_500,
+        gcjLng: 116.41,
+        gcjLat: 39.9,
+        state: "not_home",
+        zoneId: null,
+        zoneLabel: null,
+      };
+      internal._onSample(new CustomEvent("timeline-sample", {
+        detail: { sample, lookAhead: [116.42, 39.9], frameDtMs: 16 },
+      }));
+
+      // setPlaybackPoint must precede followPlaybackSample so the synchronous render draws the new puck (x=100).
+      expect(events[0]).toBe("setPlaybackPoint");
+      expect(events[1]).toBe("followPlaybackSample");
+      expect(drawCount).toBe(1);
+      expect(currentDrawPuckLng).toBeCloseTo(100, 1);
+
+      // Flush the queued microtask: _dr was cleared by the synchronous render, so drawCount remains 1.
+      await Promise.resolve();
+      expect(drawCount).toBe(1);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
   });
 });

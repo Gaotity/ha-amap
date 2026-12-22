@@ -137,14 +137,37 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     }));
     expect(posAfterPlay.left !== posAfterScrub.left || posAfterPlay.top !== posAfterScrub.top).toBe(true);
 
-    // Open speed picker, select 0.5×, and verify popover closes.
+    // Verify inline speed bar exists without popover and does not overlap scrubber or status rows.
+    const speedBar = timeline.locator("[data-speed-bar]");
+    await expect(speedBar).toBeVisible();
+    await expect(timeline.locator("[data-speed-menu]")).toHaveCount(0);
+
+    const scrubberRowBox = await timeline.locator(".c").boundingBox();
+    const speedBarBox = await speedBar.boundingBox();
+    const statusRowBox = await timeline.locator(".sb").boundingBox();
+    expect(scrubberRowBox).not.toBeNull();
+    expect(speedBarBox).not.toBeNull();
+    expect(statusRowBox).not.toBeNull();
+    expect(scrubberRowBox!.y + scrubberRowBox!.height).toBeLessThanOrEqual(statusRowBox!.y + 1);
+    expect(statusRowBox!.y + statusRowBox!.height).toBeLessThanOrEqual(speedBarBox!.y + 1);
+
+    // Scrub speed slider to a non-preset value, enter custom 1.75×, then select 0.5× tick.
     const speedBtn = timeline.locator('button[data-action="timeline-speed"]');
-    const speedMenu = timeline.locator("[data-speed-menu]");
+    const speedSlider = timeline.locator('input[data-control="timeline-speed-slider"]');
+    await speedSlider.fill("487");
+    await speedSlider.dispatchEvent("input");
+    await expect(speedBtn).toContainText("1.35×");
+
     await speedBtn.click();
-    await expect(speedMenu).toBeVisible();
-    await speedMenu.locator('button[data-speed="0.5"]').click();
+    const speedInput = timeline.locator('input[data-control="timeline-speed-input"]');
+    await expect(speedInput).toBeVisible();
+    await speedInput.fill("1.75");
+    await speedInput.press("Enter");
+    await expect(speedInput).toHaveCount(0);
+    await expect(speedBtn).toContainText("1.75×");
+
+    await speedBar.locator('button[data-speed="0.5"]').click();
     await expect(speedBtn).toContainText("0.5×");
-    await expect(speedMenu).toBeHidden();
 
     // Back to list clears track bounds polylines, canvas, and playback marker.
     await page.locator('amap-overview button[data-action="back"]').click();
@@ -180,19 +203,14 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     // Sparse 24h history must route onto roads, render canvas ribbon, anchor dots, and a complete simulated legend.
     await page.locator('amap-overview button.entity-row[data-entity-id="person.suqing"]').click();
     const timeline = page.locator("amap-timeline");
-    const snapBtn = timeline.locator('button[data-action="timeline-road-snap"]');
     await expect(timeline.locator('[data-timeline-status="ready"]')).toBeVisible();
     const segGroup = timeline.locator('.seg[role="radiogroup"]');
     await expect(segGroup.locator("button[data-hours]")).toHaveCount(4);
-    await expect(segGroup.locator('button[data-action="timeline-road-snap"]')).toHaveCount(0);
+    await expect(timeline.locator('button[data-action="timeline-road-snap"]')).toHaveCount(0);
     await expect(segGroup.locator('button[data-action="timeline-follow"]')).toHaveCount(0);
     const tgsGroup = timeline.locator(".tgs");
-    await expect(tgsGroup.locator('button[data-action="timeline-road-snap"]')).toHaveCount(1);
+    await expect(tgsGroup.locator('button[data-action="timeline-road-snap"]')).toHaveCount(0);
     await expect(tgsGroup.locator('button[data-action="timeline-follow"]')).toHaveCount(1);
-    await expect(snapBtn).toBeVisible();
-    await expect(snapBtn).toHaveText("贴路");
-    await expect(snapBtn).toHaveAttribute("aria-pressed", "true");
-    await expect(snapBtn).toHaveClass(/\bon\b/);
     await page.waitForFunction(() => {
       const win = window as unknown as { __AMAP_TELEMETRY__: MockAmapTelemetry };
       return win.__AMAP_TELEMETRY__.drivingCalls.length > 0;
@@ -289,7 +307,6 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
 
     await page.locator('amap-overview button[data-action="back"]').click();
     await page.locator('amap-overview button.entity-row[data-entity-id="person.suqing"]').click();
-    await expect(snapBtn).toHaveText("贴路");
     await page.waitForFunction(
       (prevCount) => {
         const win = window as unknown as { __AMAP_TELEMETRY__: MockAmapTelemetry };
@@ -304,19 +321,9 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     expect(callCountAfterSnap).toBeGreaterThan(sparseDriveCount);
     expect(snappedTelemetry.loadedPlugins).toContain("AMap.Driving");
 
-    // Set the switch off for the raw track, then on for a cache hit with zero new calls.
-    await snapBtn.click();
-    await expect(snapBtn).toHaveText("贴路");
-    await expect(snapBtn).toHaveAttribute("aria-pressed", "false");
-    await expect(snapBtn).not.toHaveClass(/\bon\b/);
-    await expect(timeline.locator("[data-timeline-confidence]")).toHaveCount(0);
-    const rawLegend = timeline.locator('[data-timeline-legend="raw"]');
-    await expect(rawLegend).toBeVisible();
-    await expect(rawLegend).toContainText("时间 早→晚");
-    await snapBtn.click();
-    await expect(snapBtn).toHaveText("贴路");
-    await expect(snapBtn).toHaveAttribute("aria-pressed", "true");
-    await expect(snapBtn).toHaveClass(/\bon\b/);
+    // Re-open the entity detail to verify cached road-snap reuse with zero new Driving calls.
+    await page.locator('amap-overview button[data-action="back"]').click();
+    await page.locator('amap-overview button.entity-row[data-entity-id="person.suqing"]').click();
     await expect(timeline.locator("[data-timeline-confidence]")).toBeVisible();
     await page.waitForTimeout(80);
     expect((await getTelemetry(page)).drivingCalls.length).toBe(callCountAfterSnap);

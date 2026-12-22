@@ -120,6 +120,7 @@ interface RawLoopInterval {
   u: number;
   v: number;
   tight?: boolean;
+  wide?: boolean;
 }
 
 const ll = (p: HistoryTrackPoint): Coord => [p.gcjLng, p.gcjLat];
@@ -933,6 +934,148 @@ function projectAnchorsMonotonic(
   return { ax, ay, projS, projIdx };
 }
 
+function buildCumulativeTurn(samples: PolySample[], minChordM: number, reverse = false): number[] {
+  const n = samples.length;
+  const out = new Array<number>(n).fill(0);
+  if (n < 2) {
+    return out;
+  }
+  let anchorIdx = reverse ? n - 1 : 0;
+  let hasLast = false;
+  let lx = 0;
+  let ly = 0;
+  let acc = 0;
+  const step = reverse ? -1 : 1;
+  for (let i = anchorIdx + step; i >= 0 && i < n; i += step) {
+    const dx = samples[i]!.x - samples[anchorIdx]!.x;
+    const dy = samples[i]!.y - samples[anchorIdx]!.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= minChordM) {
+      const ux = dx / dist;
+      const uy = dy / dist;
+      if (hasLast) {
+        acc += Math.acos(clamp(lx * ux + ly * uy, -1, 1));
+      }
+      lx = ux;
+      ly = uy;
+      hasLast = true;
+      anchorIdx = i;
+    }
+    out[i] = acc;
+  }
+  return out;
+}
+
+function trimTerminalViaductCoils(coords: Coord[], rawCh: HistoryTrackPoint[]): Coord[] {
+  let out = coords;
+  const minTurnRad = (300 * Math.PI) / 180;
+  const sp0 = samplePolyline(out);
+  if (!sp0 || sp0.totalLen < 450 || rawCh.length < 2) {
+    return coords;
+  }
+  const startProj = projectAnchorsMonotonic(rawCh, sp0).projS;
+  const origin = rawCh[0]!;
+  const startRef = rawCh.find((anchor) => ptDist(origin, anchor) >= 220);
+  if (startRef) {
+    const mLng = planeScale(origin.gcjLat);
+    const rx = (startRef.gcjLng - origin.gcjLng) * mLng;
+    const ry = (startRef.gcjLat - origin.gcjLat) * M_LAT;
+    const rLen = Math.hypot(rx, ry);
+    if (rLen > 1e-3) {
+      const ux = rx / rLen;
+      const uy = ry / rLen;
+      const prefixTurn = buildCumulativeTurn(sp0.samples, 25);
+      const sLimit = Math.min(1800, sp0.totalLen - 180, rawCh.length >= 3 ? Math.max(0, startProj[1]! - 80) : sp0.totalLen * 0.6);
+      let backM = 0;
+      let startCut: number | null = null;
+      for (let w = 1; w < sp0.samples.length; w += 1) {
+        const prev = sp0.samples[w - 1]!;
+        if (prev.tx * ux + prev.ty * uy < -0.25) {
+          backM += sp0.samples[w]!.s - prev.s;
+        }
+        const cur = sp0.samples[w]!;
+        if (cur.s > sLimit) {
+          break;
+        }
+        if (
+          cur.s >= 260 &&
+          prefixTurn[w]! >= minTurnRad &&
+          cur.s / Math.max(1, pDist(out[0]!, [cur.lng, cur.lat])) >= 2.35 &&
+          backM >= 120 &&
+          pDist(ll(origin), [cur.lng, cur.lat]) <= 360 &&
+          cur.tx * ux + cur.ty * uy >= 0.45
+        ) {
+          startCut = cur.s;
+        }
+      }
+      if (startCut !== null) {
+        const trimmed = suffixFromArc(out, sp0.cum, startCut);
+        if (trimmed.length >= 2) {
+          out = trimmed;
+        }
+      }
+    }
+  }
+  const sp1 = out === coords ? sp0 : samplePolyline(out);
+  if (!sp1 || sp1.totalLen < 450) {
+    return out;
+  }
+  const endProj = out === coords ? startProj : projectAnchorsMonotonic(rawCh, sp1).projS;
+  const dest = rawCh[rawCh.length - 1]!;
+  let endRef: HistoryTrackPoint | undefined;
+  for (let i = rawCh.length - 1; i >= 0; i -= 1) {
+    if (ptDist(rawCh[i]!, dest) >= 220) {
+      endRef = rawCh[i];
+      break;
+    }
+  }
+  if (endRef) {
+    const mLng = planeScale(dest.gcjLat);
+    const rx = (dest.gcjLng - endRef.gcjLng) * mLng;
+    const ry = (dest.gcjLat - endRef.gcjLat) * M_LAT;
+    const rLen = Math.hypot(rx, ry);
+    if (rLen > 1e-3) {
+      const ux = rx / rLen;
+      const uy = ry / rLen;
+      const suffixTurn = buildCumulativeTurn(sp1.samples, 25, true);
+      const sMin = Math.max(
+        180,
+        sp1.totalLen - 1800,
+        rawCh.length >= 3 ? endProj[rawCh.length - 2]! + 80 : sp1.totalLen * 0.4,
+      );
+      let backM = 0;
+      let endCut: number | null = null;
+      for (let w = sp1.samples.length - 2; w >= 0; w -= 1) {
+        const cur = sp1.samples[w]!;
+        if (cur.tx * ux + cur.ty * uy < -0.25) {
+          backM += sp1.samples[w + 1]!.s - cur.s;
+        }
+        if (cur.s < sMin) {
+          break;
+        }
+        const tailLen = sp1.totalLen - cur.s;
+        if (
+          tailLen >= 260 &&
+          suffixTurn[w]! >= minTurnRad &&
+          tailLen / Math.max(1, pDist(out[out.length - 1]!, [cur.lng, cur.lat])) >= 2.35 &&
+          backM >= 120 &&
+          pDist(ll(dest), [cur.lng, cur.lat]) <= 360 &&
+          cur.tx * ux + cur.ty * uy >= 0.45
+        ) {
+          endCut = cur.s;
+        }
+      }
+      if (endCut !== null) {
+        const trimmed = prefixToArc(out, sp1.cum, endCut);
+        if (trimmed.length >= 2) {
+          out = trimmed;
+        }
+      }
+    }
+  }
+  return out;
+}
+
 function buildBackwardPrefix(
   rawCh: HistoryTrackPoint[],
   sp: SampledPoly,
@@ -943,23 +1086,43 @@ function buildBackwardPrefix(
   const { samples } = sp;
   const n = samples.length;
   const prefixBack = new Array<number>(n).fill(0);
-  if (rawCh.length < 3) {
+  const m = rawCh.length;
+  if (m < 2) {
     return prefixBack;
   }
   const flowX = new Array<number>(n).fill(0);
   const flowY = new Array<number>(n).fill(0);
   const flowSpan = new Array<number>(n).fill(Infinity);
-  for (let k = 1; k < rawCh.length - 1; k += 1) {
+  const seedEdge = (k0: number, k1: number, i0: number, i1: number) => {
+    const spanX = ax[k1]! - ax[k0]!;
+    const spanY = ay[k1]! - ay[k0]!;
+    const spanLen = Math.hypot(spanX, spanY);
+    if (spanLen < 250) {
+      return;
+    }
+    const ux = spanX / spanLen;
+    const uy = spanY / spanLen;
+    for (let i = i0; i <= i1; i += 1) {
+      if (spanLen < flowSpan[i]!) {
+        flowSpan[i] = spanLen;
+        flowX[i] = ux;
+        flowY[i] = uy;
+      }
+    }
+  };
+  seedEdge(0, 1, 0, projIdx[1]!);
+  seedEdge(m - 2, m - 1, projIdx[m - 2]!, n - 1);
+  for (let k = 1; k < m - 1; k += 1) {
     let kPrev = k - 1;
     let kNext = k + 1;
     while (
       Math.hypot(ax[kNext]! - ax[kPrev]!, ay[kNext]! - ay[kPrev]!) < 350 &&
-      (kPrev > 0 || kNext < rawCh.length - 1)
+      (kPrev > 0 || kNext < m - 1)
     ) {
       if (kPrev > 0) {
         kPrev -= 1;
       }
-      if (Math.hypot(ax[kNext]! - ax[kPrev]!, ay[kNext]! - ay[kPrev]!) < 350 && kNext < rawCh.length - 1) {
+      if (Math.hypot(ax[kNext]! - ax[kPrev]!, ay[kNext]! - ay[kPrev]!) < 350 && kNext < m - 1) {
         kNext += 1;
       }
     }
@@ -1085,6 +1248,7 @@ export function findUnsupportedLoopEnvelopes(
   const n = samples.length;
   const { ax, ay, projS, projIdx } = projectAnchorsMonotonic(rawCh, sp);
   const prefixBack = allowWiderNeck ? buildBackwardPrefix(rawCh, sp, ax, ay, projIdx) : [];
+  const prefixTurn = allowWiderNeck ? buildCumulativeTurn(samples, 20) : [];
   const candidates: RawLoopInterval[] = [];
   const exemptCloverleafs: LoopEnvelope[] = [];
 
@@ -1128,13 +1292,15 @@ export function findUnsupportedLoopEnvelopes(
     return maxExc <= 185;
   };
 
+  const cellRadius = allowWiderNeck ? 2 : 1;
+  const minPretzelTurnRad = (310 * Math.PI) / 180;
   for (let u = 0; u < n; u += 1) {
     const su = samples[u]!;
     const cx = Math.floor(su.x / cellM);
     const cy = Math.floor(su.y / cellM);
     const nearby: number[] = [];
-    for (let dx = -1; dx <= 1; dx += 1) {
-      for (let dy = -1; dy <= 1; dy += 1) {
+    for (let dx = -cellRadius; dx <= cellRadius; dx += 1) {
+      for (let dy = -cellRadius; dy <= cellRadius; dy += 1) {
         const bucket = grid.get(cellKey(cx + dx, cy + dy));
         if (bucket) {
           for (const v of bucket) {
@@ -1206,12 +1372,24 @@ export function findUnsupportedLoopEnvelopes(
         tightBest = { u, v, tight: true };
         lastTightV = v;
       }
-      // 3. Detect wider block loops that travel backward against observed anchor flow.
-      if (allowWiderNeck && chord <= 160 && ds >= Math.max(320, chord * 4.5) && prefixBack[v]! - prefixBack[u]! >= 180) {
+      // 3. Detect wider block loops and S-pretzel coils that reverse against anchor flow.
+      const isWide =
+        allowWiderNeck &&
+        chord <= 160 &&
+        ds >= Math.max(320, chord * 4.5) &&
+        prefixBack[v]! - prefixBack[u]! >= 180;
+      const isPretzel =
+        allowWiderNeck &&
+        chord <= 260 &&
+        ds >= Math.max(360, chord * 3.0) &&
+        ds <= 3000 &&
+        prefixTurn[v]! - prefixTurn[u]! >= minPretzelTurnRad &&
+        prefixBack[v]! - prefixBack[u]! >= 140;
+      if (isWide || isPretzel) {
         if (lastWideV >= 0 && v - lastWideV > 3) {
           flushWide();
         }
-        wideBest = { u, v };
+        wideBest = { u, v, wide: true };
         lastWideV = v;
       }
     }
@@ -1224,11 +1402,18 @@ export function findUnsupportedLoopEnvelopes(
   for (const cand of candidates) {
     const sA = samples[cand.u]!.s;
     const sB = samples[cand.v]!.s;
-    // Skip near-closed/antiparallel pairs shifted around an exempt cloverleaf crossing.
+    // Skip near-closed, antiparallel, and wide pairs around an exempt cloverleaf crossing.
     if (
-      cand.tight &&
-      sB - sA <= 700 &&
-      exemptCloverleafs.some((cl) => cl.sA - 120 <= sA && sA <= cl.sA + 80 && cl.sB - 80 <= sB && sB <= cl.sB + 120)
+      (cand.tight || cand.wide) &&
+      exemptCloverleafs.some((cl) =>
+        cand.tight
+          ? sB - sA <= 700 && cl.sA - 120 <= sA && sA <= cl.sA + 80 && cl.sB - 80 <= sB && sB <= cl.sB + 120
+          : sB - sA <= cl.sB - cl.sA + 380 &&
+            cl.sA - 200 <= sA &&
+            sA <= cl.sA + 80 &&
+            cl.sB - 80 <= sB &&
+            sB <= cl.sB + 200,
+      )
     ) {
       continue;
     }
@@ -1314,7 +1499,7 @@ function pickBestRoute(
   maxCrossM: number,
   historicalSamples: CorridorSample[],
   prevEndHeadingRad: number | null,
-  allowWiderNeck = rawCh.length >= 3,
+  allowWiderNeck = rawCh.length >= 2,
 ): Coord[] {
   const valid = candidates
     .map((cand, rank) => ({ cand, rank }))
@@ -1518,11 +1703,12 @@ async function healSyntheticLoops(
   historicalSamples: CorridorSample[],
   proxyCtx: ProxyFetchCtx | null,
 ): Promise<Coord[]> {
-  let coords = dedupeCoords(initialCoords);
+  let coords = trimTerminalViaductCoils(dedupeCoords(initialCoords), rawCh);
+  const leastDistPolicy = amap.DrivingPolicy?.LEAST_DISTANCE ?? 2;
   const multiPolicy = amap.DrivingPolicy?.MULTI_POLICIES ?? 5;
   const leastTimePolicy = amap.DrivingPolicy?.LEAST_TIME ?? 0;
   const attempted = new Set<string>();
-  for (let pass = 0; pass < 3; pass += 1) {
+  for (let pass = 0; pass < 5; pass += 1) {
     if (coords.length < 2) {
       break;
     }
@@ -1547,6 +1733,8 @@ async function healSyntheticLoops(
       break;
     }
     attempted.add(envKey);
+    const envSpan = env.sB - env.sA;
+    const maxRemainingLoopMeters = Math.max(0, curLoopMeters - envSpan * 0.65);
     const cum = computeCumArc(coords);
     const totalLen = cum[cum.length - 1]!;
     // 1. Trim a wrong-carriageway U-turn stem at the start without extra API calls.
@@ -1573,18 +1761,26 @@ async function healSyntheticLoops(
     }
     // 3. Bridge a mid-route loop with a zero-waypoint AMap.Driving road route.
     let healed = false;
-    for (const padM of [280, 560]) {
-      const sPre = env.sA > 90 ? Math.max(Math.min(75, env.sA * 0.5), env.sA - padM) : 0;
-      const sPost =
-        totalLen - env.sB > 90
+    const policies: Array<{ policy: number; prefix: string; fallbackOnly?: boolean }> = [
+      { policy: leastDistPolicy, prefix: "driving9-heal-ld" },
+      { policy: multiPolicy, prefix: "driving9-heal" },
+      { policy: leastTimePolicy, prefix: "driving9-heal-lt", fallbackOnly: true },
+    ];
+    for (const padM of [280, 680, 1350]) {
+      const escapeStart = padM >= 1350 && env.sA <= padM;
+      const escapeEnd = padM >= 1350 && totalLen - env.sB <= padM;
+      const sPre = escapeStart ? 0 : env.sA > 90 ? Math.max(Math.min(75, env.sA * 0.5), env.sA - padM) : 0;
+      const sPost = escapeEnd
+        ? totalLen
+        : totalLen - env.sB > 90
           ? Math.min(totalLen - Math.min(75, (totalLen - env.sB) * 0.5), env.sB + padM)
           : totalLen;
       const spanLen = sPost - sPre;
       if (spanLen < 160) {
         continue;
       }
-      const pPre = pointAtArc(coords, cum, sPre);
-      const pPost = pointAtArc(coords, cum, sPost);
+      const pPre = escapeStart ? ll(rawCh[0]!) : pointAtArc(coords, cum, sPre);
+      const pPost = escapeEnd ? ll(rawCh[rawCh.length - 1]!) : pointAtArc(coords, cum, sPost);
       const hPre = headingAtArc(coords, cum, sPre);
       const hPost = headingAtArc(coords, cum, sPost);
       const base = rawCh[0]!;
@@ -1594,48 +1790,56 @@ async function healSyntheticLoops(
         mkTrackPt(t0, pPre[0], pPre[1], { ...base, ...(hPre !== null ? { headingRad: hPre } : {}) }),
         mkTrackPt(t1, pPost[0], pPost[1], { ...base, ...(hPost !== null ? { headingRad: hPost } : {}) }),
       ];
-      let bridge = await callDrivingCandidates(
-        amap,
-        req,
-        cacheKeyCoords("driving9-heal", [pPre, pPost]),
-        bridgeAnchors,
-        [],
-        multiPolicy,
-        historicalSamples,
-        hPre,
-        proxyCtx,
-      );
-      if (bridge.length < 2) {
-        bridge = await callDrivingCandidates(
+      let anyReturnedCoords = false;
+      for (const attempt of policies) {
+        if (attempt.fallbackOnly && anyReturnedCoords) {
+          continue;
+        }
+        const bridge = await callDrivingCandidates(
           amap,
           req,
-          cacheKeyCoords("driving9-heal-lt", [pPre, pPost]),
+          cacheKeyCoords(attempt.prefix, [pPre, pPost]),
           bridgeAnchors,
           [],
-          leastTimePolicy,
+          attempt.policy,
           historicalSamples,
           hPre,
           proxyCtx,
         );
+        if (bridge.length < 2) {
+          continue;
+        }
+        anyReturnedCoords = true;
+        const bLen = pathDist(bridge);
+        const startOk = sPre > 0 ? pDist(bridge[0]!, pPre) <= 55 : pDist(bridge[0]!, ll(rawCh[0]!)) <= 450;
+        const endOk = sPost < totalLen
+          ? pDist(bridge[bridge.length - 1]!, pPost) <= 55
+          : pDist(bridge[bridge.length - 1]!, ll(rawCh[rawCh.length - 1]!)) <= 450;
+        if (
+          !startOk ||
+          !endOk ||
+          bLen >= spanLen - 120 ||
+          bLen > spanLen * 0.86 ||
+          measureUnsupportedLoopMeters(bridge, bridgeAnchors, false) >= 160
+        ) {
+          continue;
+        }
+        let spliced = dedupeCoords([
+          ...(sPre > 0 ? prefixToArc(coords, cum, sPre) : []),
+          ...bridge,
+          ...(sPost < totalLen ? suffixFromArc(coords, cum, sPost) : []),
+        ]);
+        if (sPre === 0 || sPost === totalLen) {
+          spliced = trimTerminalViaductCoils(spliced, rawCh);
+        }
+        if (spliced.length >= 2 && measureUnsupportedLoopMeters(spliced, rawCh, allowWiderNeck) <= maxRemainingLoopMeters) {
+          coords = sPre === 0 || sPost === totalLen ? spliced : trimTerminalViaductCoils(spliced, rawCh);
+          attempted.clear();
+          healed = true;
+          break;
+        }
       }
-      if (bridge.length < 2) {
-        continue;
-      }
-      const bLen = pathDist(bridge);
-      if (
-        pDist(bridge[0]!, pPre) > 45 ||
-        pDist(bridge[bridge.length - 1]!, pPost) > 45 ||
-        bLen >= spanLen - 140 ||
-        bLen > spanLen * 0.85 ||
-        measureUnsupportedLoopMeters(bridge, bridgeAnchors, false) >= 160
-      ) {
-        continue;
-      }
-      const spliced = dedupeCoords([...prefixToArc(coords, cum, sPre), ...bridge, ...suffixFromArc(coords, cum, sPost)]);
-      if (spliced.length >= 2 && measureUnsupportedLoopMeters(spliced, rawCh, allowWiderNeck) < curLoopMeters * 0.3) {
-        coords = spliced;
-        attempted.clear();
-        healed = true;
+      if (healed) {
         break;
       }
     }
@@ -1649,7 +1853,7 @@ async function healSyntheticLoops(
     const hB = headingAtArc(coords, cum, env.sB);
     if (pDist(pA, pB) <= 15 && hA !== null && hB !== null && Math.cos(hA - hB) >= 0.82) {
       const snipped = dedupeCoords([...prefixToArc(coords, cum, env.sA), ...suffixFromArc(coords, cum, env.sB).slice(1)]);
-      if (snipped.length >= 2 && measureUnsupportedLoopMeters(snipped, rawCh, allowWiderNeck) < curLoopMeters * 0.3) {
+      if (snipped.length >= 2 && measureUnsupportedLoopMeters(snipped, rawCh, allowWiderNeck) <= maxRemainingLoopMeters) {
         coords = snipped;
         attempted.clear();
       }
@@ -1682,9 +1886,10 @@ async function runDrive(
     const o = rawCh[0]!;
     const d = rawCh[rawCh.length - 1]!;
     const chunkPrevHeading = prevEndHeadingRad;
-    const cDirect = await callDrivingCandidates(amap, req, cacheKey("driving9", [o, d]), rawCh, [], multiPolicy, historicalSamples, chunkPrevHeading, proxyCtx);
+    const cDirectRaw = await callDrivingCandidates(amap, req, cacheKey("driving9", [o, d]), rawCh, [], multiPolicy, historicalSamples, chunkPrevHeading, proxyCtx);
+    const cDirect = cDirectRaw.length >= 2 ? trimTerminalViaductCoils(cDirectRaw, rawCh) : cDirectRaw;
     const viaSpecs = selectMacroViaSpecs(rawCh, cDirect);
-    const allowWider = viaSpecs.length > 0 || rawCh.length >= 3;
+    const allowWider = viaSpecs.length > 0 || rawCh.length >= 2;
     let c = cDirect;
     let cVia: Coord[] = [];
     let healedVia = false;
@@ -1702,6 +1907,7 @@ async function runDrive(
         proxyCtx,
       );
       if (cVia.length >= 2) {
+        cVia = trimTerminalViaductCoils(cVia, rawCh);
         const viaLoopM = measureUnsupportedLoopMeters(cVia, rawCh, true);
         if (viaLoopM >= 160) {
           const envs = findUnsupportedLoopEnvelopes(cVia, rawCh, true);
@@ -1724,7 +1930,7 @@ async function runDrive(
           const differs =
             retryWps.length !== wps.length || retryWps.some((wp, idx) => pDist(wp, wps[idx]!) > 1);
           if (touched && retryWps.length > 0 && differs) {
-            const cRetry = await callDrivingCandidates(
+            const cRetryRaw = await callDrivingCandidates(
               amap,
               req,
               cacheKeyCoords("driving9-via", [ll(o), ...retryWps, ll(d)]),
@@ -1735,6 +1941,7 @@ async function runDrive(
               chunkPrevHeading,
               proxyCtx,
             );
+            const cRetry = cRetryRaw.length >= 2 ? trimTerminalViaductCoils(cRetryRaw, rawCh) : cRetryRaw;
             if (cRetry.length >= 2) {
               const retryLoopM = measureUnsupportedLoopMeters(cRetry, rawCh, true);
               if (
@@ -1775,6 +1982,7 @@ async function runDrive(
             stitchedRaw = [];
             return;
           }
+          stitchedCoords = trimTerminalViaductCoils(stitchedCoords, stitchedRaw);
           if (measureUnsupportedLoopMeters(stitchedCoords, stitchedRaw, true) >= 160) {
             stitchedCoords = await healSyntheticLoops(amap, req, stitchedRaw, stitchedCoords, true, historicalSamples, proxyCtx);
           }
@@ -1813,8 +2021,11 @@ async function runDrive(
         continue;
       }
     }
-    if (!healedVia && c.length >= 2 && measureUnsupportedLoopMeters(c, rawCh, allowWider) >= 160) {
-      c = await healSyntheticLoops(amap, req, rawCh, c, allowWider, historicalSamples, proxyCtx);
+    if (!healedVia && c.length >= 2) {
+      c = trimTerminalViaductCoils(c, rawCh);
+      if (measureUnsupportedLoopMeters(c, rawCh, allowWider) >= 160) {
+        c = await healSyntheticLoops(amap, req, rawCh, c, allowWider, historicalSamples, proxyCtx);
+      }
     }
     const ok = passesFidelityGate(rawCh, c, 220);
     matched ||= ok;

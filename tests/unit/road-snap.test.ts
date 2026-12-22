@@ -62,7 +62,7 @@ function createRoadMock(
     drivingNoRoadsWithWaypoints?: boolean;
     drivingNoRoadsMultiPolicy?: boolean;
     walkingEmpty?: boolean;
-    drivingPath?: (pts: [number, number][]) => [number, number][];
+    drivingPath?: (pts: [number, number][], policy?: number) => [number, number][];
     drivingRoutes?: (
       pts: [number, number][],
     ) => Array<{ distance?: number; time?: number; path: [number, number][]; polyline?: string }>;
@@ -131,7 +131,7 @@ function createRoadMock(
         return;
       }
       if (opts.drivingPath) {
-        cb("complete", { routes: [{ steps: [{ path: opts.drivingPath([origin, ...waypoints, dest]) }] }] });
+        cb("complete", { routes: [{ steps: [{ path: opts.drivingPath([origin, ...waypoints, dest], this._policy) }] }] });
         return;
       }
       if (opts.detour) {
@@ -176,7 +176,7 @@ function createRoadMock(
   const amap = {
     Driving,
     ...(opts.drivingPolicyValue !== undefined
-      ? { DrivingPolicy: { MULTI_POLICIES: opts.drivingPolicyValue, LEAST_TIME: 0 } }
+      ? { DrivingPolicy: { MULTI_POLICIES: opts.drivingPolicyValue, LEAST_TIME: 0, LEAST_DISTANCE: 2 } }
       : {}),
     Walking,
     GraspRoad,
@@ -906,7 +906,7 @@ describe("RoadSnapService", () => {
   });
 
   it("uses package-versioned cache key, keeps v5 budget key, and recovers from JSONP script-block events through direct proxy fetch", async () => {
-    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.7.3");
+    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.7.4");
     expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe(`ha-amap-card:road-snap-cache:v${pkg.version}`);
     expect(ROAD_SNAP_BUDGET_STORAGE_KEY).toBe("ha-amap-card:road-snap-budget:v5");
 
@@ -1414,5 +1414,181 @@ describe("RoadSnapService", () => {
     expect(mockClover.drivingCalls).toHaveLength(1);
     expect(resClover!.points.length).toBeGreaterThanOrEqual(cloverPath.length - 1);
     expect(Math.max(...resClover!.points.map((p) => (p.gcjLat - 39.9) * mLat))).toBeGreaterThanOrEqual(125);
+  });
+
+  it("removes a terminal viaduct S-coil and heals a downstream expressway U-turn through LEAST_DISTANCE", async () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const xy = (x: number, y: number): [number, number] => [116.3 + x / mLng, 39.9 + y / mLat];
+    const fromM = (ts: number, x: number, y: number) => pt(ts, ...xy(x, y), { gpsAccuracy: 15 });
+
+    // Synthetic route near 116.3, 39.9: origin S-coil (~450 deg, 920 m, > 200 m west) then eastbound expressway
+    // with a 1,900 m opposite-direction U-turn detour.
+    const anchors = [
+      fromM(t0, 0, 0),
+      fromM(t0 + 120_000, 1400, 0),
+      fromM(t0 + 240_000, 3200, 0),
+    ];
+    const sCoil: [number, number][] = [
+      xy(0, 0),
+      xy(-120, 0),
+      xy(-120, 120),
+      xy(80, 120),
+      xy(80, 220),
+      xy(-120, 220),
+      xy(-120, 100),
+      xy(120, 100),
+      xy(120, 0),
+    ];
+    const uTurnDetour: [number, number][] = [
+      xy(1200, 0),
+      xy(1850, 0),
+      xy(1850, 160),
+      xy(1200, 160),
+      xy(1200, 0),
+      xy(1640, 0),
+    ];
+    const multiRoute: [number, number][] = [...sCoil, xy(600, 0), ...uTurnDetour, xy(3200, 0)];
+    const directRampMid = xy(1420, 0);
+
+    const leg: HistoryTripLeg = {
+      index: 0,
+      startMs: anchors[0]!.timestampMs,
+      endMs: anchors[2]!.timestampMs,
+      distanceMeters: 3200,
+      anchors,
+      points: fitCentripetalTrack(anchors),
+    };
+    const mock = createRoadMock({
+      drivingPolicyValue: 5,
+      drivingPath: (pts, policy) => {
+        const origX = (pts[0]![0] - 116.3) * mLng;
+        const destX = (pts[pts.length - 1]![0] - 116.3) * mLng;
+        if (origX > 400 && destX < 2800) {
+          return policy === 2 ? [pts[0]!, directRampMid, pts[pts.length - 1]!] : [pts[0]!, ...uTurnDetour, pts[pts.length - 1]!];
+        }
+        return multiRoute;
+      },
+    });
+    const svc = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [res] = await svc.snapLegs({ legs: [leg], enableRoadSnap: true, amap: mock.amap });
+    const coords = res!.points.map((p): [number, number] => [p.gcjLng, p.gcjLat]);
+    expect(mock.drivingCalls.some((c) => c.policy === 2)).toBe(true);
+    expect(Math.min(...coords.map(([lng]) => (lng - 116.3) * mLng))).toBeGreaterThanOrEqual(80);
+    expect(Math.max(...coords.map(([, lat]) => (lat - 39.9) * mLat))).toBeLessThanOrEqual(20);
+    expect(measureUnsupportedLoopMeters(coords, anchors, true)).toBe(0);
+    expect(
+      coords.some(([lng, lat]) => haversineDistanceMeters(lng, lat, directRampMid[0], directRampMid[1]) < 5),
+    ).toBe(true);
+  });
+
+  it("heals two independent mid-route loops and escapes a trapped 1 km origin slip-road at padM 1350", async () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const xy = (x: number, y: number): [number, number] => [116.3 + x / mLng, 39.9 + y / mLat];
+    const fromM = (ts: number, x: number, y: number) => pt(ts, ...xy(x, y), { gpsAccuracy: 15 });
+
+    // 1. Two independent figure-8 loops (1,100 m + 1,500 m) on one eastbound chunk both heal sequentially.
+    const twoLoopAnchors = [
+      fromM(t0, 0, 0),
+      fromM(t0 + 120_000, 2000, 0),
+      fromM(t0 + 240_000, 4200, 0),
+    ];
+    const loopA: [number, number][] = [
+      xy(900, 0),
+      xy(1250, 0),
+      xy(1250, 200),
+      xy(900, 200),
+      xy(900, 0),
+    ];
+    const loopB: [number, number][] = [
+      xy(2600, 0),
+      xy(3050, 0),
+      xy(3050, 300),
+      xy(2600, 300),
+      xy(2600, 0),
+    ];
+    const twoLoopPath: [number, number][] = [xy(0, 0), ...loopA, xy(2000, 0), ...loopB, xy(4200, 0)];
+    const twoLoopLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: twoLoopAnchors[0]!.timestampMs,
+      endMs: twoLoopAnchors[2]!.timestampMs,
+      distanceMeters: 4200,
+      anchors: twoLoopAnchors,
+      points: fitCentripetalTrack(twoLoopAnchors),
+    };
+    const mockTwoLoop = createRoadMock({
+      drivingPolicyValue: 5,
+      drivingPath: (pts, policy) => {
+        const origX = (pts[0]![0] - 116.3) * mLng;
+        const destX = (pts[pts.length - 1]![0] - 116.3) * mLng;
+        if (policy === 2 && origX > 100 && destX < 4100) {
+          return [pts[0]!, pts[pts.length - 1]!];
+        }
+        return twoLoopPath;
+      },
+    });
+    const svcTwoLoop = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [resTwoLoop] = await svcTwoLoop.snapLegs({ legs: [twoLoopLeg], enableRoadSnap: true, amap: mockTwoLoop.amap });
+    const twoLoopCoords = resTwoLoop!.points.map((p): [number, number] => [p.gcjLng, p.gcjLat]);
+    expect(measureUnsupportedLoopMeters(twoLoopCoords, twoLoopAnchors, true)).toBe(0);
+    expect(Math.max(...twoLoopCoords.map(([, lat]) => (lat - 39.9) * mLat))).toBeLessThanOrEqual(20);
+    expect(mockTwoLoop.drivingCalls.filter((c) => c.policy === 2).length).toBeGreaterThanOrEqual(2);
+
+    // 2. Barrier-trapped 1,000 m origin slip-road: 280 m and 680 m bridges stay inside the loop; 1,350 m escapes.
+    const trapAnchors = [
+      fromM(t0, 0, 0),
+      fromM(t0 + 120_000, 1400, 0),
+      fromM(t0 + 240_000, 3200, 0),
+    ];
+    const trapLoop: [number, number][] = [
+      xy(1000, 0),
+      xy(1350, 0),
+      xy(1350, 220),
+      xy(1000, 220),
+      xy(1000, 0),
+    ];
+    const trapPath: [number, number][] = [xy(0, 0), ...trapLoop, xy(3200, 0)];
+    const escapeMid = xy(1150, 0);
+    const trapLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: trapAnchors[0]!.timestampMs,
+      endMs: trapAnchors[2]!.timestampMs,
+      distanceMeters: 3200,
+      anchors: trapAnchors,
+      points: fitCentripetalTrack(trapAnchors),
+    };
+    const mockTrap = createRoadMock({
+      drivingPolicyValue: 5,
+      drivingPath: (pts) => {
+        const origX = (pts[0]![0] - 116.3) * mLng;
+        const destX = (pts[pts.length - 1]![0] - 116.3) * mLng;
+        if (Math.abs(origX) < 5 && Math.abs(destX - 3200) < 5) {
+          return trapPath;
+        }
+        if (Math.abs(origX) < 5 && destX < 3200) {
+          return [pts[0]!, escapeMid, pts[pts.length - 1]!];
+        }
+        // Shorter 280 m / 680 m bridges remain trapped and return the loop.
+        return [pts[0]!, ...trapLoop, pts[pts.length - 1]!];
+      },
+    });
+    const svcTrap = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [resTrap] = await svcTrap.snapLegs({ legs: [trapLeg], enableRoadSnap: true, amap: mockTrap.amap });
+    const trapCoords = resTrap!.points.map((p): [number, number] => [p.gcjLng, p.gcjLat]);
+    expect(measureUnsupportedLoopMeters(trapCoords, trapAnchors, true)).toBe(0);
+    expect(
+      trapCoords.some(([lng, lat]) => haversineDistanceMeters(lng, lat, escapeMid[0], escapeMid[1]) < 5),
+    ).toBe(true);
+    expect(
+      mockTrap.drivingCalls.some(
+        (c) =>
+          c.policy === 2 &&
+          Math.abs(((c.origin as [number, number])[0] - 116.3) * mLng) < 5 &&
+          ((c.dest as [number, number])[0] - 116.3) * mLng < 3200,
+      ),
+    ).toBe(true);
   });
 });

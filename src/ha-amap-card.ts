@@ -39,7 +39,7 @@ import {
   HA_AMAP_GRID_OPTIONS,
   normalizeConfig,
 } from "./config/schema";
-import { CorridorMemoryCache } from "./data/corridor-memory";
+import { CorridorMemoryCache, type EntityPriorContext } from "./data/corridor-memory";
 import { parseEntities, type ParsedEntitiesSnapshot } from "./data/entities";
 import {
   fetchIntegrationConfig,
@@ -51,6 +51,7 @@ import {
   buildLegTrackSegments,
   computeTrackConfidenceSummary,
   fetchEntityHistory,
+  interpolateTrackAtTime,
   reassembleTrackPoints,
   type HistoryTrackPoint,
   type HistoryTripLeg,
@@ -150,7 +151,6 @@ export class HaAmapCard extends LitElement {
     _he: { state: true },
     _hp: { state: true },
     _za: { state: true },
-    _rsOn: { state: true },
     _rsLd: { state: true },
     _tCf: { state: true },
     _fKey: { state: true },
@@ -224,7 +224,6 @@ export class HaAmapCard extends LitElement {
   private _rp: HistoryTrackPoint[] = [];
   private _rl: HistoryTripLeg[] = [];
   private _sl: HistoryTripLeg[] | null = null;
-  private _rsOn = true;
   private _rsLd = false;
   private _tCf: TrackConfidenceSummary | null = null;
   private _fLeg: number | null = null;
@@ -295,7 +294,7 @@ export class HaAmapCard extends LitElement {
           this._aFit(true);
           if (this._sel && this._hp.length >= 2 && this._snap.allById.get(this._sel)?.domain !== "zone") {
             this._updTrack(false);
-            if (this._cfg.enable_road_snap && this._rsOn && !this._sl && this._rl.length > 0 && !this._rsLd) {
+            if (this._cfg.enable_road_snap && !this._sl && this._rl.length > 0 && !this._rsLd) {
               void this._rsRun(this._sel, this._hSeq);
             }
           }
@@ -406,6 +405,7 @@ export class HaAmapCard extends LitElement {
       this._tCf = null;
       if (this._rl.length > 0) {
         this._hp = reassembleTrackPoints(this._rl, this._rp);
+        this._syncPbToTrack();
         this._updTrack(false);
       }
     }
@@ -946,7 +946,7 @@ export class HaAmapCard extends LitElement {
   }
 
   private _aLegs(): HistoryTripLeg[] {
-    return this._cfg.enable_road_snap && this._rsOn && this._sl ? this._sl : this._rl;
+    return this._cfg.enable_road_snap && this._sl ? this._sl : this._rl;
   }
 
   private _buildSegs() {
@@ -1022,17 +1022,47 @@ export class HaAmapCard extends LitElement {
     }
   }
 
-  private async _rsRun(entityId: string, seq: number): Promise<void> {
+  private _syncPbToTrack(): void {
+    if (this._pTs === null || this._hp.length < 2) {
+      return;
+    }
+    const s = interpolateTrackAtTime(this._hp, this._pTs);
+    this._pPt = s ? [s.gcjLng, s.gcjLat] : null;
+    this._rn.setPlaybackPoint(s, {
+      label: s?.zoneLabel ?? s?.state ?? undefined,
+      isDark: this._dk,
+    });
+  }
+
+  private async _rsRun(
+    entityId: string,
+    seq: number,
+    priorPromise?: Promise<EntityPriorContext> | null,
+  ): Promise<void> {
     const amap = this._rn.getAmapNamespace();
-    if (!amap || !this._cfg.enable_road_snap || !this._rsOn || this._rl.length === 0) {
+    if (!amap || !this._cfg.enable_road_snap || this._rl.length === 0) {
       return;
     }
     this._rsLd = true;
     try {
       const entity = this._snap.allById.get(entityId);
-      const prior = entity
-        ? await this._cm.getPriorContext({ hass: this._hass, entity, nowMs: Date.now() })
-        : null;
+      const p =
+        priorPromise ??
+        (entity ? this._cm.getPriorContext({ hass: this._hass, entity, nowMs: Date.now() }) : null);
+      let prior: EntityPriorContext | null = null;
+      if (p) {
+        let timer: number | undefined;
+        prior = await Promise.race([
+          p.catch(() => null),
+          new Promise<null>((r) => {
+            timer = window.setTimeout(() => r(null), 900);
+          }),
+        ]).finally(() => {
+          if (timer !== undefined) {
+            window.clearTimeout(timer);
+          }
+        });
+      }
       if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
         return;
       }
@@ -1050,11 +1080,12 @@ export class HaAmapCard extends LitElement {
         return;
       }
       this._sl = snapped;
-      if (this._rsOn && this._cfg.enable_road_snap) {
+      if (this._cfg.enable_road_snap) {
         const summary = computeTrackConfidenceSummary(snapped);
         const diag = this._rs.getLastDiagnostic();
         this._tCf = summary ?? (diag ? { overallPct: 0, verifiedPct: 0, simulatedPct: 0, historyAssisted: false, fallbackReason: diag } : null);
         this._hp = reassembleTrackPoints(snapped, this._rp);
+        this._syncPbToTrack();
         this._updTrack(false);
       }
     } finally {
@@ -1105,13 +1136,18 @@ export class HaAmapCard extends LitElement {
     this._hl = true;
 
     try {
-      const res = await fetchEntityHistory({
+      const histPromise = fetchEntityHistory({
         hass: this._hass,
         entity,
         zones: this._snap.zones,
         hoursToShow: this._hrs,
         isDark: this._dk,
       });
+      const priorPromise =
+        entity.domain !== "zone" && this._cfg.enable_road_snap
+          ? this._cm.getPriorContext({ hass: this._hass, entity, nowMs: Date.now() })
+          : null;
+      const res = await histPromise;
       if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
         return;
       }
@@ -1124,8 +1160,8 @@ export class HaAmapCard extends LitElement {
         this._rn.clearTrack();
       } else {
         this._updTrack(false);
-        if (this._cfg.enable_road_snap && this._rsOn && res.legs.length > 0 && this._rn.getAmapNamespace()) {
-          void this._rsRun(entityId, seq);
+        if (this._cfg.enable_road_snap && res.legs.length > 0 && this._rn.getAmapNamespace()) {
+          void this._rsRun(entityId, seq, priorPromise);
         }
       }
     } catch (error) {
@@ -1205,6 +1241,16 @@ export class HaAmapCard extends LitElement {
     this._pTs = s ? s.timestampMs : null;
     this._pPt = s ? [s.gcjLng, s.gcjLat] : null;
     this._pTz = event.detail.targetZoom;
+    // Update playback state before follow so synchronous map renders draw the current puck once.
+    this._rn.setPlaybackPoint(s, {
+      label: s?.zoneLabel ?? s?.state ?? undefined,
+      isDark: this._dk,
+    });
+    const bk = this._calcBk(this._pTs);
+    if (this._aLegs().length > 0 && bk !== this._pbBk) {
+      this._pbBk = bk;
+      this._updTrack(true);
+    }
     if (this._pbPl && this._pbFl && !this._pbPz && s) {
       this._rn.followPlaybackSample(
         [s.gcjLng, s.gcjLat],
@@ -1215,30 +1261,9 @@ export class HaAmapCard extends LitElement {
           smooth: true,
           frameDtMs: event.detail.frameDtMs,
           dynamicZoom: this._usrZm ? undefined : event.detail.targetZoom,
+          trackSwapped: event.detail.trackSwapped,
         },
       );
-    }
-    this._rn.setPlaybackPoint(s, {
-      label: s?.zoneLabel ?? s?.state ?? undefined,
-      isDark: this._dk,
-    });
-    const bk = this._calcBk(this._pTs);
-    if (this._aLegs().length > 0 && bk !== this._pbBk) {
-      this._pbBk = bk;
-      this._updTrack(true);
-    }
-  }
-
-  private _onRsToggle(): void {
-    this._rsOn = !this._rsOn;
-    this._tCf = this._rsOn && this._sl ? computeTrackConfidenceSummary(this._sl) : null;
-    if (!this._sel || this._rl.length === 0) {
-      return;
-    }
-    this._hp = reassembleTrackPoints(this._aLegs(), this._rp);
-    this._updTrack(false);
-    if (this._rsOn && this._cfg.enable_road_snap && !this._sl && this._rn.getAmapNamespace()) {
-      void this._rsRun(this._sel, this._hSeq);
     }
   }
 
@@ -1772,8 +1797,8 @@ export class HaAmapCard extends LitElement {
                   this._rn.zoomOut();
                 }} @toggle-cluster=${this._onCl} @fit-all=${this._onFA} @layers-change=${this._onLy} @view-mode-change=${this._onVm} ></amap-controls>`
           : nothing} ${showOverview
-          ? html`<amap-overview .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"} .deviceTier=${this._dt} .darkMode=${this._dk} .isPanel=${this._pn} .isAdmin=${Boolean(this._hass?.user?.is_admin)} .snapshot=${this._snap} .activeTab=${this._tab} .selectedEntityId=${this._sel} .sheetDetent=${this._sd} .containerHeight=${this._ch} .navigationProvider=${this._cfg.navigation_provider} .sidebarCollapsed=${this._sbc} .hoursToShow=${this._hrs} .historyLoading=${this._hl} .historyError=${this._he} .historyPoints=${this._hp} .zoneActivity=${this._za} .roadSnapAvailable=${this._cfg.enable_road_snap} .roadSnapActive=${this._rsOn} .roadSnapLoading=${this._rsLd} .trackConfidence=${this._tCf} .focusedActivityKey=${this._fKey} .followActive=${this._pbFl} .followPaused=${this._pbPz} .seekRequest=${this._skReq} .reportedPointCount=${this._ancCnt} .legCount=${this._aLegs().length} .geocodedAddresses=${this._ga} .geocoderBudgetLocked=${this._gl} .enableZoneEdit=${this._cfg.enable_zone_edit} .zoneDraft=${this._zd} .zoneSaving=${this._zs} .zoneError=${this._ze} .zoneConfirmDelete=${this._zcd} .placeSearchResults=${this._psRes} .placeSearchLoading=${this._psLd} .placeSearchError=${this._psErr} .placeSearchScope=${this._psScope} .placeSearchQuery=${this._psQ} .pickedPlace=${this._pp} @tab-change=${this._onTab} @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
-                  this._selEnt(e.detail.entityId)} @back-to-list=${this._onBack} @sheet-height-change=${this._onShH} @sheet-snap-change=${this._onShS} @sidebar-layout-change=${this._onSbL} @sidebar-collapse-toggle=${this._onSbT} @history-hours-change=${this._onHrs} @timeline-sample=${this._onSample} @timeline-play-state=${this._onPs} @timeline-follow-toggle=${this._onFt} @timeline-focus-point=${this._onFocusPt} @timeline-road-snap-toggle=${this._onRsToggle} @timeline-reset-focus=${this._onRstFocus} @place-search-query=${this._onPsQ} @place-search-clear=${this._clrPs} @place-select=${this._onPsSel} @picked-place-clear=${this._clrPp} @zone-create-at-place=${this._onZcAt} @zone-create-start=${() => this._zNew()} @zone-edit-start=${(e: CustomEvent<{ entityId: string }>) =>
+          ? html`<amap-overview .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"} .deviceTier=${this._dt} .darkMode=${this._dk} .isPanel=${this._pn} .isAdmin=${Boolean(this._hass?.user?.is_admin)} .snapshot=${this._snap} .activeTab=${this._tab} .selectedEntityId=${this._sel} .sheetDetent=${this._sd} .containerHeight=${this._ch} .navigationProvider=${this._cfg.navigation_provider} .sidebarCollapsed=${this._sbc} .hoursToShow=${this._hrs} .historyLoading=${this._hl} .historyError=${this._he} .historyPoints=${this._hp} .zoneActivity=${this._za} .roadSnapAvailable=${this._cfg.enable_road_snap} .roadSnapLoading=${this._rsLd} .trackConfidence=${this._tCf} .focusedActivityKey=${this._fKey} .followActive=${this._pbFl} .followPaused=${this._pbPz} .seekRequest=${this._skReq} .reportedPointCount=${this._ancCnt} .legCount=${this._aLegs().length} .geocodedAddresses=${this._ga} .geocoderBudgetLocked=${this._gl} .enableZoneEdit=${this._cfg.enable_zone_edit} .zoneDraft=${this._zd} .zoneSaving=${this._zs} .zoneError=${this._ze} .zoneConfirmDelete=${this._zcd} .placeSearchResults=${this._psRes} .placeSearchLoading=${this._psLd} .placeSearchError=${this._psErr} .placeSearchScope=${this._psScope} .placeSearchQuery=${this._psQ} .pickedPlace=${this._pp} @tab-change=${this._onTab} @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
+                  this._selEnt(e.detail.entityId)} @back-to-list=${this._onBack} @sheet-height-change=${this._onShH} @sheet-snap-change=${this._onShS} @sidebar-layout-change=${this._onSbL} @sidebar-collapse-toggle=${this._onSbT} @history-hours-change=${this._onHrs} @timeline-sample=${this._onSample} @timeline-play-state=${this._onPs} @timeline-follow-toggle=${this._onFt} @timeline-focus-point=${this._onFocusPt} @timeline-reset-focus=${this._onRstFocus} @place-search-query=${this._onPsQ} @place-search-clear=${this._clrPs} @place-select=${this._onPsSel} @picked-place-clear=${this._clrPp} @zone-create-at-place=${this._onZcAt} @zone-create-start=${() => this._zNew()} @zone-edit-start=${(e: CustomEvent<{ entityId: string }>) =>
                   this._zEd(e.detail.entityId)} @zone-draft-change=${this._zCh} @zone-cancel=${this._zCn} @zone-save=${this._zSv} @zone-delete-prompt=${() => {
                   this._zcd = true;
                 }} @zone-delete-cancel=${() => {
