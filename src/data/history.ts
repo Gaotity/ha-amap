@@ -481,6 +481,35 @@ function sameDwell(anchor: HistoryTrackPoint, candidate: HistoryTrackPoint): boo
   return anchor.zoneId !== null && anchor.zoneId === candidate.zoneId && d <= DWELL_ZONE_RADIUS_M;
 }
 
+function pickSettledDwellPoint(points: HistoryTrackPoint[], start: number, end: number): HistoryTrackPoint {
+  if (end <= start) {
+    return points[start]!;
+  }
+  const interior: number[] = [];
+  for (let k = start + 1; k <= end; k += 1) {
+    const acc = points[k]!.gpsAccuracy;
+    if (!isFin(acc) || acc <= 65) {
+      interior.push(k);
+    }
+  }
+  const candidates =
+    interior.length > 0 ? [start, ...interior] : Array.from({ length: end - start + 1 }, (_, idx) => start + idx);
+  let bestK = start;
+  let bestScore = Infinity;
+  for (const k of candidates) {
+    const pk = points[k]!;
+    let score = 1.5 * (isFin(pk.gpsAccuracy) ? pk.gpsAccuracy : 25) + (k === start ? 35 : 0);
+    for (let q = start; q <= end; q += 1) {
+      score += ptDist(pk, points[q]!);
+    }
+    if (score < bestScore) {
+      bestScore = score;
+      bestK = k;
+    }
+  }
+  return points[bestK]!;
+}
+
 /** Splits a cleaned track into moving trip legs between stationary stays. */
 export function splitTrackIntoLegs(points: HistoryTrackPoint[]): HistoryTripLeg[] {
   const n = points.length;
@@ -517,12 +546,40 @@ export function splitTrackIntoLegs(points: HistoryTrackPoint[]): HistoryTripLeg[
     while (end + 1 < n && sameDwell(anchor, points[end + 1]!)) {
       end += 1;
     }
-    if (end > i && points[end]!.timestampMs - anchor.timestampMs >= DWELL_CLUSTER_MS) {
+    if (
+      end > i
+      && (points[end]!.timestampMs - anchor.timestampMs >= DWELL_CLUSTER_MS
+        || (end === n - 1 && anchor.zoneId !== null && points[end]!.zoneId === anchor.zoneId))
+    ) {
+      const settled = pickSettledDwellPoint(points, i, end);
       if (cur.length > 0) {
         cur.push(anchor);
+        if (ptDist(anchor, settled) >= 18) {
+          let kPt = settled;
+          for (let k = i + 1; k <= end; k += 1) {
+            if (ptDist(points[k]!, settled) <= 25) {
+              kPt = points[k]!;
+              break;
+            }
+          }
+          const walkMs = Math.max(15_000, Math.round((ptDist(anchor, settled) / 4.5) * 1000));
+          const arrivalTs = Math.max(anchor.timestampMs + 1000, Math.min(kPt.timestampMs, anchor.timestampMs + walkMs));
+          cur.push({ ...settled, timestampMs: arrivalTs });
+        }
         flush();
       }
-      cur = [points[end]!];
+      if (end < n - 1) {
+        const exitPt = points[end]!;
+        if (ptDist(settled, exitPt) >= 18) {
+          const walkMs = Math.max(15_000, Math.round((ptDist(settled, exitPt) / 4.5) * 1000));
+          const departTs = Math.min(exitPt.timestampMs - 1000, Math.max(anchor.timestampMs, exitPt.timestampMs - walkMs));
+          cur = departTs < exitPt.timestampMs ? [{ ...settled, timestampMs: departTs }, exitPt] : [exitPt];
+        } else {
+          cur = [exitPt];
+        }
+      } else {
+        cur = [];
+      }
       i = end + 1;
       continue;
     }
@@ -1138,6 +1195,39 @@ export async function fetchEntityHistory(params: FetchEntityHistoryParams): Prom
           speedMps: motion.speedMps,
         });
       }
+    }
+  }
+
+  if (
+    entity.domain !== "zone"
+    && entity.hasLocation
+    && entity.gcjLng !== null
+    && entity.gcjLat !== null
+    && entity.wgsLng !== null
+    && entity.wgsLat !== null
+    && points.length > 0
+  ) {
+    const lastPt = points[points.length - 1]!;
+    const parsedLu = Date.parse(entity.lastUpdated);
+    const liveTs = Number.isFinite(parsedLu) ? Math.min(resolvedNow, parsedLu) : resolvedNow;
+    const rawLng = entity.coordType === "gcj02" ? entity.gcjLng : entity.wgsLng;
+    const rawLat = entity.coordType === "gcj02" ? entity.gcjLat : entity.wgsLat;
+    const place = resolvePlace(entity.state, [entity.gcjLng, entity.gcjLat], zones);
+    const livePt: HistoryTrackPoint = {
+      timestampMs: Math.max(lastPt.timestampMs + 1000, liveTs),
+      rawLng,
+      rawLat,
+      gcjLng: entity.gcjLng,
+      gcjLat: entity.gcjLat,
+      wgsLng: entity.wgsLng,
+      wgsLat: entity.wgsLat,
+      gpsAccuracy: entity.gpsAccuracy,
+      state: entity.state,
+      zoneId: place.zoneId,
+      zoneLabel: place.zoneLabel,
+    };
+    if (liveTs >= lastPt.timestampMs - 5_000 && sameDwell(lastPt, livePt) && ptDist(lastPt, livePt) >= 12) {
+      points.push(livePt);
     }
   }
 
