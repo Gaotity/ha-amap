@@ -38,7 +38,7 @@ export class AmapBottomSheet extends LitElement {
     :host {
       position: absolute;
       inset-inline: 0;
-      bottom: calc(-1 * var(--panel-bleed-bottom, 0px));
+      bottom: 0;
       z-index: 2;
       pointer-events: none;
       display: block;
@@ -61,7 +61,6 @@ export class AmapBottomSheet extends LitElement {
       border-radius: 20px 20px 0 0;
       box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.28);
       border-top: 1px solid var(--divider-color, rgba(255, 255, 255, 0.08));
-      padding-bottom: var(--panel-bleed-bottom, 0px);
       pointer-events: auto;
       will-change: transform;
       overflow: hidden;
@@ -147,7 +146,7 @@ export class AmapBottomSheet extends LitElement {
     }
 
     .sheet.settling .scroll-body {
-      transition: max-height 280ms cubic-bezier(0.22, 1, 0.36, 1);
+      transition: max-height 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
     }
 
     .sheet.dragging .scroll-body {
@@ -287,6 +286,13 @@ export class AmapBottomSheet extends LitElement {
     }
   }
 
+  private _sbPx(): number {
+    const host = (this.getRootNode() as ShadowRoot | undefined)?.host as HTMLElement | undefined;
+    return host && typeof getComputedStyle === "function"
+      ? Math.max(0, Math.round(parseFloat(getComputedStyle(host).paddingBottom) || 0))
+      : 0;
+  }
+
   private _met(): {
     collapsedVisible: number;
     halfVisible: number;
@@ -295,7 +301,8 @@ export class AmapBottomSheet extends LitElement {
     dimension: number;
   } {
     const height = this.containerHeight > 0 ? this.containerHeight : this.parentElement?.clientHeight || 600;
-    const collapsedVisible = Math.min(this._ph, Math.max(48, height - FULL_TOP_GAP_PX));
+    const sb = this._sbPx();
+    const collapsedVisible = Math.min(this._ph + sb, Math.max(48, height - FULL_TOP_GAP_PX));
     const halfVisible = Math.max(collapsedVisible, Math.round(height * 0.5));
     const fullVisible = Math.max(halfVisible, height - FULL_TOP_GAP_PX);
 
@@ -558,6 +565,8 @@ export class AmapBottomSheet extends LitElement {
 
   protected render() {
     const { fullVisible } = this._met();
+    const sb = this._sbPx();
+    const bodyAlpha = Math.max(0, Math.min(1, (this._vh - this._ph - sb) / 24));
     const isDragging = this._gs === "DRAGGING_SHEET";
     const isSettling = this._gs === "SETTLING";
     const sheetClasses = [
@@ -569,7 +578,7 @@ export class AmapBottomSheet extends LitElement {
       .join(" ");
 
     const sheetStyle = [
-      `height: calc(${fullVisible}px + var(--panel-bleed-bottom, 0px))`,
+      `height: ${fullVisible}px`,
       `transform: translate3d(0, ${this._ty}px, 0)`,
       `--amap-peek-height: ${this._ph}px`,
       `--sheet-visible-height: ${Math.max(0, Math.round(this._vh))}px`,
@@ -600,7 +609,10 @@ export class AmapBottomSheet extends LitElement {
           </div>
           <slot name="peek"></slot>
         </div>
-        <div class="scroll-body">
+        <div
+          class="scroll-body"
+          style=${bodyAlpha < 0.999 ? `opacity:${bodyAlpha.toFixed(3)}${bodyAlpha < 0.05 ? ";pointer-events:none" : ""}` : ""}
+        >
           <slot></slot>
         </div>
       </section>
