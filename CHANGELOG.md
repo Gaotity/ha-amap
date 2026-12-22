@@ -11,6 +11,23 @@ Before `1.0.0`, `ha-amap` uses these rules:
 - A signed `vX.Y.Z` tag on `main` triggers `.github/workflows/release.yml`, which publishes `ha_amap.zip` and
   `ha-amap.js` for HACS releases.
 
+## [0.7.6] - 2026-12-22
+
+- Add `entityEntries` to `EntityPriorContext` in `CorridorMemoryCache` without extra WebSocket requests.
+- Export `extendInProgressOrigin` to prepend prior origin points when a history window starts mid-trip.
+- Rebuild `zoneActivity` with prior entries from the restored trip start through the first history point.
+- Keep `fetchEntityHistory` WebSocket query parameters unchanged and start `extendInProgressOrigin` before the
+  road-snap step.
+- Start `CorridorMemoryCache` queries for non-zone entities also when `enable_road_snap` is disabled.
+- Draw earlier trip legs with outline casing, time gradients, and softer direction chevrons in the idle overview.
+- Draw `起` and `终` endpoint badges, or one `起·终` pill when endpoints overlap, on the track canvas.
+- Move endpoint badges outward with a white leader line when an idle badge is near a zone center.
+- Add `setActiveLeg` to `AmapTrackLayer` so anchor dot emphasis follows the active leg without DOM rebuilds.
+- Add the `起点 ` prefix to the ready timeline status when playback is idle at `0%` with no focused activity.
+- Update the road-snap cache key version to `v0.7.6`.
+- Replace chevron arrows on the sidebar toggle with an outlined sidebar-panel icon. Add a `1px` border in the detail
+  header so the toggle is clear from the `back` button.
+
 ## [0.7.5] - 2026-12-22
 
 - Add the current entity coordinate to track history when it is in the same dwell and at least `12 m` away.

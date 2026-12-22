@@ -16,6 +16,7 @@ import {
   buildLegTrackSegments,
   buildPlaybackSchedule,
   compressZoneActivity,
+  extendInProgressOrigin,
   fetchEntityHistory,
   formatDurationZh,
   formatTimeHm,
@@ -2177,6 +2178,172 @@ describe("<amap-timeline>", () => {
         matchedZoom += 1;
       }
       expect(matchedZoom).toBeGreaterThan(2);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
+  });
+
+  it("restores a mid-drive origin from prior entity entries and skips zone or dwell starts", async () => {
+    const { hass, snapshot } = createTestEntities();
+    const alice = snapshot.allById.get("person.alice")!;
+    const nowMs = Date.parse("2026-12-22T12:00:00Z");
+    const windowStartMs = nowMs - 48 * 3_600_000;
+    const tFirst = windowStartMs + 60_000;
+    const baseEntries = [
+      { s: "not_home", a: { latitude: 39.91, longitude: 116.395 }, lu: tFirst / 1000 },
+      { s: "not_home", a: { latitude: 39.92, longitude: 116.405 }, lu: (tFirst + 120_000) / 1000 },
+      { s: "not_home", a: { latitude: 39.93, longitude: 116.415 }, lu: (tFirst + 240_000) / 1000 },
+    ];
+    const callWS = vi.fn(async () => ({ "person.alice": baseEntries }));
+    const base = await fetchEntityHistory({
+      hass: { ...hass, callWS: callWS as unknown as HomeAssistant["callWS"] },
+      entity: alice,
+      zones: snapshot.zones,
+      hoursToShow: 48,
+      nowMs,
+    });
+    expect(callWS).toHaveBeenCalledWith(expect.objectContaining({
+      start_time: new Date(windowStartMs).toISOString(),
+    }));
+
+    const priorEntityEntries = normalizeHistoryEntries([
+      { s: "home", a: { latitude: 39.906217, longitude: 116.391275 }, lu: (tFirst - 25 * 60_000) / 1000 },
+      { s: "home", a: { latitude: 39.906217, longitude: 116.391275 }, lu: (tFirst - 12 * 60_000) / 1000 },
+      { s: "home", a: { latitude: 39.906217, longitude: 116.391275 }, lu: (tFirst - 4 * 60_000) / 1000 },
+    ]);
+    const extended = extendInProgressOrigin({
+      base,
+      priorEntityEntries,
+      entity: alice,
+      zones: snapshot.zones,
+      isDark: true,
+    });
+    expect(extended).not.toBeNull();
+    expect(extended!.legs[0]!.points[0]!.zoneId).toBe("zone.home");
+    expect(extended!.zoneActivity.some((a) => a.zoneId === "zone.home")).toBe(true);
+
+    // Returns null when the base window already starts in a zone.
+    const inZonePts = base.points.map((p, i) => (i === 0 ? { ...p, zoneId: "zone.home", zoneLabel: "家", state: "home" } : p));
+    expect(extendInProgressOrigin({
+      base: { ...base, points: inZonePts },
+      priorEntityEntries,
+      entity: alice,
+      zones: snapshot.zones,
+    })).toBeNull();
+
+    // Returns null when the base window starts with a stationary dwell >= 5 min.
+    const dwellStart = [
+      { ...base.points[0]!, timestampMs: tFirst },
+      { ...base.points[0]!, timestampMs: tFirst + 6 * 60_000 },
+      { ...base.points[2]!, timestampMs: tFirst + 10 * 60_000 },
+    ];
+    expect(extendInProgressOrigin({
+      base: { ...base, points: dwellStart },
+      priorEntityEntries,
+      entity: alice,
+      zones: snapshot.zones,
+    })).toBeNull();
+  });
+
+  it("draws endpoint badges, merges coincident endpoints, and nudges away from idle zone centers", async () => {
+    const texts: Array<{ text: string; x: number; y: number }> = [];
+    const mockCtx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      fill: vi.fn(),
+      arc: vi.fn(),
+      fillText: vi.fn((text: string, x: number, y: number) => {
+        texts.push({ text, x, y });
+      }),
+      drawImage: vi.fn(),
+      createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineCap: "round",
+      lineJoin: "round",
+      globalAlpha: 1,
+      font: "",
+      textAlign: "center",
+      textBaseline: "middle",
+      shadowColor: "",
+      shadowBlur: 0,
+      shadowOffsetY: 0,
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => mockCtx as unknown as CanvasRenderingContext2D) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    try {
+      class MockPolyline {
+        constructor(public opts: Record<string, unknown>) {}
+      }
+      class MockCustomLayer {
+        setMap = vi.fn();
+        setzIndex = vi.fn();
+        render?: () => void;
+        constructor(public canvas: HTMLCanvasElement, public opts: Record<string, unknown>) {}
+      }
+      const baseLng = 116.4;
+      const baseLat = 39.9;
+      const mockMap = {
+        add: vi.fn(),
+        remove: vi.fn(),
+        getZoom: () => 14,
+        getCenter: () => ({ getLng: () => baseLng, getLat: () => baseLat }),
+        getSize: () => ({ width: 800, height: 600, getWidth: () => 800, getHeight: () => 600 }),
+        lngLatToContainer: ([lng, lat]: [number, number]) => ({
+          x: 400 + (lng - baseLng) * 10_000,
+          y: 300 - (lat - baseLat) * 10_000,
+        }),
+      } as unknown as AMapMap;
+      const mockAmap = { Polyline: MockPolyline, CustomLayer: MockCustomLayer } as unknown as AMapNamespace;
+
+      const t0 = 1_700_000_000_000;
+      const openPts: HistoryTrackPoint[] = [
+        { timestampMs: t0, rawLng: baseLng, rawLat: baseLat, wgsLng: baseLng, wgsLat: baseLat, gcjLng: baseLng, gcjLat: baseLat, state: "home", zoneId: "zone.home", zoneLabel: "家" },
+        { timestampMs: t0 + 120_000, rawLng: baseLng + 0.01, rawLat: baseLat, wgsLng: baseLng + 0.01, wgsLat: baseLat, gcjLng: baseLng + 0.01, gcjLat: baseLat, state: "not_home", zoneId: null, zoneLabel: null },
+      ];
+      const openLegs: HistoryTripLeg[] = [
+        { index: 0, startMs: t0, endMs: t0 + 120_000, distanceMeters: 850, points: openPts },
+      ];
+      const layer = new AmapTrackLayer();
+      layer.setTrack(mockAmap, mockMap, buildLegTrackSegments(openLegs), undefined, true, undefined, { legs: openLegs, isDark: true });
+      expect(texts.map((t) => t.text)).toEqual(["起", "终"]);
+      const unnudgedStart = texts[0]!;
+
+      // Coincident zone center nudges the idle start badge outward by ~22 px.
+      texts.length = 0;
+      layer.syncZoneClearance(mockMap, [[baseLng, baseLat]]);
+      await Promise.resolve();
+      const nudgedStart = texts.find((t) => t.text === "起")!;
+      expect(Math.hypot(nudgedStart.x - unnudgedStart.x, nudgedStart.y - unnudgedStart.y)).toBeGreaterThan(20);
+
+      // During playback, zone clearance offsets turn off.
+      texts.length = 0;
+      layer.setPlaybackActive(true);
+      await Promise.resolve();
+      const playingStart = texts.find((t) => t.text === "起")!;
+      expect(Math.hypot(playingStart.x - unnudgedStart.x, playingStart.y - unnudgedStart.y)).toBeLessThan(1);
+
+      // Coincident start and end endpoints collapse into one "起·终" pill.
+      texts.length = 0;
+      const loopPts: HistoryTrackPoint[] = [
+        openPts[0]!,
+        openPts[1]!,
+        { ...openPts[0]!, timestampMs: t0 + 240_000 },
+      ];
+      const loopLegs: HistoryTripLeg[] = [
+        { index: 0, startMs: t0, endMs: t0 + 240_000, distanceMeters: 1700, points: loopPts },
+      ];
+      layer.setPlaybackActive(false);
+      layer.setTrack(mockAmap, mockMap, buildLegTrackSegments(loopLegs), undefined, true, undefined, { legs: loopLegs, isDark: true });
+      expect(texts.map((t) => t.text)).toEqual(["起·终"]);
     } finally {
       HTMLCanvasElement.prototype.getContext = origGetContext;
     }

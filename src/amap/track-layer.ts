@@ -54,6 +54,7 @@ type Edge = [number, number, number, number, number, number, boolean];
 export interface TrackAnchorDot {
   point: HistoryTrackPoint;
   primary: boolean;
+  legIndex?: number;
 }
 
 export type TrackAnchorInput = HistoryTrackPoint | TrackAnchorDot;
@@ -535,6 +536,15 @@ function drawEdges(
   flushBucket();
 }
 
+function buildEdges(scPts: Array<[number, number]>, normT: number[], simFlags: Uint8Array): Edge[] {
+  const out: Edge[] = [];
+  for (let i = 0; i < scPts.length - 1; i += 1) {
+    const [x0, y0] = scPts[i]!, [x1, y1] = scPts[i + 1]!;
+    out.push([x0, y0, x1, y1, normT[i]!, normT[i + 1]!, simFlags[i] === 1]);
+  }
+  return out;
+}
+
 function drawWorldChevrons(
   c: CanvasRenderingContext2D,
   pts: HistoryTrackPoint[],
@@ -547,6 +557,7 @@ function drawWorldChevrons(
   vh: number,
   activeTs: number | null,
   puckArcM: number,
+  alphaScale = 1,
 ): void {
   const { cumM, totalM, simFlags } = metrics;
   if (totalM <= 0 || pts.length < 2) return;
@@ -586,7 +597,7 @@ function drawWorldChevrons(
     const [xFwd, yFwd] = frameProj(fwd.lng, fwd.lat);
     if (hy(xFwd - xBack, yFwd - yBack) < 0.05) return false;
     const a = Math.atan2(yFwd - yBack, xFwd - xBack);
-    c.globalAlpha = (cur.isSim ? 0.68 : 0.9) * lodAlpha * revealAlpha;
+    c.globalAlpha = (cur.isSim ? 0.68 : 0.9) * lodAlpha * revealAlpha * alphaScale;
     c.beginPath();
     c.moveTo(px + Math.cos(a + 2.4) * CHEV_ARM, py + Math.sin(a + 2.4) * CHEV_ARM);
     c.lineTo(px, py);
@@ -629,7 +640,8 @@ export class AmapTrackLayer {
   private _sg: string[] = [];
   private _lg: Array<number | undefined> = [];
   private _ac: AMapMarker[] = [];
-  private _ap: Array<{ el: HTMLElement; lng: number; lat: number; primary: boolean; occ: boolean }> = [];
+  private _ap: Array<{ el: HTMLElement; lng: number; lat: number; primary: boolean; occ: boolean; legIndex?: number }> = [];
+  private _zc: Array<[number, number]> = [];
   private _mk: AMapMarker | null = null;
   private _el: HTMLElement | null = null;
   private _mp: AMapMap | null = null;
@@ -668,6 +680,21 @@ export class AmapTrackLayer {
       this._cl?.setzIndex?.(playing ? 135 : 65);
     }
     this._syncAnchors();
+    if (this._cl && this._zc.length > 0) this._sched();
+  }
+
+  setActiveLeg(primaryLegIndex: number | null): void {
+    let changed = false;
+    for (const dot of this._ap) {
+      if (dot.legIndex === undefined) continue;
+      const next = primaryLegIndex === null || dot.legIndex === primaryLegIndex;
+      if (dot.primary !== next) {
+        dot.primary = next;
+        dot.el.setAttribute("data-anchor-primary", String(next));
+        changed = true;
+      }
+    }
+    if (changed) this._syncAnchors();
   }
 
   private _syncDotVis(): void {
@@ -790,26 +817,41 @@ export class AmapTrackLayer {
     };
 
     if (legs.length > 1) {
-      comp(dimOthers ? 0.16 : 0.42, (c) => {
-        c.strokeStyle = dk ? "#475569" : "#94a3b8";
-        c.lineWidth = 3.4;
-        for (let li = 0; li < legs.length; li += 1) {
-          const lPts = legs[li]!.points;
-          if (li === primaryIdx || lPts.length < 2) continue;
-          c.beginPath();
-          let [lx, ly] = frameProj(lPts[0]!.gcjLng, lPts[0]!.gcjLat);
-          c.moveTo(lx, ly);
-          for (let i = 1; i < lPts.length; i += 1) {
-            const [x, y] = frameProj(lPts[i]!.gcjLng, lPts[i]!.gcjLat);
-            if (i === lPts.length - 1 || hy(x - lx, y - ly) >= 1.25) {
-              c.lineTo(x, y);
-              lx = x;
-              ly = y;
+      if (dimOthers) {
+        comp(0.18, (c) => {
+          c.strokeStyle = dk ? "#475569" : "#94a3b8";
+          c.lineWidth = 3.2;
+          for (let li = 0; li < legs.length; li += 1) {
+            const lPts = legs[li]!.points;
+            if (li === primaryIdx || lPts.length < 2) continue;
+            c.beginPath();
+            let [lx, ly] = frameProj(lPts[0]!.gcjLng, lPts[0]!.gcjLat);
+            c.moveTo(lx, ly);
+            for (let i = 1; i < lPts.length; i += 1) {
+              const [x, y] = frameProj(lPts[i]!.gcjLng, lPts[i]!.gcjLat);
+              if (i === lPts.length - 1 || hy(x - lx, y - ly) >= 1.25) {
+                c.lineTo(x, y);
+                lx = x;
+                ly = y;
+              }
             }
+            c.stroke();
           }
-          c.stroke();
+        });
+      } else {
+        for (let li = 0; li < legs.length; li += 1) {
+          const leg = legs[li]!;
+          const lPts = leg.points;
+          if (li === primaryIdx || lPts.length < 2) continue;
+          const lm = getTrackMetrics(lPts, leg.anchors);
+          const lSc = lPts.map((p) => frameProj(p.gcjLng, p.gcjLat));
+          const lEdges = decimate(buildEdges(lSc, lm.normT, lm.simFlags));
+          comp(dk ? 0.62 : 0.72, (c) => drawEdges(c, lEdges, 6.4, dk, w, h, dk ? "#0b1120" : "#fff"));
+          comp(0.68, (c) => drawEdges(c, lEdges, 3.8, dk, w, h));
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          drawWorldChevrons(ctx, lPts, lm, lSc, frameProj, cLng, cLat, w, h, null, lm.totalM, 0.55);
         }
-      });
+      }
     }
 
     const puck = this._as ? frameProj(this._as.gcjLng, this._as.gcjLat) : null;
@@ -888,6 +930,75 @@ export class AmapTrackLayer {
       const refLat = this._as?.gcjLat ?? cLat;
       drawWorldChevrons(ctx, pts, metrics, scPts, frameProj, refLng, refLat, w, h, activeTs, puckArcM);
     }
+    if (typeof ctx.fillText === "function") {
+      const hasFocusOrPlay = rb.focusedLegIndex != null || activeTs !== null;
+      const sPt = hasFocusOrPlay ? pts[0]! : legs[0]!.points[0]!;
+      const ePt = hasFocusOrPlay ? pts[pts.length - 1]! : legs[legs.length - 1]!.points.at(-1)!;
+      const [sx0, sy0] = frameProj(sPt.gcjLng, sPt.gcjLat);
+      const [sx1, sy1] = frameProj(ePt.gcjLng, ePt.gcjLat);
+      const zPts = !this._pbOn && this._zc.length > 0 ? this._zc.map(([lng, lat]) => frameProj(lng, lat)) : [];
+      const nudge = (sx: number, sy: number): [number, number] => {
+        let bx = sx;
+        let by = sy;
+        for (const [zx, zy] of zPts) {
+          const dx = bx - zx;
+          const dy = by - zy;
+          const d = hy(dx, dy);
+          if (d < 24) {
+            bx += d < 1 ? 22 : (dx / d) * 22;
+            by += d < 1 ? 14 : (dy / d) * 22;
+          }
+        }
+        return [bx, by];
+      };
+      const [bx0, by0] = nudge(sx0, sy0);
+      const [bx1, by1] = nudge(sx1, sy1);
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.font = "700 10px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const leader = (sx: number, sy: number, bx: number, by: number) => {
+        if (hy(bx - sx, by - sy) <= 2) return;
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 1.5;
+        ctx.globalAlpha = 0.85;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      };
+      const badge = (x: number, y: number, fill: string, label: string, pill: boolean) => {
+        ctx.beginPath();
+        if (pill) {
+          ctx.arc(x - 7, y, 9, Math.PI * 0.5, Math.PI * 1.5);
+          ctx.arc(x + 7, y, 9, -Math.PI * 0.5, Math.PI * 0.5);
+          ctx.closePath();
+        } else {
+          ctx.arc(x, y, 9, 0, Math.PI * 2);
+        }
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = "#fff";
+        ctx.fillText(label, x, y + 0.5);
+      };
+      if (hy(bx1 - bx0, by1 - by0) < 22) {
+        const mx = (bx0 + bx1) * 0.5;
+        const my = (by0 + by1) * 0.5;
+        leader(sx0, sy0, mx, my);
+        badge(mx, my, "#0f172a", "起·终", true);
+      } else {
+        leader(sx0, sy0, bx0, by0);
+        leader(sx1, sy1, bx1, by1);
+        badge(bx0, by0, "#10b981", "起", false);
+        badge(bx1, by1, "#6366f1", "终", false);
+      }
+      ctx.restore();
+    }
     drawPuck();
   }
 
@@ -910,6 +1021,7 @@ export class AmapTrackLayer {
     this._lg = [];
     this._ac = [];
     this._ap = [];
+    this._zc = [];
     this._dk = isDark;
     const useCanvas = Boolean(
       amap
@@ -973,7 +1085,7 @@ export class AmapTrackLayer {
     }
     this._syncDotVis();
     if (typeof amap.Marker === "function" && anchors && anchors.length > 0) {
-      for (const { point, primary } of selectAnchorDots(anchors)) {
+      for (const { point, primary, legIndex } of selectAnchorDots(anchors)) {
         const content = buildAnchorDot(point, primary, isDark);
         let fireAt = -Infinity;
         const fire = onAnchorClick
@@ -1005,7 +1117,7 @@ export class AmapTrackLayer {
           marker.on?.("click", fire);
         }
         this._ac.push(marker);
-        this._ap.push({ el: content, lng: point.gcjLng, lat: point.gcjLat, primary, occ: false });
+        this._ap.push({ el: content, lng: point.gcjLng, lat: point.gcjLat, primary, occ: false, legIndex });
       }
       if (this._ac.length) map.add(this._ac);
       if (this._ap.length) this._syncAnchors();
@@ -1013,6 +1125,11 @@ export class AmapTrackLayer {
   }
 
   syncZoneClearance(map: AMapMap | null, zoneCenters: ReadonlyArray<[number, number]>): void {
+    const prev = this._zc;
+    if (prev.length !== zoneCenters.length || zoneCenters.some((z, i) => prev[i]![0] !== z[0] || prev[i]![1] !== z[1])) {
+      this._zc = zoneCenters.map(([lng, lat]) => [lng, lat]);
+      if (this._cl) this._sched();
+    }
     if (!map || this._ap.length === 0) return;
     const hasCtn = typeof map.lngLatToContainer === "function";
     const hasPx = typeof map.lngLatToPixel === "function";
@@ -1097,6 +1214,7 @@ export class AmapTrackLayer {
     this._lg = [];
     this._ac = [];
     this._ap = [];
+    this._zc = [];
     this._sc = null;
     this._as = null;
     this._pbOn = false;

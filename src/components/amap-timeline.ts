@@ -511,7 +511,8 @@ export class AmapTimeline extends LitElement {
           : hm;
         const inf = s.confidence === "inferred" ? ` · 模拟推演 (${Math.round((s.confidenceScore ?? 0.55) * 100)}%)` : "";
         const suffix = this.roadSnapLoading && this.roadSnapAvailable ? " · 正在拟合路线…" : inf;
-        return html`<div class="st" data-timeline-status="ready">${tsLabel} · ${sampleLabel(s)}${suffix}</div>`;
+        const prefix = !this._pl && this._pr === 0 && !this.focusedActivityKey ? "起点 " : "";
+        return html`<div class="st" data-timeline-status="ready">${prefix}${tsLabel} · ${sampleLabel(s)}${suffix}</div>`;
       }
     }
     if (this.points.length === 1) {

@@ -50,9 +50,12 @@ import {
   buildGradientSegments,
   buildLegTrackSegments,
   computeTrackConfidenceSummary,
+  extendInProgressOrigin,
   fetchEntityHistory,
   interpolateTrackAtTime,
   reassembleTrackPoints,
+  resolvePrimaryLegIndex,
+  type EntityHistoryResult,
   type HistoryTrackPoint,
   type HistoryTripLeg,
   type TrackConfidenceSummary,
@@ -220,6 +223,7 @@ export class HaAmapCard extends LitElement {
   private _hrs = DEFAULT_HOURS_TO_SHOW;
   private _hl = false;
   private _he: string | null = null;
+  private _hRes: EntityHistoryResult | null = null;
   private _hp: HistoryTrackPoint[] = [];
   private _rp: HistoryTrackPoint[] = [];
   private _rl: HistoryTripLeg[] = [];
@@ -228,6 +232,7 @@ export class HaAmapCard extends LitElement {
   private _tCf: TrackConfidenceSummary | null = null;
   private _fLeg: number | null = null;
   private _fKey: string | null = null;
+  private _actLg: number | null = null;
   private _pTs: number | null = null;
   private _pPt: [number, number] | null = null;
   private _segTs: number[] = [];
@@ -970,17 +975,18 @@ export class HaAmapCard extends LitElement {
         (p) => p.timestampMs >= rawLeg.startMs - 1000 && p.timestampMs <= rawLeg.endMs + 1000,
       );
       const pts = inLeg.length > 0 ? inLeg : (rawLeg.anchors ?? rawLeg.points);
-      return pts.map((point) => ({ point, primary: true }));
+      return pts.map((point) => ({ point, primary: true, legIndex: rawLeg.index }));
     }
     if (this._rl.length === 0) {
       return this._rp.map((point) => ({ point, primary: true }));
     }
-    const last = this._rl[this._rl.length - 1];
+    const { primaryIdx, dimOthers } = resolvePrimaryLegIndex(this._rl, this._fLeg, this._pTs);
     const out: TrackAnchorDot[] = [];
-    for (const leg of this._rl) {
-      const primary = leg === last;
+    for (let i = 0; i < this._rl.length; i += 1) {
+      const leg = this._rl[i]!;
+      const primary = !dimOthers || i === primaryIdx;
       for (const point of leg.anchors ?? leg.points) {
-        out.push({ point, primary });
+        out.push({ point, primary, legIndex: leg.index });
       }
     }
     return out;
@@ -1016,10 +1022,44 @@ export class HaAmapCard extends LitElement {
     } else {
       this._segTs = [...segs.map((s) => s.startMs), ...this._aLegs().flatMap((l) => [l.startMs, l.endMs])];
       this._pbBk = this._calcBk(this._pTs);
+      this._actLg = this._activeLegId();
       const anchors = this._visibleAnchors();
       this._ancCnt = anchors.length;
       this._rn.setTrack(segs, anchors, this._dk, ribbon);
     }
+  }
+
+  private _activeLegId(): number | null {
+    const legs = this._aLegs();
+    if (legs.length === 0 || (this._fLeg === null && this._pTs === null)) {
+      return null;
+    }
+    return legs[resolvePrimaryLegIndex(legs, this._fLeg, this._pTs).primaryIdx]?.index ?? null;
+  }
+
+  private _tryExtendOrigin(entityId: string, prior: EntityPriorContext | null): boolean {
+    const entity = this._snap.allById.get(entityId);
+    if (!this._hRes || !entity || !prior?.entityEntries?.length) {
+      return false;
+    }
+    const ext = extendInProgressOrigin({
+      base: this._hRes,
+      priorEntityEntries: prior.entityEntries,
+      entity,
+      zones: this._snap.zones,
+      isDark: this._dk,
+    });
+    if (!ext) {
+      return false;
+    }
+    this._hRes = ext;
+    this._rp = ext.points;
+    this._rl = ext.legs;
+    this._za = ext.zoneActivity;
+    this._hp = reassembleTrackPoints(this._rl, this._rp);
+    this._syncPbToTrack();
+    this._updTrack(false);
+    return true;
   }
 
   private _syncPbToTrack(): void {
@@ -1066,6 +1106,7 @@ export class HaAmapCard extends LitElement {
       if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
         return;
       }
+      this._tryExtendOrigin(entityId, prior);
       const snapped = await this._rs.snapLegs({
         legs: this._rl,
         enableRoadSnap: true,
@@ -1102,6 +1143,7 @@ export class HaAmapCard extends LitElement {
     this._rs.clearPending();
     this._hl = false;
     this._he = error;
+    this._hRes = null;
     this._hp = [];
     this._rp = [];
     this._rl = [];
@@ -1110,6 +1152,7 @@ export class HaAmapCard extends LitElement {
     this._tCf = null;
     this._fLeg = null;
     this._fKey = null;
+    this._actLg = null;
     this._pTs = null;
     this._pPt = null;
     this._segTs = [];
@@ -1144,7 +1187,7 @@ export class HaAmapCard extends LitElement {
         isDark: this._dk,
       });
       const priorPromise =
-        entity.domain !== "zone" && this._cfg.enable_road_snap
+        entity.domain !== "zone"
           ? this._cm.getPriorContext({ hass: this._hass, entity, nowMs: Date.now() })
           : null;
       const res = await histPromise;
@@ -1152,6 +1195,7 @@ export class HaAmapCard extends LitElement {
         return;
       }
       this._hl = false;
+      this._hRes = res;
       this._rp = res.points;
       this._rl = res.legs;
       this._hp = reassembleTrackPoints(res.legs, res.points);
@@ -1162,6 +1206,14 @@ export class HaAmapCard extends LitElement {
         this._updTrack(false);
         if (this._cfg.enable_road_snap && res.legs.length > 0 && this._rn.getAmapNamespace()) {
           void this._rsRun(entityId, seq, priorPromise);
+        } else if (!this._cfg.enable_road_snap && priorPromise) {
+          void priorPromise
+            .then((prior) => {
+              if (seq === this._hSeq && this.isConnected && this._sel === entityId) {
+                this._tryExtendOrigin(entityId, prior);
+              }
+            })
+            .catch(() => {});
         }
       }
     } catch (error) {
@@ -1251,6 +1303,11 @@ export class HaAmapCard extends LitElement {
       this._pbBk = bk;
       this._updTrack(true);
     }
+    const nextLeg = this._activeLegId();
+    if (nextLeg !== this._actLg) {
+      this._actLg = nextLeg;
+      this._rn.setActiveTrackLeg(nextLeg);
+    }
     if (this._pbPl && this._pbFl && !this._pbPz && s) {
       this._rn.followPlaybackSample(
         [s.gcjLng, s.gcjLat],
@@ -1277,6 +1334,8 @@ export class HaAmapCard extends LitElement {
     this._fLeg = null;
     this._fKey = null;
     this._pTs = null;
+    this._actLg = null;
+    this._rn.setActiveTrackLeg(null);
     if (this._aLegs().length > 0) {
       this._updTrack(!legChanged);
     }

@@ -481,6 +481,10 @@ export class AmapMapRenderer {
     this._syncOverlayFade();
   }
 
+  setActiveTrackLeg(primaryLegIndex: number | null): void {
+    this._tl.setActiveLeg(primaryLegIndex);
+  }
+
   setPlaybackPoint(sample: PlaybackSample | null, options?: PlaybackMarkerOptions): void {
     this._pbPt = sample ? [sample.gcjLng, sample.gcjLat] : null;
     this._tl.setPlaybackSample(this._am, this._mp, sample, options);
