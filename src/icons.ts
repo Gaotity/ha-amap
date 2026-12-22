@@ -6,10 +6,7 @@ import {
   mdiCar,
   mdiCart,
   mdiCheckCircleOutline,
-  mdiChevronDown,
-  mdiChevronLeft,
   mdiChevronRight,
-  mdiChevronUp,
   mdiClose,
   mdiCogOutline,
   mdiDeleteOutline,
@@ -36,6 +33,9 @@ import {
 } from "@mdi/js";
 import { svg, type TemplateResult } from "lit";
 
+const SIDEBAR_PANEL_PATH =
+  "M5 4h14a2.5 2.5 0 0 1 2.5 2.5v11A2.5 2.5 0 0 1 19 20H5a2.5 2.5 0 0 1-2.5-2.5v-11A2.5 2.5 0 0 1 5 4ZM8.75 5.75H5a.75.75 0 0 0-.75.75v11c0 .41.34.75.75.75h3.75V5.75ZM19 5.75h-8.65v12.5H19a.75.75 0 0 0 .75-.75v-11A.75.75 0 0 0 19 5.75ZM5.6 8.1h1.8a.7.7 0 0 1 0 1.4H5.6a.7.7 0 0 1 0-1.4ZM5.6 11.1h1.8a.7.7 0 0 1 0 1.4H5.6a.7.7 0 0 1 0-1.4Z";
+
 export const ICON_PATHS = {
   plus: mdiPlus,
   minus: mdiMinus,
@@ -46,10 +46,8 @@ export const ICON_PATHS = {
   navigation: mdiDirections,
   settings: mdiCogOutline,
   back: mdiArrowLeft,
-  collapseLeft: mdiChevronLeft,
   collapseRight: mdiChevronRight,
-  collapseUp: mdiChevronUp,
-  collapseDown: mdiChevronDown,
+  sidebar: SIDEBAR_PANEL_PATH,
   home: mdiHome,
   briefcase: mdiBriefcase,
   pin: mdiMapMarker,

@@ -762,7 +762,7 @@ describe("RoadSnapService", () => {
       entity: { entityId: "person.demo", sourceEntityId: "device_tracker.demo", coordType: "wgs84" } as ParsedMapEntity,
       nowMs: t0,
     });
-    expect(fallbackCtx).toEqual({ trackerEntries: [], historicalSamples: [] });
+    expect(fallbackCtx).toEqual({ trackerEntries: [], historicalSamples: [], entityEntries: [] });
   });
 
   it("prefers a heading-aligned arterial over a wrong-heading route with sharp turns", async () => {
@@ -908,7 +908,7 @@ describe("RoadSnapService", () => {
   });
 
   it("uses package-versioned cache key, keeps v5 budget key, and recovers from JSONP script-block events through direct proxy fetch", async () => {
-    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.7.5");
+    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.7.6");
     expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe(`ha-amap-card:road-snap-cache:v${pkg.version}`);
     expect(ROAD_SNAP_BUDGET_STORAGE_KEY).toBe("ha-amap-card:road-snap-budget:v5");
 

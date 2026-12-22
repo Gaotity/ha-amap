@@ -594,11 +594,19 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
       )
       .toBe(true);
 
-    const backBox = await page.locator('amap-overview button[data-action="back"]').boundingBox();
+    const backBtn = page.locator('amap-overview button[data-action="back"]');
+    const collapseBtn = page.locator('amap-overview button[data-action="toggle-collapse"]');
+    const backBox = await backBtn.boundingBox();
     const avatarBox = await page.locator("amap-overview .detail-header .avatar-box").boundingBox();
     const settingsBox = await page.locator('amap-overview button[data-action="entity-settings"]').boundingBox();
-    const collapseBox = await page.locator('amap-overview button[data-action="toggle-collapse"]').boundingBox();
+    const collapseBox = await collapseBtn.boundingBox();
     const metaBox = await page.locator("amap-overview .detail-meta-list").boundingBox();
+
+    await expect(collapseBtn).toHaveClass(/\bcollapse-pill-btn\b/);
+    const backPath = await backBtn.locator("svg path").getAttribute("d");
+    const collapsePath = await collapseBtn.locator("svg path").getAttribute("d");
+    expect(collapsePath).toContain("M5 4h14");
+    expect(collapsePath).not.toBe(backPath);
 
     expect(backBox).not.toBeNull();
     expect(avatarBox).not.toBeNull();
@@ -641,8 +649,11 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     const compactTrack = page.locator("amap-overview .segmented-track.compact");
 
     // Make sure that the bar shows compact tabs.
-    await page.locator('amap-overview button[data-action="toggle-collapse"]').click();
+    const toggleBtn = page.locator('amap-overview button[data-action="toggle-collapse"]');
+    await expect(toggleBtn.locator("svg path")).toHaveAttribute("d", /M5 4h14/);
+    await toggleBtn.click();
     await expect(sidebar).toHaveClass(/\bcollapsed\b/);
+    await expect(toggleBtn.locator("svg path")).toHaveAttribute("d", /M5 4h14/);
     await expect(compactTrack.locator('button[data-tab="people"]')).toContainText("人");
     await expect(compactTrack.locator('button[data-tab="zones"]')).toContainText("区域");
 
@@ -662,8 +673,9 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     await expect(
       page.locator('amap-overview .detail-body[data-detail-entity="person.suqing"]'),
     ).toBeVisible();
-    await page.locator('amap-overview button[data-action="toggle-collapse"]').click();
+    await toggleBtn.click();
     await expect(sidebar).toHaveClass(/\bcollapsed\b/);
+    await expect(toggleBtn.locator("svg path")).toHaveAttribute("d", /M5 4h14/);
 
     const chip = page.locator("amap-overview .collapsed-chip-btn");
     await expect(chip).toBeVisible();

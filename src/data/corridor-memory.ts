@@ -15,6 +15,7 @@ export interface CorridorSample {
 export interface EntityPriorContext {
   trackerEntries: NormalizedHistoryEntry[];
   historicalSamples: CorridorSample[];
+  entityEntries?: NormalizedHistoryEntry[];
 }
 
 export interface CorridorMemoryCacheOptions {
@@ -354,7 +355,7 @@ export class CorridorMemoryCache {
       return cached.context;
     }
     if (!hass?.callWS) {
-      return { trackerEntries: [], historicalSamples: [] };
+      return { trackerEntries: [], historicalSamples: [], entityEntries: [] };
     }
     const sourceId = entity.sourceEntityId?.startsWith("device_tracker.") ? entity.sourceEntityId : null;
     const entityIds = sourceId && sourceId !== entity.entityId
@@ -386,11 +387,12 @@ export class CorridorMemoryCache {
       const context: EntityPriorContext = {
         trackerEntries,
         historicalSamples: buildCorridorSamples(combined, entity.coordType),
+        entityEntries: byId.get(entity.entityId) ?? [],
       };
       this._cache.set(entity.entityId, { fetchedAtMs: now, days, context });
       return context;
     } catch {
-      return { trackerEntries: [], historicalSamples: [] };
+      return { trackerEntries: [], historicalSamples: [], entityEntries: [] };
     }
   }
 }

@@ -103,6 +103,18 @@ export interface EntityHistoryResult {
   segments: TrackSegment[];
   zoneActivity: ZoneActivityItem[];
   fetchedAtMs: number;
+  entries?: NormalizedHistoryEntry[];
+  entityNames?: Record<string, string>;
+}
+
+export interface ExtendInProgressOriginParams {
+  base: EntityHistoryResult;
+  priorEntityEntries: NormalizedHistoryEntry[];
+  entity: ParsedMapEntity;
+  zones: ParsedMapEntity[];
+  isDark?: boolean;
+  entityNames?: Record<string, string>;
+  maxLookbackMs?: number;
 }
 
 export interface NormalizedHistoryEntry {
@@ -168,6 +180,9 @@ const DWELL_ZONE_RADIUS_M = 250;
 const GAP_SPLIT_MS = 10 * 60_000;
 const MIN_LEG_METERS = 45;
 const TRANSIENT_BLIP_MAX_MS = 45_000;
+const ORIGIN_MAX_GAP_MS = 45 * 60_000;
+const ORIGIN_DWELL_TAIL_MS = 30 * 60_000;
+const ORIGIN_LOOKBACK_MS = 3 * MS_PER_HOUR;
 const isTransientAwayKey = (k: string) =>
   k === "persons:" || k === "count:0" || k === "state:not_home" || k === "state:unavailable" || k === "state:unknown";
 
@@ -1138,6 +1153,147 @@ export function formatDurationZh(durationMs: number): string {
   return remH > 0 ? `${days}天${remH}小时` : `${days}天`;
 }
 
+function entryToTrackPoint(
+  entry: NormalizedHistoryEntry,
+  entity: ParsedMapEntity,
+  zones: ParsedMapEntity[],
+): HistoryTrackPoint | null {
+  const raw = validCoords(entry.attributes);
+  if (!raw) {
+    return null;
+  }
+  const [rawLng, rawLat] = raw;
+  const [gcjLng, gcjLat] = toGcj02(rawLng, rawLat, entity.coordType);
+  const [wgsLng, wgsLat] = toWgs84(rawLng, rawLat, entity.coordType);
+  const place = resolvePlace(entry.state, [gcjLng, gcjLat], zones);
+  const motion = extractMotionAttrs(entry.attributes);
+  return {
+    timestampMs: entry.timestampMs,
+    rawLng,
+    rawLat,
+    gcjLng,
+    gcjLat,
+    wgsLng,
+    wgsLat,
+    gpsAccuracy: isFin(entry.attributes.gps_accuracy) ? entry.attributes.gps_accuracy : null,
+    state: entry.state,
+    zoneId: place.zoneId,
+    zoneLabel: place.zoneLabel,
+    courseDeg: motion.courseDeg,
+    speedMps: motion.speedMps,
+  };
+}
+
+/** Restores an in-progress trip origin from prior entity entries without extra WS calls. */
+export function extendInProgressOrigin(params: ExtendInProgressOriginParams): EntityHistoryResult | null {
+  const {
+    base,
+    priorEntityEntries,
+    entity,
+    zones,
+    isDark = true,
+    entityNames,
+    maxLookbackMs = ORIGIN_LOOKBACK_MS,
+  } = params;
+  if (base.points.length < 2 || priorEntityEntries.length === 0 || entity.domain === "zone") {
+    return null;
+  }
+  const windowStartMs = base.fetchedAtMs - base.hours * MS_PER_HOUR;
+  const firstPt = base.points[0]!;
+  if (firstPt.zoneId !== null || firstPt.timestampMs - windowStartMs > ORIGIN_MAX_GAP_MS) {
+    return null;
+  }
+  let headEnd = 0;
+  while (headEnd + 1 < base.points.length && sameDwell(firstPt, base.points[headEnd + 1]!)) {
+    headEnd += 1;
+  }
+  if (headEnd > 0 && base.points[headEnd]!.timestampMs - firstPt.timestampMs >= DWELL_CLUSTER_MS) {
+    return null;
+  }
+  const lookbackStartMs = windowStartMs - maxLookbackMs;
+  const priorPts: HistoryTrackPoint[] = [];
+  for (const entry of priorEntityEntries) {
+    if (entry.timestampMs >= lookbackStartMs && entry.timestampMs < firstPt.timestampMs) {
+      const pt = entryToTrackPoint(entry, entity, zones);
+      if (pt) priorPts.push(pt);
+    }
+  }
+  if (priorPts.length === 0) {
+    return null;
+  }
+  priorPts.sort((a, b) => a.timestampMs - b.timestampMs);
+
+  const prefixRev: HistoryTrackPoint[] = [];
+  let nextAfter = firstPt;
+  for (let k = priorPts.length - 1; k >= 0; k -= 1) {
+    const cand = priorPts[k]!;
+    if (nextAfter.timestampMs - cand.timestampMs > ORIGIN_MAX_GAP_MS) {
+      break;
+    }
+    if (ptDist(cand, nextAfter) < 1 && cand.zoneId === nextAfter.zoneId && cand.timestampMs === nextAfter.timestampMs) {
+      continue;
+    }
+    prefixRev.push(cand);
+    nextAfter = cand;
+    if (cand.zoneId !== null) {
+      for (let j = k - 1; j >= 0; j -= 1) {
+        const prev = priorPts[j]!;
+        if (cand.timestampMs - prev.timestampMs > ORIGIN_DWELL_TAIL_MS || prev.zoneId !== cand.zoneId || !sameDwell(prev, cand)) {
+          break;
+        }
+        prefixRev.push(prev);
+      }
+      break;
+    }
+    if (
+      prefixRev.length >= 2
+      && prefixRev.some((later) => later !== cand && later.timestampMs - cand.timestampMs >= DWELL_CLUSTER_MS && ptDist(cand, later) <= DWELL_RADIUS_M)
+    ) {
+      break;
+    }
+  }
+  if (prefixRev.length === 0) {
+    return null;
+  }
+  const cleaned = cleanTrackPoints([...prefixRev.reverse(), ...base.points]);
+  const legs = splitTrackIntoLegs(cleaned);
+  if (legs.length === 0 || legs[0]!.startMs >= firstPt.timestampMs) {
+    return null;
+  }
+  const resolvedNames = entityNames ?? base.entityNames;
+  let zoneActivity = base.zoneActivity;
+  if (base.entries) {
+    const actStartMs = legs[0]!.startMs - 60_000;
+    const seen = new Set<string>();
+    const merged: NormalizedHistoryEntry[] = [];
+    for (const e of base.entries) {
+      seen.add(`${e.timestampMs}|${e.state}`);
+      merged.push(e);
+    }
+    for (const e of priorEntityEntries) {
+      if (e.timestampMs >= actStartMs && e.timestampMs < firstPt.timestampMs && !seen.has(`${e.timestampMs}|${e.state}`)) {
+        seen.add(`${e.timestampMs}|${e.state}`);
+        merged.push(e);
+      }
+    }
+    zoneActivity = compressZoneActivity({
+      entity,
+      entries: merged,
+      zones,
+      nowMs: base.fetchedAtMs,
+      entityNames: resolvedNames,
+    });
+  }
+  return {
+    ...base,
+    points: cleaned,
+    legs,
+    segments: buildLegTrackSegments(legs, { isDark }),
+    zoneActivity,
+    entityNames: resolvedNames,
+  };
+}
+
 /** Gets entity history through Home Assistant WebSocket and changes tracks locally. */
 export async function fetchEntityHistory(params: FetchEntityHistoryParams): Promise<EntityHistoryResult> {
   const { hass, entity, zones, hoursToShow, nowMs, isDark = true, entityNames } = params;
@@ -1172,29 +1328,8 @@ export async function fetchEntityHistory(params: FetchEntityHistoryParams): Prom
   const points: HistoryTrackPoint[] = [];
   if (entity.domain !== "zone") {
     for (const entry of entries) {
-      const raw = validCoords(entry.attributes);
-      if (raw) {
-        const [rawLng, rawLat] = raw;
-        const [gcjLng, gcjLat] = toGcj02(rawLng, rawLat, entity.coordType);
-        const [wgsLng, wgsLat] = toWgs84(rawLng, rawLat, entity.coordType);
-        const place = resolvePlace(entry.state, [gcjLng, gcjLat], zones);
-        const motion = extractMotionAttrs(entry.attributes);
-        points.push({
-          timestampMs: entry.timestampMs,
-          rawLng,
-          rawLat,
-          gcjLng,
-          gcjLat,
-          wgsLng,
-          wgsLat,
-          gpsAccuracy: isFin(entry.attributes.gps_accuracy) ? entry.attributes.gps_accuracy : null,
-          state: entry.state,
-          zoneId: place.zoneId,
-          zoneLabel: place.zoneLabel,
-          courseDeg: motion.courseDeg,
-          speedMps: motion.speedMps,
-        });
-      }
+      const pt = entryToTrackPoint(entry, entity, zones);
+      if (pt) points.push(pt);
     }
   }
 
@@ -1251,5 +1386,7 @@ export async function fetchEntityHistory(params: FetchEntityHistoryParams): Prom
     segments: legs.length > 0 ? buildLegTrackSegments(legs, { isDark }) : buildGradientSegments(cleaned, { isDark }),
     zoneActivity: compressZoneActivity({ entity, entries, zones, nowMs: resolvedNow, entityNames: names }),
     fetchedAtMs: resolvedNow,
+    entries,
+    entityNames: names,
   };
 }
