@@ -34,7 +34,7 @@
 3. 重启 Home Assistant。
 
 ::: info 版本与运行要求
-`ha_amap` 当前版本为 `0.7.7`，要求 Home Assistant `2024.7.0` 及以上，且不包含任何外部 PyPI 依赖（`requirements: []`）。
+`ha_amap` 当前版本为 `0.7.8`，要求 Home Assistant `2024.7.0` 及以上，且不包含任何外部 PyPI 依赖（`requirements: []`）。
 :::
 
 ## 3. 配置集成与侧边栏面板

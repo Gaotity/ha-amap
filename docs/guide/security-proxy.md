@@ -83,7 +83,7 @@ webapi.amap.com / restapi.amap.com
 | 服务 | 存储键（缓存 / 预算） | 缓存 TTL | LRU 上限 | 最小间隔 | 单次超时 | 默认日上限（最大） |
 | --- | --- | --- | --- | --- | --- | --- |
 | `GeocoderService` | `ha-amap-card:geocoder-cache:v1` / `ha-amap-card:geocoder-budget:v1` | `24h`（`86400000 ms`） | `200` 条 | `550 ms` | `8 s` | `100`（上限 `200`） |
-| `RoadSnapService` | `ha-amap-card:road-snap-cache:v0.7.7` / `ha-amap-card:road-snap-budget:v5` | `24h`（`86400000 ms`） | `80` 条 | `220 ms` | `10 s` | `150`（上限 `300`） |
+| `RoadSnapService` | `ha-amap-card:road-snap-cache:v0.7.8` / `ha-amap-card:road-snap-budget:v5` | `24h`（`86400000 ms`） | `80` 条 | `220 ms` | `10 s` | `150`（上限 `300`） |
 | `PlaceSearchService` | `ha-amap-card:place-search-cache:v1` / `ha-amap-card:place-search-budget:v1` | `24h`（`86400000 ms`） | `60` 条 | `200 ms` | `10 s` | `120`（上限 `200`） |
 | `CorridorMemoryCache` | 仅内存 `Map`（无 `localStorage` 写入） | `30 min`（`1800000 ms`） | 按实体键 | 复用 HA WS | — | `0` 高德配额（默认回看 `7` 天） |
 
