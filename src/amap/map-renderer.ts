@@ -1,3 +1,4 @@
+import { clamp } from "es-toolkit";
 import type { ParsedEntitiesSnapshot, ParsedMapEntity } from "../data/entities";
 import type { HistoryTrackPoint, PlaybackSample, TrackSegment } from "../data/history";
 import {
@@ -135,6 +136,7 @@ export interface FocusEntityParams {
   durationMs?: number;
   smooth?: boolean;
   frameDtMs?: number;
+  dynamicZoom?: number;
 }
 
 function toFailureInfo(error: unknown): MapInitErrorInfo {
@@ -412,8 +414,10 @@ export class AmapMapRenderer {
   private _ch: Array<() => void> = [];
   private _ig = 0;
   private _lp = 0;
-  private _fc: [number, number] | null = null;
-  private _fd: [number, number] | null = null;
+  private _fcRaw: [number, number] | null = null;
+  private _fdRaw: [number, number] | null = null;
+  private _fz: number | null = null;
+  private _lsz = NaN;
   private _ft = 0;
   private _fs = false;
 
@@ -587,11 +591,11 @@ export class AmapMapRenderer {
       };
 
       const handleZoomChange = () => {
-        this._syncZoom();
+        this._syncZoom(true);
       };
 
       const handleZoomEnd = () => {
-        this._syncZoom();
+        this._syncZoom(false);
         if (this._mp) {
           this._ck.onZoomChange?.(this._mp.getZoom());
         }
@@ -1115,12 +1119,17 @@ export class AmapMapRenderer {
     }
   }
 
-  private _syncZoom(): void {
+  private _syncZoom(throttle = false): void {
     const map = this._mp;
     const zoom = map?.getZoom();
     if (!map || typeof zoom !== "number" || !Number.isFinite(zoom)) {
       return;
     }
+    // Skip expensive collision checks during tiny sub-step playback zoom updates.
+    if (throttle && this._pbOn && Number.isFinite(this._lsz) && Math.abs(zoom - this._lsz) < 0.04) {
+      return;
+    }
+    this._lsz = zoom;
     for (const entry of this._zc) {
       entry.zFade = Math.round(circleZoomFade(circlePixelRadius(entry.lat, entry.radius, zoom)) * 1000) / 1000;
     }
@@ -1455,7 +1464,7 @@ export class AmapMapRenderer {
       });
     }
 
-    this._syncZoom();
+    this._syncZoom(false);
   }
 
   fitAll(params: FitAllParams): void {
@@ -1547,15 +1556,19 @@ export class AmapMapRenderer {
     points: Array<[number, number]>,
     initialSample: [number, number],
     params: FocusEntityParams,
-    preserveZoom = false
+    preserveZoom = false,
+    initialDynamicZoom?: number
   ): number {
+    const hasDyn = typeof initialDynamicZoom === "number" && Number.isFinite(initialDynamicZoom);
     if (!this._mp) {
-      return preserveZoom ? (params.zoom ?? 12) : computePlaybackCruiseZoom(points, params.zoom ?? 12);
+      return preserveZoom ? (params.zoom ?? 12) : hasDyn ? initialDynamicZoom : computePlaybackCruiseZoom(points, params.zoom ?? 12);
     }
     const currentZoom = this._mp.getZoom();
     const cruiseZoom = preserveZoom && Number.isFinite(currentZoom)
       ? currentZoom
-      : computePlaybackCruiseZoom(points, currentZoom);
+      : hasDyn
+        ? initialDynamicZoom
+        : computePlaybackCruiseZoom(points, currentZoom);
     const compensated = computeCompensatedCenter(
       this._mp,
       initialSample,
@@ -1568,8 +1581,9 @@ export class AmapMapRenderer {
     const distPx = Math.hypot(pxX(tPx) - pxX(cPx), pxY(tPx) - pxY(cPx));
     this._mp.setZoomAndCenter(cruiseZoom, compensated, false, 420);
     this._lp = Date.now();
-    this._fc = [compensated.getLng(), compensated.getLat()];
-    this._fd = null;
+    this._fcRaw = null;
+    this._fdRaw = null;
+    this._fz = cruiseZoom;
     this._ft = 0;
     this._fs = Boolean(preserveZoom && Math.abs(cruiseZoom - currentZoom) <= 0.05 && distPx <= 24);
     return cruiseZoom;
@@ -1590,51 +1604,71 @@ export class AmapMapRenderer {
     if (params.smooth) {
       const now = Date.now();
       if (!this._fs && now - this._lp < 430) {
-        this._fc = null;
-        this._fd = null;
+        this._fcRaw = null;
+        this._fdRaw = null;
+        this._fz = activeZoom;
         this._ft = now;
         return false;
       }
-      const wLa = lookAhead ? 0.25 * Math.max(0, Math.min(1, 1 - Math.max(0, activeZoom - 15) / 1.2)) : 0;
+      const dt = Math.min(80, Math.max(1, params.frameDtMs ?? (this._ft ? now - this._ft : 16)));
+      let nextZoom = activeZoom;
+      if (typeof params.dynamicZoom === "number" && Number.isFinite(params.dynamicZoom)) {
+        const curZ = this._fz ?? activeZoom;
+        const dz = params.dynamicZoom - curZ;
+        if (Math.abs(dz) <= 0.0025 && Math.abs(params.dynamicZoom - zoom) <= 0.003) {
+          nextZoom = zoom;
+          this._fz = params.dynamicZoom;
+        } else {
+          const tau = dz < 0 ? 900 : 1350;
+          const rawStep = dz * (1 - Math.exp(-dt / tau));
+          const maxStep = 0.65 * (dt / 1000);
+          nextZoom = curZ + clamp(rawStep, -maxStep, maxStep);
+          this._fz = nextZoom;
+        }
+      } else {
+        this._fz = nextZoom;
+      }
+      const wLa = lookAhead ? 0.25 * Math.max(0, Math.min(1, 1 - Math.max(0, nextZoom - 15) / 1.2)) : 0;
       const wPt = 1 - wLa;
       const la = lookAhead ?? point;
       const target: [number, number] = [point[0] * wPt + la[0] * wLa, point[1] * wPt + la[1] * wLa];
       const offsets = this._off(params);
       const dx = (Math.max(0, offsets.left ?? 0) - Math.max(0, offsets.right ?? 0)) * 0.5;
       const dy = (Math.max(0, offsets.top ?? 0) - Math.max(0, offsets.bottom ?? 0)) * 0.5;
-      let dLng = target[0];
-      let dLat = target[1];
-      if (dx !== 0 || dy !== 0) {
-        const refPx = map.lngLatToPixel(map.getCenter(), activeZoom);
+      const pxScale = (z: number): [number, number] => {
+        if (dx === 0 && dy === 0) return [0, 0];
+        const refPx = map.lngLatToPixel(map.getCenter(), z);
         const rx = pxX(refPx);
         const ry = pxY(refPx);
-        const pPlus = map.pixelToLngLat(mkFloatPx(rx + 64, ry + 64), activeZoom);
-        const pMinus = map.pixelToLngLat(mkFloatPx(rx - 64, ry - 64), activeZoom);
-        dLng = target[0] - dx * ((pPlus.getLng() - pMinus.getLng()) / 128);
-        dLat = target[1] - dy * ((pPlus.getLat() - pMinus.getLat()) / 128);
-      }
-      let cur = this._fc;
-      if (!cur || this._ft === 0 || now - this._ft > 250) {
+        const pPlus = map.pixelToLngLat(mkFloatPx(rx + 64, ry + 64), z);
+        const pMinus = map.pixelToLngLat(mkFloatPx(rx - 64, ry - 64), z);
+        return [(pPlus.getLng() - pMinus.getLng()) / 128, (pPlus.getLat() - pMinus.getLat()) / 128];
+      };
+      // Filter center motion in uncompensated coordinates so zoom changes do not drift under viewport offsets.
+      let curRaw = this._fcRaw;
+      if (!curRaw || this._ft === 0 || now - this._ft > 250) {
         const mc = map.getCenter();
-        cur = [mc.getLng(), mc.getLat()];
-        this._fd = [dLng, dLat];
+        const scCur = pxScale(activeZoom);
+        curRaw = [mc.getLng() + dx * scCur[0], mc.getLat() + dy * scCur[1]];
+        this._fdRaw = [target[0], target[1]];
       }
-      const prevD = this._fd ?? [dLng, dLat];
-      const ddLng = dLng - prevD[0];
-      const ddLat = dLat - prevD[1];
-      this._fd = [dLng, dLat];
+      const prevD = this._fdRaw ?? [target[0], target[1]];
+      const ddLng = target[0] - prevD[0];
+      const ddLat = target[1] - prevD[1];
+      this._fdRaw = [target[0], target[1]];
       const jump = Math.hypot(ddLng, ddLat) >= 0.02;
-      const predLng = jump ? cur[0] : cur[0] + ddLng;
-      const predLat = jump ? cur[1] : cur[1] + ddLat;
-      const dt = Math.min(80, Math.max(1, params.frameDtMs ?? (this._ft ? now - this._ft : 16)));
+      const predLng = jump ? curRaw[0] : curRaw[0] + ddLng;
+      const predLat = jump ? curRaw[1] : curRaw[1] + ddLat;
       this._ft = now;
       const a = 1 - Math.exp(-dt / 140);
-      const next: [number, number] = [predLng + (dLng - predLng) * a, predLat + (dLat - predLat) * a];
-      this._fc = next;
-      if (typeof map.setCenter === "function" && Math.abs(zoom - activeZoom) < 1e-3) {
-        map.setCenter(next, true, 0);
+      const nextRaw: [number, number] = [predLng + (target[0] - predLng) * a, predLat + (target[1] - predLat) * a];
+      this._fcRaw = nextRaw;
+      const scNext = pxScale(nextZoom);
+      const nextComp: [number, number] = [nextRaw[0] - dx * scNext[0], nextRaw[1] - dy * scNext[1]];
+      if (typeof map.setCenter === "function" && Math.abs(zoom - nextZoom) < 1e-3) {
+        map.setCenter(nextComp, true, 0);
       } else {
-        map.setZoomAndCenter(activeZoom, next, true, 0);
+        map.setZoomAndCenter(nextZoom, nextComp, true, 0);
       }
       return true;
     }
@@ -1725,8 +1759,10 @@ export class AmapMapRenderer {
     this._ns = null;
     this._nl = null;
     this._lp = 0;
-    this._fc = null;
-    this._fd = null;
+    this._fcRaw = null;
+    this._fdRaw = null;
+    this._fz = null;
+    this._lsz = NaN;
     this._ft = 0;
     this._fs = false;
   }

@@ -11,6 +11,15 @@ Before `1.0.0`, `ha-amap` uses these rules:
 - A signed `vX.Y.Z` tag on `main` triggers `.github/workflows/release.yml`, which publishes `ha_amap.zip` and
   `ha-amap.js` for HACS releases.
 
+## [0.7.3] - 2026-12-22
+
+- Add an 81-knot playback zoom profile with morphological opening and closing, a `0.26` deadband latch, and
+  speed-multiplier damping.
+- Use lower zoom on straight expressways and higher zoom on winding departure streets, arrival streets, and dwells.
+- Limit dynamic zoom changes to `0.65 zoom/s` and lock viewport offset compensation during zoom changes.
+- Use `map.setCenter` without zoom updates when the dynamic zoom is stable.
+- Ignore `zoomchange` collision checks for zoom steps less than `0.04` during playback.
+
 ## [0.7.2] - 2026-12-22
 
 - Prefer straight mid-corridor anchors over sharp interchange bends when the service selects `AMap.Driving` waypoints.
