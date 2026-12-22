@@ -1549,6 +1549,34 @@ function pickBestRoute(
   return bestCoords;
 }
 
+function fetchSingleWalking(
+  amap: AMapNamespace,
+  a: Coord,
+  b: Coord,
+  req: ReqFn,
+  proxyCtx: ProxyFetchCtx | null,
+  prefix = "walk-term",
+): Promise<Coord[]> {
+  const a6 = coord6(a);
+  const b6 = coord6(b);
+  return req(cacheKeyCoords(prefix, [a, b]), "AMap.Walking", (done) =>
+    typeof amap.Walking === "function"
+      ? new amap.Walking({ hideMarkers: true }).search(a6, b6, (st, res) => {
+          if (st === "complete") {
+            done(extractRoute(res), null);
+          } else if (proxyCtx && isScriptLoadFailure(st, res)) {
+            void fetchProxyDirection(proxyCtx, "v3/direction/walking", {
+              origin: `${a6[0]},${a6[1]}`,
+              destination: `${b6[0]},${b6[1]}`,
+            }).then((fb) => (fb.ok ? done(extractRoute(fb.data), null) : done([], fb.err)));
+          } else {
+            done([], toQuotaErrorPayload(st, res));
+          }
+        })
+      : done([], null),
+  );
+}
+
 async function runWalk(
   amap: AMapNamespace,
   anchors: HistoryTrackPoint[],
@@ -1557,32 +1585,166 @@ async function runWalk(
 ): Promise<Coord[]> {
   const out: Coord[] = [];
   for (let i = 0; i < anchors.length - 1; i += 1) {
-    const a = anchors[i]!;
-    const b = anchors[i + 1]!;
-    const a6 = ll6(a);
-    const b6 = ll6(b);
-    const c = await req(cacheKey("walking", [a, b]), "AMap.Walking", (done) =>
-      typeof amap.Walking === "function"
-        ? new amap.Walking({ hideMarkers: true }).search(a6, b6, (st, res) => {
-            if (st === "complete") {
-              done(extractRoute(res), null);
-            } else if (proxyCtx && isScriptLoadFailure(st, res)) {
-              void fetchProxyDirection(proxyCtx, "v3/direction/walking", {
-                origin: `${a6[0]},${a6[1]}`,
-                destination: `${b6[0]},${b6[1]}`,
-              }).then((fb) => (fb.ok ? done(extractRoute(fb.data), null) : done([], fb.err)));
-            } else {
-              done([], toQuotaErrorPayload(st, res));
-            }
-          })
-        : done([], null),
-    );
+    const c = await fetchSingleWalking(amap, ll(anchors[i]!), ll(anchors[i + 1]!), req, proxyCtx, "walking");
     if (c.length < 2) {
       return [];
     }
     out.push(...(out.length ? c.slice(1) : c));
   }
   return out;
+}
+
+function subdivideLinearCoords(a: Coord, b: Coord, maxStepM = 25): Coord[] {
+  const steps = Math.max(1, Math.ceil(pDist(a, b) / maxStepM));
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    const f = i / steps;
+    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  });
+}
+
+function bestTrimArc(coords: Coord[], cum: number[], lo: number, hi: number, target: Coord): { s: number; d: number } {
+  let sBest = lo;
+  let dBest = Infinity;
+  for (let s = lo; s <= hi; s += 8) {
+    const d = pDist(pointAtArc(coords, cum, s), target);
+    if (d < dBest) {
+      dBest = d;
+      sBest = s;
+    }
+  }
+  return { s: sBest, d: dBest };
+}
+
+function findBacktrackJoin(
+  coords: Coord[],
+  cum: number[],
+  sStart: number,
+  sEnd: number,
+  walk: Coord[],
+  jFrom: number,
+  jTo: number,
+  preferLast: boolean,
+): { sJoin: number; jMatch: number } | null {
+  if (sEnd < sStart) {
+    return null;
+  }
+  const step = preferLast ? -8 : 8;
+  for (let s = preferLast ? sEnd : sStart; preferLast ? s >= sStart : s <= sEnd; s += step) {
+    const sp = pointAtArc(coords, cum, s);
+    let bestJ = -1;
+    let bestD = 16;
+    for (let j = jFrom; j < jTo; j += 1) {
+      const d = pDist(walk[j]!, sp);
+      if (d <= bestD) {
+        bestD = d;
+        bestJ = j;
+      }
+    }
+    if (bestJ >= 0) {
+      return { sJoin: s, jMatch: bestJ };
+    }
+  }
+  return null;
+}
+
+async function connectTerminalEndpoints(
+  amap: AMapNamespace,
+  req: ReqFn,
+  rawCh: HistoryTrackPoint[],
+  initialCoords: Coord[],
+  proxyCtx: ProxyFetchCtx | null,
+  useWalkingApi: boolean,
+): Promise<{ coords: Coord[]; walkSegs: Coord[][] }> {
+  let c = initialCoords;
+  const walkSegs: Coord[][] = [];
+  if (c.length < 2 || rawCh.length < 2) {
+    return { coords: c, walkSegs };
+  }
+  const connectEnd = async (isDest: boolean) => {
+    const target = ll(isDest ? rawCh[rawCh.length - 1]! : rawCh[0]!);
+    const tip = () => (isDest ? c[c.length - 1]! : c[0]!);
+    let gap = pDist(tip(), target);
+    if (gap <= 12 || gap > 650) {
+      return;
+    }
+    const trim = (maxWin: number, minSave: number) => {
+      const cum = computeCumArc(c);
+      const total = cum[cum.length - 1]!;
+      const win = Math.min(maxWin, total * (maxWin > 200 ? 0.35 : 0.25));
+      if (total <= (maxWin > 200 ? 40 : 20)) {
+        return;
+      }
+      const lo = isDest ? Math.max(20, total - win) : 0;
+      const hi = isDest ? total : Math.min(total - 20, win);
+      const best = bestTrimArc(c, cum, lo, hi, target);
+      if (best.d + minSave < gap) {
+        c = isDest ? prefixToArc(c, cum, best.s) : suffixFromArc(c, cum, best.s);
+        gap = best.d;
+      }
+    };
+    trim(380, 18);
+    if (useWalkingApi && gap > 22 && gap <= 550) {
+      const w = await fetchSingleWalking(amap, isDest ? tip() : target, isDest ? target : tip(), req, proxyCtx);
+      if (w.length >= 2 && pathDist(w) <= Math.max(gap * 2.4, gap + 100)) {
+        const cum2 = computeCumArc(c);
+        const total2 = cum2[cum2.length - 1]!;
+        const join = isDest
+          ? findBacktrackJoin(c, cum2, Math.max(20, total2 - 350), Math.max(20, total2 - 15), w, 1, w.length, false)
+          : findBacktrackJoin(c, cum2, 15, Math.min(total2 - 20, 350), w, 0, w.length - 1, true);
+        const cand = dedupeCoords(
+          isDest
+            ? join
+              ? [...prefixToArc(c, cum2, join.sJoin), ...w.slice(join.jMatch)]
+              : [...c, ...w]
+            : join
+              ? [...w.slice(0, join.jMatch + 1), ...suffixFromArc(c, cum2, join.sJoin)]
+              : [...w, ...c],
+        );
+        if (measureUnsupportedLoopMeters(cand, rawCh, false) <= measureUnsupportedLoopMeters(c, rawCh, false) + 45) {
+          c = cand;
+          walkSegs.push(w);
+        }
+      }
+    }
+    gap = pDist(tip(), target);
+    if (gap > 3 && gap <= 320) {
+      trim(160, 12);
+      c = dedupeCoords(
+        isDest
+          ? [...c, ...subdivideLinearCoords(tip(), target, 25).slice(1)]
+          : [...subdivideLinearCoords(target, tip(), 25).slice(0, -1), ...c],
+      );
+    }
+  };
+  await connectEnd(true);
+  await connectEnd(false);
+  return { coords: c, walkSegs };
+}
+
+function capTerminalConfidence(
+  pts: HistoryTrackPoint[],
+  baseCoords: Coord[],
+  walkSegs: Coord[][] = [],
+  walkCap = 0.70,
+  pinCap = 0.64,
+): HistoryTrackPoint[] {
+  if (pts.length === 0 || baseCoords.length < 2) {
+    return pts;
+  }
+  const lng0 = baseCoords[0]![0];
+  const lat0 = baseCoords[0]![1];
+  const mLng = planeScale(lat0);
+  const toXY = ([lng, lat]: Coord): Coord => [(lng - lng0) * mLng, (lat - lat0) * M_LAT];
+  const baseXY = baseCoords.map(toXY);
+  const walkXYs = walkSegs.filter((s) => s.length >= 2).map((s) => s.map(toXY));
+  return pts.map((pt) => {
+    const [px, py] = toXY(ll(pt));
+    if (minDistToPoly(px, py, baseXY) <= 18) {
+      return pt;
+    }
+    const cap = walkXYs.some((xy) => minDistToPoly(px, py, xy) <= 18) ? walkCap : pinCap;
+    return stampConfidence(pt, Math.min(pt.confidenceScore ?? 0.68, cap));
+  });
 }
 
 function runGrasp(amap: AMapNamespace, pts: HistoryTrackPoint[], req: ReqFn): Promise<Coord[]> {
@@ -1655,6 +1817,8 @@ function projectDriveSegment(
   c: Coord[],
   historicalSamples: CorridorSample[],
   usedVirtual: boolean,
+  motorCoords: Coord[] = c,
+  walkSegs: Coord[][] = [],
 ): { pts: HistoryTrackPoint[]; historyAssisted: boolean } {
   const historySupportRatio = historicalSamples.length > 0
     ? computeCorridorSupport(c, historicalSamples, rawCh[0]!.timestampMs, rawCh[rawCh.length - 1]!.timestampMs)
@@ -1691,7 +1855,10 @@ function projectDriveSegment(
     }
     return sc;
   });
-  return { pts, historyAssisted };
+  return {
+    pts: motorCoords === c && walkSegs.length === 0 ? pts : capTerminalConfidence(pts, motorCoords, walkSegs),
+    historyAssisted,
+  };
 }
 
 async function healSyntheticLoops(
@@ -1986,7 +2153,10 @@ async function runDrive(
           if (measureUnsupportedLoopMeters(stitchedCoords, stitchedRaw, true) >= 160) {
             stitchedCoords = await healSyntheticLoops(amap, req, stitchedRaw, stitchedCoords, true, historicalSamples, proxyCtx);
           }
-          const seg = projectDriveSegment(stitchedRaw, stitchedCoords, historicalSamples, false);
+          const motorCoords = stitchedCoords;
+          const conn = await connectTerminalEndpoints(amap, req, stitchedRaw, stitchedCoords, proxyCtx, true);
+          stitchedCoords = conn.coords;
+          const seg = projectDriveSegment(stitchedRaw, stitchedCoords, historicalSamples, false, motorCoords, conn.walkSegs);
           historyAssisted ||= seg.historyAssisted;
           pairOut.push(...(pairOut.length ? seg.pts.slice(1) : seg.pts));
           stitchedCoords = [];
@@ -2031,10 +2201,13 @@ async function runDrive(
     matched ||= ok;
     let pts: HistoryTrackPoint[];
     if (ok) {
-      const seg = projectDriveSegment(rawCh, c, historicalSamples, false);
+      const motorCoords = c;
+      const conn = await connectTerminalEndpoints(amap, req, rawCh, c, proxyCtx, true);
+      c = conn.coords;
+      const seg = projectDriveSegment(rawCh, c, historicalSamples, false, motorCoords, conn.walkSegs);
       historyAssisted ||= seg.historyAssisted;
       pts = seg.pts;
-      prevEndHeadingRad = routeEndHeadingRad(c);
+      prevEndHeadingRad = routeEndHeadingRad(motorCoords);
     } else {
       pts = fitClothoidTrack(rawCh);
       prevEndHeadingRad = null;
@@ -2072,8 +2245,9 @@ async function snapLeg(
     const wa = capPts(rdp(workAnchors, 25), 5);
     const wc = wa.length >= 2 ? await runWalk(amap, wa, req, proxyCtx) : [];
     if (passesFidelityGate(workAnchors, wc, 120)) {
-      const rms = computeCappedRmsMeters(workAnchors, wc, 600);
-      const pts = projectPts(workAnchors, wc, (l, r) => {
+      const { coords: wcConn } = await connectTerminalEndpoints(amap, req, workAnchors, wc, proxyCtx, false);
+      const rms = computeCappedRmsMeters(workAnchors, wcConn, 600);
+      const pts = projectPts(workAnchors, wcConn, (l, r) => {
         const stepDt = Math.max(0, r.timestampMs - l.timestampMs);
         const stepM = ptDist(l, r);
         if (stepDt <= 480_000 && stepM <= 800) {
@@ -2081,7 +2255,7 @@ async function snapLeg(
         }
         return clamp(0.62 + (rms <= 20 ? 0.04 : rms <= 60 ? 0.01 : -0.04), 0.3, 0.98);
       });
-      return { points: pts, historyAssisted: false };
+      return { points: capTerminalConfidence(pts, wc, [], 0.66, 0.66), historyAssisted: false };
     }
     if (!active()) {
       return null;
@@ -2096,9 +2270,13 @@ async function snapLeg(
     computeCappedRmsMeters(workAnchors, gc, 600) <= 120 &&
     passesFidelityGate(workAnchors, gc, 220)
   ) {
-    const rms = computeCappedRmsMeters(workAnchors, gc, 600);
+    const conn = await connectTerminalEndpoints(amap, req, workAnchors, gc, proxyCtx, true);
+    const rms = computeCappedRmsMeters(workAnchors, conn.coords, 600);
     const graspScore = clamp(0.94 + (rms <= 15 ? 0.04 : rms <= 40 ? 0.01 : rms <= 100 ? -0.02 : -0.04), 0.9, 0.98);
-    return { points: projectPts(workAnchors, gc, () => graspScore), historyAssisted: false };
+    return {
+      points: capTerminalConfidence(projectPts(workAnchors, conn.coords, () => graspScore), gc, conn.walkSegs),
+      historyAssisted: false,
+    };
   }
   if (!active()) {
     return null;

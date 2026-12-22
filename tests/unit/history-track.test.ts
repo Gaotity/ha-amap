@@ -27,7 +27,7 @@ import {
   type HistoryTrackPoint,
   type HistoryTripLeg,
 } from "../../src/data/history";
-import { gcj02ToBd09, wgs84ToGcj02 } from "../../src/geo/coord-transform";
+import { gcj02ToBd09, haversineDistanceMeters, wgs84ToGcj02 } from "../../src/geo/coord-transform";
 import type { AMapMap, AMapNamespace } from "../../src/types/amap";
 import type { HomeAssistant } from "../../src/types/config";
 
@@ -575,6 +575,123 @@ describe("history data and trajectory helpers", () => {
     expect(legs).toHaveLength(2);
     expect(legs[0]!.distanceMeters).toBeGreaterThan(990);
     expect(legs[1]!.distanceMeters).toBeGreaterThan(800);
+  });
+
+  it("extends arriving legs to the settled indoor dwell point and starts departing legs from it", () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const homeLng = 116.39;
+    const homeLat = 39.9;
+    const fromM = (ts: number, x: number, y: number, extra: Partial<HistoryTrackPoint> = {}): HistoryTrackPoint => ({
+      timestampMs: ts,
+      rawLng: homeLng + x / mLng,
+      rawLat: homeLat + y / mLat,
+      gcjLng: homeLng + x / mLng,
+      gcjLat: homeLat + y / mLat,
+      wgsLng: homeLng + x / mLng,
+      wgsLat: homeLat + y / mLat,
+      state: extra.zoneId ? "home" : "not_home",
+      zoneId: null,
+      zoneLabel: null,
+      ...extra,
+    });
+
+    // 1. Stay of >= 5 min: gate entry 190 m south, then indoor fix at center (acc 7), then exit back past gate.
+    const stayPts = [
+      fromM(t0, 0, -600, { gpsAccuracy: 15 }),
+      fromM(t0 + 60_000, 0, -190, { zoneId: "zone.home", zoneLabel: "家", gpsAccuracy: 22 }),
+      fromM(t0 + 420_000, 0, 0, { zoneId: "zone.home", zoneLabel: "家", gpsAccuracy: 7 }),
+      fromM(t0 + 720_000, 2, 1, { zoneId: "zone.home", zoneLabel: "家", gpsAccuracy: 7 }),
+      fromM(t0 + 960_000, 0, -190, { zoneId: "zone.home", zoneLabel: "家", gpsAccuracy: 20 }),
+      fromM(t0 + 1_020_000, 0, -600, { gpsAccuracy: 15 }),
+    ];
+    const stayLegs = splitTrackIntoLegs(stayPts);
+    expect(stayLegs).toHaveLength(2);
+    const arrEnd = stayLegs[0]!.points.at(-1)!;
+    const depStart = stayLegs[1]!.points[0]!;
+    expect(haversineDistanceMeters(arrEnd.gcjLng, arrEnd.gcjLat, homeLng, homeLat)).toBeLessThan(5);
+    expect(arrEnd.timestampMs - (t0 + 60_000)).toBeGreaterThan(0);
+    expect(arrEnd.timestampMs - (t0 + 60_000)).toBeLessThan(120_000);
+    expect(haversineDistanceMeters(depStart.gcjLng, depStart.gcjLat, homeLng, homeLat)).toBeLessThan(5);
+
+    // 2. Terminal zone stay (< 5 min): still reaches settled indoor center at end of history window.
+    const termPts = [
+      fromM(t0, 0, -600, { gpsAccuracy: 15 }),
+      fromM(t0 + 60_000, 0, -190, { zoneId: "zone.home", zoneLabel: "家", gpsAccuracy: 22 }),
+      fromM(t0 + 150_000, 0, 0, { zoneId: "zone.home", zoneLabel: "家", gpsAccuracy: 7 }),
+    ];
+    const termLegs = splitTrackIntoLegs(termPts);
+    expect(termLegs).toHaveLength(1);
+    const termEnd = termLegs[0]!.points.at(-1)!;
+    expect(haversineDistanceMeters(termEnd.gcjLng, termEnd.gcjLat, homeLng, homeLat)).toBeLessThan(5);
+    expect(termEnd.timestampMs - (t0 + 60_000)).toBeLessThan(120_000);
+  });
+
+  it("appends a live settled entity coordinate in the same dwell >= 12 m away and ignores out-of-dwell updates", async () => {
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.906217 * Math.PI) / 180);
+    const gateLat = 39.906217 - 150 / mLat;
+    const settledLat = 39.906217;
+    const settledLng = 116.391275;
+    const nowMs = Date.parse("2026-12-15T10:05:00Z");
+    const histTsSec = Date.parse("2026-12-15T10:00:00Z") / 1000;
+
+    const { hass, snapshot } = createTestEntities();
+    hass.states["person.alice"] = {
+      ...hass.states["person.alice"]!,
+      state: "home",
+      attributes: {
+        friendly_name: "Alice",
+        latitude: settledLat,
+        longitude: settledLng,
+        gps_accuracy: 7,
+      },
+      last_updated: "2026-12-15T10:02:00Z",
+    };
+    const aliceSameDwell = parseEntities(hass, { show_all: true }).allById.get("person.alice")!;
+    const callWS = vi.fn(async () => ({
+      "person.alice": [
+        { s: "not_home", a: { latitude: gateLat - 500 / mLat, longitude: settledLng }, lu: histTsSec - 120 },
+        { s: "home", a: { latitude: gateLat, longitude: settledLng, gps_accuracy: 25 }, lu: histTsSec },
+      ],
+    }));
+
+    const res = await fetchEntityHistory({
+      hass: { ...hass, callWS: callWS as unknown as HomeAssistant["callWS"] },
+      entity: aliceSameDwell,
+      zones: snapshot.zones,
+      hoursToShow: 6,
+      nowMs,
+    });
+    expect(res.points).toHaveLength(3);
+    const [expGcjLng, expGcjLat] = wgs84ToGcj02(settledLng, settledLat);
+    expect(res.points.at(-1)!.gcjLng).toBeCloseTo(expGcjLng, 6);
+    expect(res.points.at(-1)!.gcjLat).toBeCloseTo(expGcjLat, 6);
+    expect(res.points.at(-1)!.timestampMs).toBe(Date.parse("2026-12-15T10:02:00Z"));
+    expect(res.points.at(-1)!.zoneId).toBe("zone.home");
+
+    // Out-of-dwell live coordinate (~2 km east) must not be appended.
+    hass.states["person.alice"] = {
+      ...hass.states["person.alice"]!,
+      state: "not_home",
+      attributes: {
+        friendly_name: "Alice",
+        latitude: settledLat,
+        longitude: settledLng + 2000 / mLng,
+        gps_accuracy: 10,
+      },
+      last_updated: "2026-12-15T10:02:00Z",
+    };
+    const aliceAway = parseEntities(hass, { show_all: true }).allById.get("person.alice")!;
+    const resAway = await fetchEntityHistory({
+      hass: { ...hass, callWS: callWS as unknown as HomeAssistant["callWS"] },
+      entity: aliceAway,
+      zones: snapshot.zones,
+      hoursToShow: 6,
+      nowMs,
+    });
+    expect(resAway.points).toHaveLength(2);
   });
 });
 

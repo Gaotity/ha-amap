@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "ha_amap"
-VERSION = "0.7.4"
+VERSION = "0.7.5"
 
 PANEL_URL_PATH = "ha-amap"
 PANEL_COMPONENT_NAME = "ha-amap-panel"

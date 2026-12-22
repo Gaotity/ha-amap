@@ -11,6 +11,22 @@ Before `1.0.0`, `ha-amap` uses these rules:
 - A signed `vX.Y.Z` tag on `main` triggers `.github/workflows/release.yml`, which publishes `ha_amap.zip` and
   `ha-amap.js` for HACS releases.
 
+## [0.7.5] - 2026-12-22
+
+- Add the current entity coordinate to track history when it is in the same dwell and at least `12 m` away.
+- Select the settled dwell point inside each stay of `5 min` or more and each final zone stay.
+- Move the end of each leg that enters a dwell to the settled dwell point with a bounded arrival timestamp.
+- Start the next leg at the settled dwell point when the exit point is at least `18 m` away.
+- Cut overshoot at the start and end of a route before terminal connection and before direct closure to the exact
+  coordinate.
+- Connect terminal gaps between `22 m` and `550 m` through `AMap.Walking` for `AMap.Driving` and `AMap.GraspRoad`
+  routes.
+- Remove street-side backtrack segments when an `AMap.Walking` route meets the earlier road path within `16 m`.
+- Close remaining terminal gaps between `3 m` and `320 m` directly to the exact origin or destination coordinate.
+- Send no extra `AMap.Walking` requests when a route starts and ends within `12 m` of the track endpoints.
+- Limit confidence scores below `0.72` (`inferred`) for terminal vertices more than `18 m` from the base route.
+- Update the road-snap cache key version to `v0.7.5`.
+
 ## [0.7.4] - 2026-12-22
 
 - Keep playback active and hold the timestamp position when road-snap updates replace the track.

@@ -338,7 +338,9 @@ describe("RoadSnapService", () => {
     };
     const resGrasp = await svc1.snapLegs({ legs: [graspLeg], enableRoadSnap: true, amap: mock1.amap });
     expect(mock1.graspCalls).toHaveLength(1);
-    expect(resGrasp[0]!.points[0]!.gcjLat).toBeCloseTo(39.9005, 4);
+    expect(resGrasp[0]!.points[0]!.gcjLat).toBeCloseTo(39.9, 6);
+    expect(resGrasp[0]!.points[0]!.confidence).toBe("inferred");
+    expect(resGrasp[0]!.points.some((p) => Math.abs(p.gcjLat - 39.9005) < 5e-5)).toBe(true);
 
     // 3. GraspRoad error falls back to Driving.
     const mockFail = createRoadMock({ failGrasp: true });
@@ -906,7 +908,7 @@ describe("RoadSnapService", () => {
   });
 
   it("uses package-versioned cache key, keeps v5 budget key, and recovers from JSONP script-block events through direct proxy fetch", async () => {
-    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.7.4");
+    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.7.5");
     expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe(`ha-amap-card:road-snap-cache:v${pkg.version}`);
     expect(ROAD_SNAP_BUDGET_STORAGE_KEY).toBe("ha-amap-card:road-snap-budget:v5");
 
@@ -1462,6 +1464,7 @@ describe("RoadSnapService", () => {
     };
     const mock = createRoadMock({
       drivingPolicyValue: 5,
+      walkingEmpty: true,
       drivingPath: (pts, policy) => {
         const origX = (pts[0]![0] - 116.3) * mLng;
         const destX = (pts[pts.length - 1]![0] - 116.3) * mLng;
@@ -1475,7 +1478,7 @@ describe("RoadSnapService", () => {
     const [res] = await svc.snapLegs({ legs: [leg], enableRoadSnap: true, amap: mock.amap });
     const coords = res!.points.map((p): [number, number] => [p.gcjLng, p.gcjLat]);
     expect(mock.drivingCalls.some((c) => c.policy === 2)).toBe(true);
-    expect(Math.min(...coords.map(([lng]) => (lng - 116.3) * mLng))).toBeGreaterThanOrEqual(80);
+    expect(Math.min(...coords.map(([lng]) => (lng - 116.3) * mLng))).toBeGreaterThanOrEqual(-1);
     expect(Math.max(...coords.map(([, lat]) => (lat - 39.9) * mLat))).toBeLessThanOrEqual(20);
     expect(measureUnsupportedLoopMeters(coords, anchors, true)).toBe(0);
     expect(
@@ -1590,5 +1593,112 @@ describe("RoadSnapService", () => {
           ((c.dest as [number, number])[0] - 116.3) * mLng < 3200,
       ),
     ).toBe(true);
+  });
+
+  it("connects gated compound arrival and departure without backtrack spurs and marks courtyard inferred", async () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const xy = (x: number, y: number): [number, number] => [116.3 + x / mLng, 39.9 + y / mLat];
+    const anchors = [
+      pt(t0, ...xy(0, 195), { gpsAccuracy: 10 }),
+      pt(t0 + 120_000, ...xy(400, 0), { gpsAccuracy: 12 }),
+      pt(t0 + 240_000, ...xy(800, 195), { gpsAccuracy: 10 }),
+    ];
+    const leg: HistoryTripLeg = {
+      index: 0,
+      startMs: anchors[0]!.timestampMs,
+      endMs: anchors[2]!.timestampMs,
+      distanceMeters: 1200,
+      anchors,
+      points: fitCentripetalTrack(anchors),
+    };
+    const mock = createRoadMock({
+      drivingPath: () => [xy(-45, 0), xy(0, 0), xy(800, 0), xy(845, 0)],
+      walkingPath: (a, b) => {
+        const ax = (a[0] - 116.3) * mLng;
+        if (ax < 100) {
+          // Departure walk from 35 m inside compound to gate, then back along the street overshoot.
+          return [xy(0, 160), xy(0, 0), b];
+        }
+        // Arrival walk from street overshoot back to gate, then 160 m north (35 m south of tower).
+        return [a, xy(800, 0), xy(800, 160)];
+      },
+    });
+    const svc = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [res] = await svc.snapLegs({ legs: [leg], enableRoadSnap: true, amap: mock.amap });
+    const pts = res!.points;
+    const xs = pts.map((p) => (p.gcjLng - 116.3) * mLng);
+    const dest = anchors[2]!;
+    const orig = anchors[0]!;
+    expect(mock.walkingCalls).toHaveLength(2);
+    expect(haversineDistanceMeters(pts[0]!.gcjLng, pts[0]!.gcjLat, orig.gcjLng, orig.gcjLat)).toBeLessThan(0.5);
+    expect(haversineDistanceMeters(pts.at(-1)!.gcjLng, pts.at(-1)!.gcjLat, dest.gcjLng, dest.gcjLat)).toBeLessThan(0.5);
+    expect(Math.min(...xs)).toBeGreaterThanOrEqual(-1);
+    expect(Math.max(...xs)).toBeLessThanOrEqual(801);
+    const courtyardPts = pts.filter((p) => (p.gcjLat - 39.9) * mLat > 18);
+    expect(courtyardPts.length).toBeGreaterThanOrEqual(4);
+    expect(courtyardPts.every((p) => p.confidence === "inferred")).toBe(true);
+    expect(pts[0]!.confidenceScore).toBeLessThanOrEqual(0.64);
+    expect(pts.at(-1)!.confidenceScore).toBeLessThanOrEqual(0.64);
+  });
+
+  it("trims overshoot and closes directly to destination when AMap.Walking returns NO_DATA", async () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const xy = (x: number, y: number): [number, number] => [116.3 + x / mLng, 39.9 + y / mLat];
+    const anchors = [
+      pt(t0, ...xy(0, 0), { gpsAccuracy: 10 }),
+      pt(t0 + 180_000, ...xy(800, 195), { gpsAccuracy: 10 }),
+    ];
+    const leg: HistoryTripLeg = {
+      index: 0,
+      startMs: anchors[0]!.timestampMs,
+      endMs: anchors[1]!.timestampMs,
+      distanceMeters: 900,
+      anchors,
+      points: fitCentripetalTrack(anchors),
+    };
+    const mock = createRoadMock({
+      drivingPath: () => [xy(0, 0), xy(800, 0), xy(900, 0)],
+      walkingEmpty: true,
+    });
+    const svc = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [res] = await svc.snapLegs({ legs: [leg], enableRoadSnap: true, amap: mock.amap });
+    const pts = res!.points;
+    const dest = anchors[1]!;
+    expect(mock.walkingCalls).toHaveLength(1);
+    expect(haversineDistanceMeters(pts.at(-1)!.gcjLng, pts.at(-1)!.gcjLat, dest.gcjLng, dest.gcjLat)).toBeLessThan(0.5);
+    expect(Math.max(...pts.map((p) => (p.gcjLng - 116.3) * mLng))).toBeLessThanOrEqual(805);
+    const tailPts = pts.filter((p) => (p.gcjLat - 39.9) * mLat > 18);
+    expect(tailPts.length).toBeGreaterThanOrEqual(2);
+    expect(tailPts.every((p) => p.confidence === "inferred" && (p.confidenceScore ?? 1) <= 0.64)).toBe(true);
+  });
+
+  it("sends zero extra AMap.Walking calls when driving endpoints are within 12 m", async () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const xy = (x: number, y: number): [number, number] => [116.3 + x / mLng, 39.9 + y / mLat];
+    const anchors = [
+      pt(t0, ...xy(0, 0), { gpsAccuracy: 10 }),
+      pt(t0 + 180_000, ...xy(1200, 0), { gpsAccuracy: 10 }),
+    ];
+    const leg: HistoryTripLeg = {
+      index: 0,
+      startMs: anchors[0]!.timestampMs,
+      endMs: anchors[1]!.timestampMs,
+      distanceMeters: 1200,
+      anchors,
+      points: fitCentripetalTrack(anchors),
+    };
+    const mock = createRoadMock({
+      drivingPath: () => [xy(5, 0), xy(600, 0), xy(1192, 0)],
+    });
+    const svc = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    await svc.snapLegs({ legs: [leg], enableRoadSnap: true, amap: mock.amap });
+    expect(mock.drivingCalls).toHaveLength(1);
+    expect(mock.walkingCalls).toHaveLength(0);
   });
 });
