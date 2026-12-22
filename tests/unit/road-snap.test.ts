@@ -2,10 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import pkg from "../../package.json";
 import { GeocoderDailyBudget, type StorageLike } from "../../src/amap/geocoder-budget";
 import {
+  findUnsupportedLoopEnvelopes,
+  measureUnsupportedLoopMeters,
   passesFidelityGate,
   ROAD_SNAP_BUDGET_STORAGE_KEY,
   ROAD_SNAP_CACHE_STORAGE_KEY,
   RoadSnapService,
+  selectMacroViaSpecs,
 } from "../../src/amap/road-snap-service";
 import {
   buildCorridorSamples,
@@ -903,7 +906,7 @@ describe("RoadSnapService", () => {
   });
 
   it("uses package-versioned cache key, keeps v5 budget key, and recovers from JSONP script-block events through direct proxy fetch", async () => {
-    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.7.1");
+    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.7.2");
     expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe(`ha-amap-card:road-snap-cache:v${pkg.version}`);
     expect(ROAD_SNAP_BUDGET_STORAGE_KEY).toBe("ha-amap-card:road-snap-budget:v5");
 
@@ -1142,5 +1145,274 @@ describe("RoadSnapService", () => {
       expect(res!.points[i]!.gcjLng).toBeCloseTo(uTurnRoute[i]![0], 6);
       expect(res!.points[i]!.gcjLat).toBeCloseTo(uTurnRoute[i]![1], 6);
     }
+  });
+
+  it("prefers straight corridor vias and nudges fast driving waypoints +7 m right without mutating anchors", async () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const xy = (x: number, y: number): [number, number] => [116.3 + x / mLng, 39.9 + y / mLat];
+    const fromM = (ts: number, x: number, y: number, extra: Partial<HistoryTrackPoint> = {}) =>
+      pt(ts, ...xy(x, y), extra);
+
+    // Northbound straight corridor with a sharp 45 deg interchange bend anchor in the same run.
+    const northAnchors = [
+      fromM(t0, 0, 0, { gpsAccuracy: 15 }),
+      fromM(t0 + 50_000, -600, 900, { gpsAccuracy: 15 }),
+      fromM(t0 + 100_000, -600, 1700, { gpsAccuracy: 15 }),
+      fromM(t0 + 150_000, -600, 2500, { gpsAccuracy: 15 }),
+      fromM(t0 + 190_000, -100, 3000, { gpsAccuracy: 15 }),
+      fromM(t0 + 260_000, 1200, 4000, { gpsAccuracy: 15 }),
+    ];
+    const northVias = selectMacroViaSpecs(northAnchors, [xy(0, 0), xy(1200, 4000)]);
+    expect(northVias).toHaveLength(1);
+    expect(northVias[0]!.anchor).toBe(northAnchors[2]);
+    // Right of North (0 rad) is East (+7 m longitude, ~0 m latitude).
+    expect((northVias[0]!.queryCoord[0] - northAnchors[2]!.gcjLng) * mLng).toBeCloseTo(7, 1);
+    expect((northVias[0]!.queryCoord[1] - northAnchors[2]!.gcjLat) * mLat).toBeCloseTo(0, 1);
+
+    // Eastbound fast straight corridor nudges queryCoord -7 m south while keeping stored anchors intact.
+    const eastAnchors = [
+      fromM(t0, 0, 0, { gpsAccuracy: 15 }),
+      fromM(t0 + 50_000, 900, 1000, { gpsAccuracy: 15 }),
+      fromM(t0 + 100_000, 1700, 1000, { gpsAccuracy: 15 }),
+      fromM(t0 + 150_000, 2500, 1000, { gpsAccuracy: 15 }),
+      fromM(t0 + 210_000, 3400, 0, { gpsAccuracy: 15 }),
+    ];
+    const eastLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: eastAnchors[0]!.timestampMs,
+      endMs: eastAnchors[4]!.timestampMs,
+      distanceMeters: 4200,
+      anchors: eastAnchors,
+      points: fitCentripetalTrack(eastAnchors),
+    };
+    const mock = createRoadMock({
+      drivingPath: (pts) => (pts.length === 2 ? [xy(0, 0), xy(3400, 0)] : [xy(0, 0), xy(1700, 1000), xy(3400, 0)]),
+    });
+    const svc = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [res] = await svc.snapLegs({ legs: [eastLeg], enableRoadSnap: true, amap: mock.amap });
+    expect(mock.drivingCalls).toHaveLength(2);
+    const wp = mock.drivingCalls[1]!.waypoints[0] as [number, number];
+    expect((wp[0] - eastAnchors[2]!.gcjLng) * mLng).toBeCloseTo(0, 1);
+    expect((wp[1] - eastAnchors[2]!.gcjLat) * mLat).toBeCloseTo(-7, 1);
+    expect(res!.anchors).toEqual(eastAnchors);
+  });
+
+  it("retries offending vias through alt candidates and heals mid-route figure-8 loops with road bridges", async () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const xy = (x: number, y: number): [number, number] => [116.3 + x / mLng, 39.9 + y / mLat];
+    const fromM = (ts: number, x: number, y: number, extra: Partial<HistoryTrackPoint> = {}) =>
+      pt(ts, ...xy(x, y), extra);
+
+    // 1. Offending via near a figure-8 loop retries once using spec.alt (clean corridor anchor >= 600 m away).
+    const retryAnchors = [
+      fromM(t0, 0, 0, { gpsAccuracy: 15 }),
+      fromM(t0 + 50_000, -700, -1000, { gpsAccuracy: 15 }),
+      fromM(t0 + 100_000, -700, -1800, { gpsAccuracy: 15 }),
+      fromM(t0 + 150_000, -700, -2600, { gpsAccuracy: 15 }),
+      fromM(t0 + 200_000, -700, -3400, { gpsAccuracy: 15 }),
+      fromM(t0 + 260_000, 1400, -4000, { gpsAccuracy: 15 }),
+    ];
+    const retryVias = selectMacroViaSpecs(retryAnchors, [xy(0, 0), xy(1400, -4000)]);
+    expect(retryVias).toHaveLength(1);
+    expect(retryVias[0]!.alt).toBeDefined();
+    const retryLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: retryAnchors[0]!.timestampMs,
+      endMs: retryAnchors[5]!.timestampMs,
+      distanceMeters: 5000,
+      anchors: retryAnchors,
+      points: fitCentripetalTrack(retryAnchors),
+    };
+    const figure8Via: [number, number][] = [
+      xy(0, 0),
+      xy(-700, -1000),
+      xy(-700, -1800),
+      xy(-685, -2200),
+      xy(-420, -2200),
+      xy(-420, -1800),
+      xy(-700, -1800),
+      xy(-700, -3400),
+      xy(1400, -4000),
+    ];
+    const cleanAltRoute: [number, number][] = [
+      xy(0, 0),
+      xy(-700, -1000),
+      xy(-700, -3400),
+      xy(1400, -4000),
+    ];
+    const mockRetry = createRoadMock({
+      drivingPath: (pts) => {
+        if (pts.length === 2) {
+          return [xy(0, 0), xy(1400, -4000)];
+        }
+        const wpLat = pts[1]![1];
+        const primaryLat = retryVias[0]!.queryCoord[1];
+        return Math.abs(wpLat - primaryLat) < 1e-4 ? figure8Via : cleanAltRoute;
+      },
+    });
+    const svcRetry = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [resRetry] = await svcRetry.snapLegs({ legs: [retryLeg], enableRoadSnap: true, amap: mockRetry.amap });
+    expect(mockRetry.drivingCalls).toHaveLength(3);
+    const retryCoords = resRetry!.points.map((p): [number, number] => [p.gcjLng, p.gcjLat]);
+    expect(measureUnsupportedLoopMeters(retryCoords, retryAnchors, true)).toBe(0);
+
+    // 2. When a bend via has no alt, healSyntheticLoops splices a zero-waypoint AMap.Driving flyover bridge.
+    const healAnchors = [
+      fromM(t0, 0, 0, { gpsAccuracy: 15 }),
+      fromM(t0 + 120_000, 0, -1500, { gpsAccuracy: 15 }),
+      fromM(t0 + 240_000, 900, -2700, { gpsAccuracy: 15 }),
+    ];
+    const healLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: healAnchors[0]!.timestampMs,
+      endMs: healAnchors[2]!.timestampMs,
+      distanceMeters: 3100,
+      anchors: healAnchors,
+      points: fitCentripetalTrack(healAnchors),
+    };
+    const fig8Trunk: [number, number][] = [
+      xy(0, 0),
+      xy(0, -1000),
+      xy(0, -1450),
+      xy(220, -1450),
+      xy(220, -1000),
+      xy(0, -1000),
+      xy(0, -1500),
+      xy(0, -2100),
+      xy(900, -2700),
+    ];
+    const bridgeSentinelMid = xy(12, -1250);
+    const mockHeal = createRoadMock({
+      drivingPath: (pts) => {
+        if (pts.length === 2) {
+          const origY = (pts[0]![1] - 39.9) * mLat;
+          if (origY < -200) {
+            return [pts[0]!, bridgeSentinelMid, pts[1]!];
+          }
+          return [xy(0, 0), xy(1200, -600), xy(900, -2700)];
+        }
+        return fig8Trunk;
+      },
+    });
+    const svcHeal = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [resHeal] = await svcHeal.snapLegs({ legs: [healLeg], enableRoadSnap: true, amap: mockHeal.amap });
+    expect(mockHeal.drivingCalls.length).toBeGreaterThanOrEqual(3);
+    expect(mockHeal.drivingCalls[2]!.waypoints).toHaveLength(0);
+    const healCoords = resHeal!.points.map((p): [number, number] => [p.gcjLng, p.gcjLat]);
+    expect(measureUnsupportedLoopMeters(healCoords, healAnchors, true)).toBe(0);
+    expect(
+      healCoords.some(([lng, lat]) => haversineDistanceMeters(lng, lat, bridgeSentinelMid[0], bridgeSentinelMid[1]) < 5),
+    ).toBe(true);
+    expect(healCoords.every(([lng]) => (lng - 116.3) * mLng < 100 || lng > xy(100, 0)[0])).toBe(true);
+    expect(
+      healCoords.every(([lng, lat]) => Math.abs((lng - 116.3) * mLng - 220) > 5 || (lat - 39.9) * mLat < -1500),
+    ).toBe(true);
+  });
+
+  it("trims wrong-carriageway U-turn stems at start and end with zero extra bridge calls", async () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const xy = (x: number, y: number): [number, number] => [116.3 + x / mLng, 39.9 + y / mLat];
+    const fromM = (ts: number, x: number, y: number) => pt(ts, ...xy(x, y), { gpsAccuracy: 15 });
+
+    // Start stem goes 240 m south then doubles back 18 m east before continuing north.
+    const startAnchors = [fromM(t0, 0, 0), fromM(t0 + 60_000, 18, 600), fromM(t0 + 120_000, 18, 1200)];
+    const startLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: startAnchors[0]!.timestampMs,
+      endMs: startAnchors[2]!.timestampMs,
+      distanceMeters: 1200,
+      anchors: startAnchors,
+      points: fitCentripetalTrack(startAnchors),
+    };
+    const mockStart = createRoadMock({
+      drivingPath: () => [xy(0, 0), xy(0, -240), xy(18, -240), xy(18, 0), xy(18, 1200)],
+    });
+    const svcStart = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [resStart] = await svcStart.snapLegs({ legs: [startLeg], enableRoadSnap: true, amap: mockStart.amap });
+    expect(mockStart.drivingCalls).toHaveLength(1);
+    expect(Math.min(...resStart!.points.map((p) => (p.gcjLat - 39.9) * mLat))).toBeGreaterThanOrEqual(-25);
+
+    // End tail overshoots 240 m past destination then doubles back 18 m east.
+    const endAnchors = [fromM(t0, 0, 0), fromM(t0 + 60_000, 0, 600), fromM(t0 + 120_000, 18, 1200)];
+    const endLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: endAnchors[0]!.timestampMs,
+      endMs: endAnchors[2]!.timestampMs,
+      distanceMeters: 1200,
+      anchors: endAnchors,
+      points: fitCentripetalTrack(endAnchors),
+    };
+    const mockEnd = createRoadMock({
+      drivingPath: () => [xy(0, 0), xy(0, 1200), xy(0, 1440), xy(18, 1440), xy(18, 1200)],
+    });
+    const svcEnd = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [resEnd] = await svcEnd.snapLegs({ legs: [endLeg], enableRoadSnap: true, amap: mockEnd.amap });
+    expect(mockEnd.drivingCalls).toHaveLength(1);
+    expect(Math.max(...resEnd!.points.map((p) => (p.gcjLat - 39.9) * mLat))).toBeLessThanOrEqual(1225);
+  });
+
+  it("preserves driven out-and-back round-trips and 90-degree grade-separated cloverleaf ramps", async () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const xy = (x: number, y: number): [number, number] => [116.3 + x / mLng, 39.9 + y / mLat];
+    const fromM = (ts: number, x: number, y: number) => pt(ts, ...xy(x, y), { gpsAccuracy: 15 });
+
+    // 1. Chronological entry -> far apex -> return anchors preserve an out-and-back round-trip.
+    const roundTripAnchors = [
+      fromM(t0, 0, 0),
+      fromM(t0 + 60_000, 9, 590),
+      fromM(t0 + 120_000, 18, 10),
+      fromM(t0 + 180_000, 600, 0),
+    ];
+    const roundTripPath: [number, number][] = [xy(0, 0), xy(0, 600), xy(18, 600), xy(18, 0), xy(600, 0)];
+    expect(findUnsupportedLoopEnvelopes(roundTripPath, roundTripAnchors, true)).toEqual([]);
+    const roundTripLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: roundTripAnchors[0]!.timestampMs,
+      endMs: roundTripAnchors[3]!.timestampMs,
+      distanceMeters: 1800,
+      anchors: roundTripAnchors,
+      points: fitCentripetalTrack(roundTripAnchors),
+    };
+    const mockRound = createRoadMock({ drivingPath: () => roundTripPath });
+    const svcRound = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [resRound] = await svcRound.snapLegs({ legs: [roundTripLeg], enableRoadSnap: true, amap: mockRound.amap });
+    expect(mockRound.drivingCalls).toHaveLength(1);
+    expect(Math.max(...resRound!.points.map((p) => (p.gcjLat - 39.9) * mLat))).toBeGreaterThanOrEqual(590);
+
+    // 2. Grade-separated 90-degree right-hand cloverleaf left-turn ramp (ds = 520 m <= 700 m, excursion <= 185 m).
+    // Straight endpoints only prove the geometric exemption works without anchor support.
+    const cloverAnchors = [fromM(t0, 0, -400), fromM(t0 + 60_000, -400, 0)];
+    const cloverPath: [number, number][] = [
+      xy(0, -400),
+      xy(0, 0),
+      xy(0, 130),
+      xy(130, 130),
+      xy(130, 0),
+      xy(0, 0),
+      xy(-400, 0),
+    ];
+    expect(findUnsupportedLoopEnvelopes(cloverPath, cloverAnchors, true)).toEqual([]);
+    const cloverLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: cloverAnchors[0]!.timestampMs,
+      endMs: cloverAnchors[1]!.timestampMs,
+      distanceMeters: 900,
+      anchors: cloverAnchors,
+      points: fitCentripetalTrack(cloverAnchors),
+    };
+    const mockClover = createRoadMock({ drivingPath: () => cloverPath });
+    const svcClover = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const [resClover] = await svcClover.snapLegs({ legs: [cloverLeg], enableRoadSnap: true, amap: mockClover.amap });
+    expect(mockClover.drivingCalls).toHaveLength(1);
+    expect(resClover!.points.length).toBeGreaterThanOrEqual(cloverPath.length - 1);
+    expect(Math.max(...resClover!.points.map((p) => (p.gcjLat - 39.9) * mLat))).toBeGreaterThanOrEqual(125);
   });
 });
