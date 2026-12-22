@@ -7,5 +7,7 @@ test-results/
 *.tsbuildinfo
 .pnpm-store/
 custom_components/ha_amap/frontend/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
 __pycache__/
 *.pyc

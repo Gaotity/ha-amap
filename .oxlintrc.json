@@ -17,6 +17,8 @@
   "ignorePatterns": [
     "dist/**",
     "custom_components/ha_amap/frontend/**",
+    "docs/.vitepress/cache/**",
+    "docs/.vitepress/dist/**",
     "node_modules/**",
     "playwright-report/**",
     "test-results/**"
