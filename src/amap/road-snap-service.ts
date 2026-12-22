@@ -83,6 +83,45 @@ interface SnapLegResult {
   historyAssisted: boolean;
 }
 
+export interface MacroViaPoint {
+  anchor: HistoryTrackPoint;
+  queryCoord: Coord;
+}
+
+export interface MacroViaSpec extends MacroViaPoint {
+  alt?: MacroViaPoint;
+}
+
+export interface LoopEnvelope {
+  sA: number;
+  sB: number;
+}
+
+interface PolySample {
+  x: number;
+  y: number;
+  lng: number;
+  lat: number;
+  s: number;
+  tx: number;
+  ty: number;
+}
+
+interface SampledPoly {
+  samples: PolySample[];
+  cum: number[];
+  totalLen: number;
+  lng0: number;
+  lat0: number;
+  mLng: number;
+}
+
+interface RawLoopInterval {
+  u: number;
+  v: number;
+  tight?: boolean;
+}
+
 const ll = (p: HistoryTrackPoint): Coord => [p.gcjLng, p.gcjLat];
 const coord6 = ([x, y]: Coord): Coord => [round(x, 6), round(y, 6)];
 const ll6 = (p: HistoryTrackPoint): Coord => [round(p.gcjLng, 6), round(p.gcjLat, 6)];
@@ -92,6 +131,7 @@ const isFin = (v: unknown): v is number => typeof v === "number" && Number.isFin
 const roundPts = (c: Coord[]): Coord[] => c.map(([x, y]) => [round(x, 5), round(y, 5)]);
 const fmtCoord = (lng: number, lat: number) => `${lng.toFixed(4)},${lat.toFixed(4)}`;
 const cacheKey = (m: string, a: HistoryTrackPoint[]) => `${m}:${a.map((p) => fmtCoord(p.gcjLng, p.gcjLat)).join(";")}`;
+const cacheKeyCoords = (m: string, c: Coord[]) => `${m}:${c.map(([lng, lat]) => fmtCoord(lng, lat)).join(";")}`;
 
 function isScriptLoadFailure(st: string, res: unknown): boolean {
   if (st === "complete") {
@@ -161,9 +201,11 @@ function rdp(pts: HistoryTrackPoint[], eps: number): HistoryTrackPoint[] {
   return maxD <= eps ? [a, b] : [...rdp(pts.slice(0, maxI + 1), eps).slice(0, -1), ...rdp(pts.slice(maxI), eps)];
 }
 
-function capPts(pts: HistoryTrackPoint[], max: number): HistoryTrackPoint[] {
-  return pts.length <= max ? pts : Array.from({ length: max }, (_, i) => pts[Math.round((i * (pts.length - 1)) / (max - 1))]!);
+function capArr<T>(items: T[], max: number): T[] {
+  return items.length <= max ? items : Array.from({ length: max }, (_, i) => items[Math.round((i * (items.length - 1)) / (max - 1))]!);
 }
+
+const capPts = (pts: HistoryTrackPoint[], max: number): HistoryTrackPoint[] => capArr(pts, max);
 
 function toCoord(raw: unknown): Coord | null {
   if (!raw || typeof raw !== "object") return null;
@@ -502,7 +544,218 @@ export function passesFidelityGate(anchors: HistoryTrackPoint[], snapped: Coord[
   return sXY.every(([px, py]) => minDistToPoly(px, py, aXY) <= maxExcursion);
 }
 
-function selectMacroViaPoints(rawCh: HistoryTrackPoint[], directCoords: Coord[]): HistoryTrackPoint[] {
+function dedupeCoords(coords: Coord[]): Coord[] {
+  const out: Coord[] = [];
+  for (const pt of coords) {
+    const prev = out[out.length - 1];
+    if (!prev || Math.abs(prev[0] - pt[0]) > 1e-6 || Math.abs(prev[1] - pt[1]) > 1e-6) {
+      out.push(pt);
+    }
+  }
+  return out;
+}
+
+function computeCumArc(coords: Coord[]): number[] {
+  const cum = [0];
+  for (let i = 1; i < coords.length; i += 1) {
+    cum.push(cum[i - 1]! + pDist(coords[i - 1]!, coords[i]!));
+  }
+  return cum;
+}
+
+function arcSegIndex(cum: number[], s: number): number {
+  let lo = 0;
+  let hi = cum.length - 2;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (cum[mid]! <= s) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo;
+}
+
+function pointAtArc(coords: Coord[], cum: number[], s: number): Coord {
+  const n = coords.length;
+  if (n === 0) {
+    return [0, 0];
+  }
+  const total = cum[n - 1]!;
+  if (n === 1 || s <= 0 || total <= 0) {
+    return coords[0]!;
+  }
+  if (s >= total) {
+    return coords[n - 1]!;
+  }
+  const i = arcSegIndex(cum, s);
+  const s0 = cum[i]!;
+  const span = cum[i + 1]! - s0;
+  const f = span > 0 ? clamp((s - s0) / span, 0, 1) : 0;
+  const a = coords[i]!;
+  const b = coords[i + 1]!;
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+}
+
+function prefixToArc(coords: Coord[], cum: number[], s: number): Coord[] {
+  if (coords.length === 0) {
+    return [];
+  }
+  const total = cum[coords.length - 1]!;
+  if (s <= 0) {
+    return [coords[0]!];
+  }
+  if (s >= total) {
+    return coords.slice();
+  }
+  const out: Coord[] = [];
+  for (let i = 0; i < coords.length && cum[i]! < s; i += 1) {
+    out.push(coords[i]!);
+  }
+  out.push(pointAtArc(coords, cum, s));
+  return dedupeCoords(out);
+}
+
+function suffixFromArc(coords: Coord[], cum: number[], s: number): Coord[] {
+  if (coords.length === 0) {
+    return [];
+  }
+  const total = cum[coords.length - 1]!;
+  if (s <= 0) {
+    return coords.slice();
+  }
+  if (s >= total) {
+    return [coords[coords.length - 1]!];
+  }
+  const out: Coord[] = [pointAtArc(coords, cum, s)];
+  for (let i = 0; i < coords.length; i += 1) {
+    if (cum[i]! > s) {
+      out.push(coords[i]!);
+    }
+  }
+  return dedupeCoords(out);
+}
+
+function slicePolylineByArc(coords: Coord[], cum: number[], sA: number, sB: number): Coord[] {
+  const out: Coord[] = [pointAtArc(coords, cum, sA)];
+  for (let i = 0; i < coords.length; i += 1) {
+    const s = cum[i]!;
+    if (s > sA && s < sB) {
+      out.push(coords[i]!);
+    }
+  }
+  out.push(pointAtArc(coords, cum, sB));
+  return dedupeCoords(out);
+}
+
+function headingAtArc(coords: Coord[], cum: number[], s: number, windowM = 35): number | null {
+  if (coords.length < 2) {
+    return null;
+  }
+  const total = cum[coords.length - 1]!;
+  const pA = pointAtArc(coords, cum, Math.max(0, s - windowM));
+  const pB = pointAtArc(coords, cum, Math.min(total, s + windowM));
+  const dx = (pB[0] - pA[0]) * planeScale(pA[1]);
+  const dy = (pB[1] - pA[1]) * M_LAT;
+  return Math.hypot(dx, dy) > 1e-3 ? Math.atan2(dx, dy) : null;
+}
+
+function samplePolyline(coords: Coord[]): SampledPoly | null {
+  if (coords.length < 2) {
+    return null;
+  }
+  const cum = computeCumArc(coords);
+  const totalLen = cum[cum.length - 1]!;
+  if (totalLen < 1) {
+    return null;
+  }
+  const lng0 = coords[0]![0];
+  const lat0 = coords[0]![1];
+  const mLng = planeScale(lat0);
+  const stride = Math.max(20, totalLen / 1800);
+  const count = Math.min(1800, Math.max(1, Math.ceil(totalLen / stride)));
+  const samples: PolySample[] = [];
+  for (let i = 0; i <= count; i += 1) {
+    const s = i === count ? totalLen : (i * totalLen) / count;
+    const [lng, lat] = pointAtArc(coords, cum, s);
+    samples.push({ x: (lng - lng0) * mLng, y: (lat - lat0) * M_LAT, lng, lat, s, tx: 0, ty: 0 });
+  }
+  const n = samples.length;
+  for (let i = 0; i < n; i += 1) {
+    let a = i;
+    while (a > 0 && samples[i]!.s - samples[a]!.s < 18) {
+      a -= 1;
+    }
+    let b = i;
+    while (b < n - 1 && samples[b]!.s - samples[i]!.s < 18) {
+      b += 1;
+    }
+    const dx = samples[b]!.x - samples[a]!.x;
+    const dy = samples[b]!.y - samples[a]!.y;
+    const len = Math.hypot(dx, dy);
+    if (len > 1e-3) {
+      samples[i]!.tx = dx / len;
+      samples[i]!.ty = dy / len;
+    }
+  }
+  return { samples, cum, totalLen, lng0, lat0, mLng };
+}
+
+function segIntersect2D(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number,
+): { x: number; y: number } | null {
+  const rx = bx - ax;
+  const ry = by - ay;
+  const sx = dx - cx;
+  const sy = dy - cy;
+  const denom = rx * sy - ry * sx;
+  if (Math.abs(denom) < 1e-9) {
+    return null;
+  }
+  const qpx = cx - ax;
+  const qpy = cy - ay;
+  const t = (qpx * sy - qpy * sx) / denom;
+  const u = (qpx * ry - qpy * rx) / denom;
+  if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+    return { x: ax + t * rx, y: ay + t * ry };
+  }
+  return null;
+}
+
+function nudgeViaToForwardCarriageway(
+  p: HistoryTrackPoint,
+  headingRad: number | null,
+  turnDeg: number,
+  len1: number,
+  len2: number,
+  speedMps: number,
+): Coord {
+  if (
+    headingRad === null ||
+    outOfChina(p.gcjLng, p.gcjLat) ||
+    turnDeg > 20 ||
+    len1 < 220 ||
+    len2 < 220 ||
+    speedMps < 7.5
+  ) {
+    return ll(p);
+  }
+  // Offset only the query point +7 m to the right of clockwise-from-North heading.
+  const eastOffset = 7 * Math.cos(headingRad);
+  const northOffset = -7 * Math.sin(headingRad);
+  return [p.gcjLng + eastOffset / planeScale(p.gcjLat), p.gcjLat + northOffset / M_LAT];
+}
+
+/** Selects mid-corridor driving waypoints that prefer straight segments over sharp bends. */
+export function selectMacroViaSpecs(rawCh: HistoryTrackPoint[], directCoords: Coord[]): MacroViaSpec[] {
   if (rawCh.length < 3) {
     return [];
   }
@@ -513,27 +766,528 @@ function selectMacroViaPoints(rawCh: HistoryTrackPoint[], directCoords: Coord[])
   const mLng = planeScale(lat0);
   const toXY = (lng: number, lat: number): Coord => [(lng - lng0) * mLng, (lat - lat0) * M_LAT];
   const lineXY: Coord[] = directCoords.length >= 2 ? directCoords.map(([x, y]) => toXY(x, y)) : [[0, 0], toXY(d.gcjLng, d.gcjLat)];
-  const deviating = rawCh.slice(1, -1).filter((p) => {
+  interface ViaCand {
+    idx: number;
+    anchor: HistoryTrackPoint;
+    devDistM: number;
+    turnDeg: number;
+    queryCoord: Coord;
+  }
+  const deviating: ViaCand[] = [];
+  for (let idx = 1; idx < rawCh.length - 1; idx += 1) {
+    const p = rawCh[idx]!;
     if (p.gpsAccuracy !== null && p.gpsAccuracy !== undefined && p.gpsAccuracy > 75) {
-      return false;
+      continue;
     }
     if (ptDist(o, p) < 850 || ptDist(p, d) < 850) {
-      return false;
+      continue;
     }
     const [px, py] = toXY(p.gcjLng, p.gcjLat);
-    return minDistToPoly(px, py, lineXY) > 450;
-  });
+    const devDistM = minDistToPoly(px, py, lineXY);
+    if (devDistM <= 450) {
+      continue;
+    }
+    let prevI = idx - 1;
+    while (prevI > 0 && ptDist(rawCh[prevI]!, p) < 180) {
+      prevI -= 1;
+    }
+    let nextI = idx + 1;
+    while (nextI < rawCh.length - 1 && ptDist(p, rawCh[nextI]!) < 180) {
+      nextI += 1;
+    }
+    const mLngLocal = planeScale(p.gcjLat);
+    const dx1 = (p.gcjLng - rawCh[prevI]!.gcjLng) * mLngLocal;
+    const dy1 = (p.gcjLat - rawCh[prevI]!.gcjLat) * M_LAT;
+    const dx2 = (rawCh[nextI]!.gcjLng - p.gcjLng) * mLngLocal;
+    const dy2 = (rawCh[nextI]!.gcjLat - p.gcjLat) * M_LAT;
+    const len1 = Math.hypot(dx1, dy1);
+    const len2 = Math.hypot(dx2, dy2);
+    const dot = len1 > 1e-3 && len2 > 1e-3 ? clamp((dx1 * dx2 + dy1 * dy2) / (len1 * len2), -1, 1) : 1;
+    const turnDeg = (Math.acos(dot) * 180) / Math.PI;
+    const sumX = dx1 + dx2;
+    const sumY = dy1 + dy2;
+    const headingRad = Math.hypot(sumX, sumY) > 1e-3 ? Math.atan2(sumX, sumY) : len2 > 1e-3 ? Math.atan2(dx2, dy2) : null;
+    const dtS = Math.max(1, (rawCh[nextI]!.timestampMs - rawCh[prevI]!.timestampMs) / 1000);
+    const speedMps = (len1 + len2) / dtS;
+    deviating.push({
+      idx,
+      anchor: p,
+      devDistM,
+      turnDeg,
+      queryCoord: nudgeViaToForwardCarriageway(p, headingRad, turnDeg, len1, len2, speedMps),
+    });
+  }
   if (deviating.length === 0) {
     return [];
   }
-  const inner = rdp([o, ...deviating, d], 320).slice(1, -1);
-  const spaced: HistoryTrackPoint[] = [];
-  for (const p of inner) {
-    if (spaced.every((prev) => ptDist(prev, p) >= 1100)) {
-      spaced.push(p);
+  const runs: ViaCand[][] = [[deviating[0]!]];
+  for (let i = 1; i < deviating.length; i += 1) {
+    const prev = deviating[i - 1]!;
+    const cur = deviating[i]!;
+    if (ptDist(prev.anchor, cur.anchor) > 2500 || cur.idx - prev.idx >= 4) {
+      runs.push([cur]);
+    } else {
+      runs[runs.length - 1]!.push(cur);
     }
   }
-  return capPts(spaced, 6);
+  const buckets: ViaCand[][] = [];
+  for (const run of runs) {
+    const cumRun = [0];
+    for (let i = 1; i < run.length; i += 1) {
+      cumRun.push(cumRun[i - 1]! + ptDist(run[i - 1]!.anchor, run[i]!.anchor));
+    }
+    const totalRun = cumRun[cumRun.length - 1]!;
+    if (totalRun <= 3800) {
+      buckets.push(run);
+      continue;
+    }
+    const numBuckets = Math.max(2, Math.round(totalRun / 3200));
+    const split: ViaCand[][] = Array.from({ length: numBuckets }, () => []);
+    for (let i = 0; i < run.length; i += 1) {
+      const bin = Math.min(numBuckets - 1, Math.floor((cumRun[i]! / totalRun) * numBuckets));
+      split[bin]!.push(run[i]!);
+    }
+    for (const bucket of split) {
+      if (bucket.length > 0) {
+        buckets.push(bucket);
+      }
+    }
+  }
+  const chosen: MacroViaSpec[] = [];
+  for (const bucket of buckets) {
+    if (bucket.length === 1) {
+      const only = bucket[0]!;
+      if (only.turnDeg <= 145) {
+        chosen.push({ anchor: only.anchor, queryCoord: only.queryCoord });
+      }
+      continue;
+    }
+    const nonSpike = bucket.filter((c) => c.turnDeg <= 135);
+    const pool = nonSpike.length > 0 ? nonSpike : bucket;
+    const hasStraight = pool.some((c) => c.turnDeg <= 22);
+    const cost = (c: ViaCand) =>
+      c.turnDeg * 6 + (c.anchor.gpsAccuracy ?? 20) * 1.2 - Math.min(c.devDistM, 1200) * 0.15 + (hasStraight && c.turnDeg > 22 ? 180 : 0);
+    let primary = pool[0]!;
+    let bestCost = cost(primary);
+    for (let i = 1; i < pool.length; i += 1) {
+      const curCost = cost(pool[i]!);
+      if (curCost < bestCost) {
+        bestCost = curCost;
+        primary = pool[i]!;
+      }
+    }
+    let alt: ViaCand | undefined;
+    let altCost = Infinity;
+    for (const c of pool) {
+      if (c.turnDeg <= 22 && ptDist(c.anchor, primary.anchor) >= 600) {
+        const curCost = cost(c);
+        if (curCost < altCost) {
+          altCost = curCost;
+          alt = c;
+        }
+      }
+    }
+    chosen.push({
+      anchor: primary.anchor,
+      queryCoord: primary.queryCoord,
+      ...(alt ? { alt: { anchor: alt.anchor, queryCoord: alt.queryCoord } } : {}),
+    });
+  }
+  const spaced: MacroViaSpec[] = [];
+  for (const spec of chosen) {
+    if (spaced.every((prev) => ptDist(prev.anchor, spec.anchor) >= 1100)) {
+      spaced.push(spec);
+    }
+  }
+  return capArr(spaced, 6);
+}
+
+function projectAnchorsMonotonic(
+  rawCh: HistoryTrackPoint[],
+  sp: SampledPoly,
+): { ax: number[]; ay: number[]; projS: number[]; projIdx: number[] } {
+  const { samples, lng0, lat0, mLng } = sp;
+  const ax: number[] = [];
+  const ay: number[] = [];
+  const projS: number[] = [];
+  const projIdx: number[] = [];
+  let cur = 0;
+  for (const p of rawCh) {
+    const x = (p.gcjLng - lng0) * mLng;
+    const y = (p.gcjLat - lat0) * M_LAT;
+    ax.push(x);
+    ay.push(y);
+    let bestI = cur;
+    let bestD = Infinity;
+    for (let i = cur; i < samples.length; i += 1) {
+      const d = Math.hypot(samples[i]!.x - x, samples[i]!.y - y);
+      if (d < bestD) {
+        bestD = d;
+        bestI = i;
+      }
+    }
+    cur = bestI;
+    projIdx.push(bestI);
+    projS.push(samples[bestI]!.s);
+  }
+  return { ax, ay, projS, projIdx };
+}
+
+function buildBackwardPrefix(
+  rawCh: HistoryTrackPoint[],
+  sp: SampledPoly,
+  ax: number[],
+  ay: number[],
+  projIdx: number[],
+): number[] {
+  const { samples } = sp;
+  const n = samples.length;
+  const prefixBack = new Array<number>(n).fill(0);
+  if (rawCh.length < 3) {
+    return prefixBack;
+  }
+  const flowX = new Array<number>(n).fill(0);
+  const flowY = new Array<number>(n).fill(0);
+  const flowSpan = new Array<number>(n).fill(Infinity);
+  for (let k = 1; k < rawCh.length - 1; k += 1) {
+    let kPrev = k - 1;
+    let kNext = k + 1;
+    while (
+      Math.hypot(ax[kNext]! - ax[kPrev]!, ay[kNext]! - ay[kPrev]!) < 350 &&
+      (kPrev > 0 || kNext < rawCh.length - 1)
+    ) {
+      if (kPrev > 0) {
+        kPrev -= 1;
+      }
+      if (Math.hypot(ax[kNext]! - ax[kPrev]!, ay[kNext]! - ay[kPrev]!) < 350 && kNext < rawCh.length - 1) {
+        kNext += 1;
+      }
+    }
+    const spanX = ax[kNext]! - ax[kPrev]!;
+    const spanY = ay[kNext]! - ay[kPrev]!;
+    const spanLen = Math.hypot(spanX, spanY);
+    if (spanLen < 350) {
+      continue;
+    }
+    const dx1 = ax[k]! - ax[kPrev]!;
+    const dy1 = ay[k]! - ay[kPrev]!;
+    const dx2 = ax[kNext]! - ax[k]!;
+    const dy2 = ay[kNext]! - ay[k]!;
+    const l1 = Math.hypot(dx1, dy1);
+    const l2 = Math.hypot(dx2, dy2);
+    if (l1 > 1e-3 && l2 > 1e-3) {
+      const turnDeg = (Math.acos(clamp((dx1 * dx2 + dy1 * dy2) / (l1 * l2), -1, 1)) * 180) / Math.PI;
+      if (turnDeg > 85) {
+        continue;
+      }
+    }
+    const ux = spanX / spanLen;
+    const uy = spanY / spanLen;
+    const i0 = projIdx[kPrev]!;
+    const i1 = projIdx[kNext]!;
+    for (let i = i0; i <= i1; i += 1) {
+      if (spanLen < flowSpan[i]!) {
+        flowSpan[i] = spanLen;
+        flowX[i] = ux;
+        flowY[i] = uy;
+      }
+    }
+  }
+  for (let w = 0; w < n - 1; w += 1) {
+    const isBack = Number.isFinite(flowSpan[w]!) && samples[w]!.tx * flowX[w]! + samples[w]!.ty * flowY[w]! < -0.45;
+    prefixBack[w + 1] = prefixBack[w]! + (isBack ? samples[w + 1]!.s - samples[w]!.s : 0);
+  }
+  return prefixBack;
+}
+
+function findSupportingApexS(
+  u: number,
+  v: number,
+  samples: PolySample[],
+  ax: number[],
+  ay: number[],
+  projS: number[],
+): number | null {
+  const m = ax.length;
+  if (m < 3) {
+    return null;
+  }
+  const sA = samples[u]!.s;
+  const sB = samples[v]!.s;
+  const mx = 0.5 * (samples[u]!.x + samples[v]!.x);
+  const my = 0.5 * (samples[u]!.y + samples[v]!.y);
+  let r = 0;
+  for (let w = u + 1; w < v; w += 1) {
+    r = Math.max(r, Math.hypot(samples[w]!.x - mx, samples[w]!.y - my));
+  }
+  if (r < 55) {
+    return null;
+  }
+  const minApexDist = Math.max(125, 0.45 * r);
+  for (let k2 = 1; k2 < m - 1; k2 += 1) {
+    const x2 = ax[k2]!;
+    const y2 = ay[k2]!;
+    if (Math.hypot(x2 - mx, y2 - my) < minApexDist) {
+      continue;
+    }
+    let minD = Infinity;
+    for (let w = u; w < v; w += 1) {
+      minD = Math.min(minD, segDist(x2, y2, samples[w]!.x, samples[w]!.y, samples[w + 1]!.x, samples[w + 1]!.y));
+      if (minD <= 135) {
+        break;
+      }
+    }
+    if (minD > 135) {
+      continue;
+    }
+    for (let k1 = 0; k1 < k2; k1 += 1) {
+      if (projS[k1]! > sA + 180) {
+        continue;
+      }
+      const dx1 = x2 - ax[k1]!;
+      const dy1 = y2 - ay[k1]!;
+      const l1 = Math.hypot(dx1, dy1);
+      if (l1 < 110) {
+        continue;
+      }
+      for (let k3 = k2 + 1; k3 < m; k3 += 1) {
+        if (projS[k3]! < sB - 180) {
+          continue;
+        }
+        const dx2 = ax[k3]! - x2;
+        const dy2 = ay[k3]! - y2;
+        const l2 = Math.hypot(dx2, dy2);
+        if (l2 < 110) {
+          continue;
+        }
+        const d3M = Math.hypot(ax[k3]! - mx, ay[k3]! - my);
+        const dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2);
+        if (d3M <= 190 || dot < 0.25) {
+          return projS[k2]!;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** Finds merged arc envelopes of loops that are not supported by chronological anchors. */
+export function findUnsupportedLoopEnvelopes(
+  coords: Coord[],
+  rawCh: HistoryTrackPoint[],
+  allowWiderNeck: boolean,
+): LoopEnvelope[] {
+  const sp = samplePolyline(coords);
+  if (!sp || sp.totalLen < 120) {
+    return [];
+  }
+  const { samples, cum, totalLen } = sp;
+  const n = samples.length;
+  const { ax, ay, projS, projIdx } = projectAnchorsMonotonic(rawCh, sp);
+  const prefixBack = allowWiderNeck ? buildBackwardPrefix(rawCh, sp, ax, ay, projIdx) : [];
+  const candidates: RawLoopInterval[] = [];
+  const exemptCloverleafs: LoopEnvelope[] = [];
+
+  // Build a 160 m spatial grid for segment crossings and near-pair checks.
+  const cellM = 160;
+  const grid = new Map<string, number[]>();
+  const cellKey = (cx: number, cy: number) => `${cx},${cy}`;
+  for (let i = 0; i < n; i += 1) {
+    const k = cellKey(Math.floor(samples[i]!.x / cellM), Math.floor(samples[i]!.y / cellM));
+    const list = grid.get(k);
+    if (list) {
+      list.push(i);
+    } else {
+      grid.set(k, [i]);
+    }
+  }
+
+  const isCloverleafRamp = (uIdx: number, vIdx: number, cx: number, cy: number): boolean => {
+    const sU = samples[uIdx]!.s;
+    const sV = samples[vIdx]!.s;
+    if (sV - sU > 700) {
+      return false;
+    }
+    const pPre0 = pointAtArc(coords, cum, Math.max(0, sU - 160));
+    const pPre1 = pointAtArc(coords, cum, sU);
+    const pPost0 = pointAtArc(coords, cum, sV);
+    const pPost1 = pointAtArc(coords, cum, Math.min(totalLen, sV + 160));
+    const preDx = (pPre1[0] - pPre0[0]) * sp.mLng;
+    const preDy = (pPre1[1] - pPre0[1]) * M_LAT;
+    const postDx = (pPost1[0] - pPost0[0]) * sp.mLng;
+    const postDy = (pPost1[1] - pPost0[1]) * M_LAT;
+    const preLen = Math.hypot(preDx, preDy);
+    const postLen = Math.hypot(postDx, postDy);
+    if (preLen < 10 || postLen < 10 || Math.abs((preDx * postDx + preDy * postDy) / (preLen * postLen)) > 0.55) {
+      return false;
+    }
+    let maxExc = 0;
+    for (let w = uIdx + 1; w < vIdx; w += 1) {
+      maxExc = Math.max(maxExc, Math.hypot(samples[w]!.x - cx, samples[w]!.y - cy));
+    }
+    return maxExc <= 185;
+  };
+
+  for (let u = 0; u < n; u += 1) {
+    const su = samples[u]!;
+    const cx = Math.floor(su.x / cellM);
+    const cy = Math.floor(su.y / cellM);
+    const nearby: number[] = [];
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const bucket = grid.get(cellKey(cx + dx, cy + dy));
+        if (bucket) {
+          for (const v of bucket) {
+            if (v > u) {
+              nearby.push(v);
+            }
+          }
+        }
+      }
+    }
+    nearby.sort((a, b) => a - b);
+    let lastTightV = -1;
+    let tightBest: RawLoopInterval | null = null;
+    let lastWideV = -1;
+    let wideBest: RawLoopInterval | null = null;
+    const flushTight = () => {
+      if (tightBest) {
+        candidates.push(tightBest);
+        tightBest = null;
+      }
+    };
+    const flushWide = () => {
+      if (wideBest) {
+        candidates.push(wideBest);
+        wideBest = null;
+      }
+    };
+
+    for (const v of nearby) {
+      const sv = samples[v]!;
+      const ds = sv.s - su.s;
+      if (ds > 12_000) {
+        break;
+      }
+      // 1. Check 2D intersection between non-adjacent segments (u, u+1) and (v, v+1).
+      if (u + 1 < n && v + 1 < n && v >= u + 2 && samples[v + 1]!.s - su.s >= 120) {
+        const hit = segIntersect2D(
+          su.x,
+          su.y,
+          samples[u + 1]!.x,
+          samples[u + 1]!.y,
+          sv.x,
+          sv.y,
+          samples[v + 1]!.x,
+          samples[v + 1]!.y,
+        );
+        if (hit) {
+          if (isCloverleafRamp(u, v + 1, hit.x, hit.y)) {
+            exemptCloverleafs.push({ sA: su.s, sB: samples[v + 1]!.s });
+          } else {
+            candidates.push({ u, v: v + 1 });
+          }
+        }
+      }
+      if (ds < 160) {
+        continue;
+      }
+      const chord = Math.hypot(sv.x - su.x, sv.y - su.y);
+      // 2. Keep near-closed and antiparallel thresholds below the 85 m legal U-turn bridge.
+      const isNearClosed = ds >= 200 && chord <= 72 && ds >= Math.max(chord * 4.2, chord + 165);
+      const isAntiparallel = chord <= 68 && su.tx * sv.tx + su.ty * sv.ty < -0.62;
+      if (
+        (isNearClosed || isAntiparallel) &&
+        !isCloverleafRamp(u, v, 0.5 * (su.x + sv.x), 0.5 * (su.y + sv.y))
+      ) {
+        if (lastTightV >= 0 && v - lastTightV > 3) {
+          flushTight();
+        }
+        tightBest = { u, v, tight: true };
+        lastTightV = v;
+      }
+      // 3. Detect wider block loops that travel backward against observed anchor flow.
+      if (allowWiderNeck && chord <= 160 && ds >= Math.max(320, chord * 4.5) && prefixBack[v]! - prefixBack[u]! >= 180) {
+        if (lastWideV >= 0 && v - lastWideV > 3) {
+          flushWide();
+        }
+        wideBest = { u, v };
+        lastWideV = v;
+      }
+    }
+    flushTight();
+    flushWide();
+  }
+
+  const rawUnsupported: LoopEnvelope[] = [];
+  const supportedTips: Array<{ sA: number; sB: number; apexS: number }> = [];
+  for (const cand of candidates) {
+    const sA = samples[cand.u]!.s;
+    const sB = samples[cand.v]!.s;
+    // Skip near-closed/antiparallel pairs shifted around an exempt cloverleaf crossing.
+    if (
+      cand.tight &&
+      sB - sA <= 700 &&
+      exemptCloverleafs.some((cl) => cl.sA - 120 <= sA && sA <= cl.sA + 80 && cl.sB - 80 <= sB && sB <= cl.sB + 120)
+    ) {
+      continue;
+    }
+    const apexS = findSupportingApexS(cand.u, cand.v, samples, ax, ay, projS);
+    if (apexS !== null) {
+      supportedTips.push({ sA, sB, apexS });
+    } else {
+      rawUnsupported.push({ sA, sB });
+    }
+  }
+  // Drop nested antiparallel tip slices around an anchor-supported loop apex.
+  const unsupported = rawUnsupported.filter(
+    (env) => !supportedTips.some((sup) => sup.sA <= env.sA + 20 && env.sB <= sup.sB + 20 && env.sA <= sup.apexS && sup.apexS <= env.sB),
+  );
+  if (unsupported.length === 0) {
+    return [];
+  }
+  unsupported.sort((a, b) => a.sA - b.sA || b.sB - a.sB);
+  const merged: LoopEnvelope[] = [unsupported[0]!];
+  for (let i = 1; i < unsupported.length; i += 1) {
+    const cur = merged[merged.length - 1]!;
+    const next = unsupported[i]!;
+    if (next.sA <= cur.sB + 80) {
+      cur.sB = Math.max(cur.sB, next.sB);
+    } else {
+      merged.push(next);
+    }
+  }
+  return merged;
+}
+
+/** Returns the total arc length in meters across unsupported loop envelopes. */
+export function measureUnsupportedLoopMeters(
+  coords: Coord[],
+  rawCh: HistoryTrackPoint[],
+  allowWiderNeck: boolean,
+): number {
+  return findUnsupportedLoopEnvelopes(coords, rawCh, allowWiderNeck).reduce((sum, env) => sum + (env.sB - env.sA), 0);
+}
+
+function isPointNearEnvelopes(
+  ptCoord: Coord,
+  coords: Coord[],
+  cum: number[],
+  envs: LoopEnvelope[],
+  thresholdM: number,
+): boolean {
+  const mLng = planeScale(ptCoord[1]);
+  for (const env of envs) {
+    const segCoords = slicePolylineByArc(coords, cum, env.sA, env.sB);
+    if (segCoords.length < 2) {
+      continue;
+    }
+    const xy: Coord[] = segCoords.map(([lng, lat]) => [(lng - ptCoord[0]) * mLng, (lat - ptCoord[1]) * M_LAT]);
+    if (minDistToPoly(0, 0, xy) <= thresholdM) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function chunkTrack(raw: HistoryTrackPoint[]): HistoryTrackPoint[][] {
@@ -560,6 +1314,7 @@ function pickBestRoute(
   maxCrossM: number,
   historicalSamples: CorridorSample[],
   prevEndHeadingRad: number | null,
+  allowWiderNeck = rawCh.length >= 3,
 ): Coord[] {
   const valid = candidates
     .map((cand, rank) => ({ cand, rank }))
@@ -598,7 +1353,9 @@ function pickBestRoute(
       : 0;
     const historyBonus = -45 * historySupportRatio;
     const rankPenalty = rank * 16;
-    const score = rms + prismPenalty + headingPenalty + turnPenalty + adjBonus + timePenalty + historyBonus + rankPenalty;
+    const loopMeters = maxCrossM > 120 ? measureUnsupportedLoopMeters(cand.coords, rawCh, allowWiderNeck) : 0;
+    const loopPenalty = loopMeters >= 160 ? 320 + loopMeters * 2.2 : 0;
+    const score = rms + prismPenalty + headingPenalty + turnPenalty + adjBonus + timePenalty + historyBonus + rankPenalty + loopPenalty;
     if (score < bestScore) {
       bestScore = score;
       bestCoords = cand.coords;
@@ -752,6 +1509,155 @@ function projectDriveSegment(
   return { pts, historyAssisted };
 }
 
+async function healSyntheticLoops(
+  amap: AMapNamespace,
+  req: ReqFn,
+  rawCh: HistoryTrackPoint[],
+  initialCoords: Coord[],
+  allowWiderNeck: boolean,
+  historicalSamples: CorridorSample[],
+  proxyCtx: ProxyFetchCtx | null,
+): Promise<Coord[]> {
+  let coords = dedupeCoords(initialCoords);
+  const multiPolicy = amap.DrivingPolicy?.MULTI_POLICIES ?? 5;
+  const leastTimePolicy = amap.DrivingPolicy?.LEAST_TIME ?? 0;
+  const attempted = new Set<string>();
+  for (let pass = 0; pass < 3; pass += 1) {
+    if (coords.length < 2) {
+      break;
+    }
+    const envs = findUnsupportedLoopEnvelopes(coords, rawCh, allowWiderNeck);
+    const curLoopMeters = envs.reduce((sum, env) => sum + (env.sB - env.sA), 0);
+    if (curLoopMeters < 160) {
+      break;
+    }
+    let env: LoopEnvelope | null = null;
+    let bestSpan = -1;
+    let envKey = "";
+    for (const item of envs) {
+      const key = `${Math.round(item.sA / 25)}:${Math.round(item.sB / 25)}`;
+      const span = item.sB - item.sA;
+      if (!attempted.has(key) && span > bestSpan) {
+        env = item;
+        bestSpan = span;
+        envKey = key;
+      }
+    }
+    if (!env) {
+      break;
+    }
+    attempted.add(envKey);
+    const cum = computeCumArc(coords);
+    const totalLen = cum[cum.length - 1]!;
+    // 1. Trim a wrong-carriageway U-turn stem at the start without extra API calls.
+    if (env.sA <= 260 && totalLen - env.sB >= 100 && pDist(ll(rawCh[0]!), pointAtArc(coords, cum, env.sB)) <= 125) {
+      const trimmed = suffixFromArc(coords, cum, env.sB);
+      if (trimmed.length >= 2) {
+        coords = trimmed;
+        attempted.clear();
+        continue;
+      }
+    }
+    // 2. Trim a wrong-carriageway U-turn tail at the end without extra API calls.
+    if (
+      totalLen - env.sB <= 260 &&
+      env.sA >= 100 &&
+      pDist(ll(rawCh[rawCh.length - 1]!), pointAtArc(coords, cum, env.sA)) <= 125
+    ) {
+      const trimmed = prefixToArc(coords, cum, env.sA);
+      if (trimmed.length >= 2) {
+        coords = trimmed;
+        attempted.clear();
+        continue;
+      }
+    }
+    // 3. Bridge a mid-route loop with a zero-waypoint AMap.Driving road route.
+    let healed = false;
+    for (const padM of [280, 560]) {
+      const sPre = env.sA > 90 ? Math.max(Math.min(75, env.sA * 0.5), env.sA - padM) : 0;
+      const sPost =
+        totalLen - env.sB > 90
+          ? Math.min(totalLen - Math.min(75, (totalLen - env.sB) * 0.5), env.sB + padM)
+          : totalLen;
+      const spanLen = sPost - sPre;
+      if (spanLen < 160) {
+        continue;
+      }
+      const pPre = pointAtArc(coords, cum, sPre);
+      const pPost = pointAtArc(coords, cum, sPost);
+      const hPre = headingAtArc(coords, cum, sPre);
+      const hPost = headingAtArc(coords, cum, sPost);
+      const base = rawCh[0]!;
+      const t0 = base.timestampMs;
+      const t1 = t0 + Math.max(10_000, Math.round((pDist(pPre, pPost) / 10) * 1000));
+      const bridgeAnchors = [
+        mkTrackPt(t0, pPre[0], pPre[1], { ...base, ...(hPre !== null ? { headingRad: hPre } : {}) }),
+        mkTrackPt(t1, pPost[0], pPost[1], { ...base, ...(hPost !== null ? { headingRad: hPost } : {}) }),
+      ];
+      let bridge = await callDrivingCandidates(
+        amap,
+        req,
+        cacheKeyCoords("driving9-heal", [pPre, pPost]),
+        bridgeAnchors,
+        [],
+        multiPolicy,
+        historicalSamples,
+        hPre,
+        proxyCtx,
+      );
+      if (bridge.length < 2) {
+        bridge = await callDrivingCandidates(
+          amap,
+          req,
+          cacheKeyCoords("driving9-heal-lt", [pPre, pPost]),
+          bridgeAnchors,
+          [],
+          leastTimePolicy,
+          historicalSamples,
+          hPre,
+          proxyCtx,
+        );
+      }
+      if (bridge.length < 2) {
+        continue;
+      }
+      const bLen = pathDist(bridge);
+      if (
+        pDist(bridge[0]!, pPre) > 45 ||
+        pDist(bridge[bridge.length - 1]!, pPost) > 45 ||
+        bLen >= spanLen - 140 ||
+        bLen > spanLen * 0.85 ||
+        measureUnsupportedLoopMeters(bridge, bridgeAnchors, false) >= 160
+      ) {
+        continue;
+      }
+      const spliced = dedupeCoords([...prefixToArc(coords, cum, sPre), ...bridge, ...suffixFromArc(coords, cum, sPost)]);
+      if (spliced.length >= 2 && measureUnsupportedLoopMeters(spliced, rawCh, allowWiderNeck) < curLoopMeters * 0.3) {
+        coords = spliced;
+        attempted.clear();
+        healed = true;
+        break;
+      }
+    }
+    if (healed) {
+      continue;
+    }
+    // 4. Snip only a same-level, same-direction pinch when no road bridge works.
+    const pA = pointAtArc(coords, cum, env.sA);
+    const pB = pointAtArc(coords, cum, env.sB);
+    const hA = headingAtArc(coords, cum, env.sA);
+    const hB = headingAtArc(coords, cum, env.sB);
+    if (pDist(pA, pB) <= 15 && hA !== null && hB !== null && Math.cos(hA - hB) >= 0.82) {
+      const snipped = dedupeCoords([...prefixToArc(coords, cum, env.sA), ...suffixFromArc(coords, cum, env.sB).slice(1)]);
+      if (snipped.length >= 2 && measureUnsupportedLoopMeters(snipped, rawCh, allowWiderNeck) < curLoopMeters * 0.3) {
+        coords = snipped;
+        attempted.clear();
+      }
+    }
+  }
+  return coords;
+}
+
 async function runDrive(
   amap: AMapNamespace,
   raw: HistoryTrackPoint[],
@@ -777,10 +1683,75 @@ async function runDrive(
     const d = rawCh[rawCh.length - 1]!;
     const chunkPrevHeading = prevEndHeadingRad;
     const cDirect = await callDrivingCandidates(amap, req, cacheKey("driving9", [o, d]), rawCh, [], multiPolicy, historicalSamples, chunkPrevHeading, proxyCtx);
-    const vias = selectMacroViaPoints(rawCh, cDirect);
+    const viaSpecs = selectMacroViaSpecs(rawCh, cDirect);
+    const allowWider = viaSpecs.length > 0 || rawCh.length >= 3;
     let c = cDirect;
-    if (vias.length > 0) {
-      const cVia = await callDrivingCandidates(amap, req, cacheKey("driving9-via", [o, ...vias, d]), rawCh, vias.map(ll), multiPolicy, historicalSamples, chunkPrevHeading, proxyCtx);
+    let cVia: Coord[] = [];
+    let healedVia = false;
+    if (viaSpecs.length > 0) {
+      const wps = viaSpecs.map((s) => s.queryCoord);
+      cVia = await callDrivingCandidates(
+        amap,
+        req,
+        cacheKeyCoords("driving9-via", [ll(o), ...wps, ll(d)]),
+        rawCh,
+        wps,
+        multiPolicy,
+        historicalSamples,
+        chunkPrevHeading,
+        proxyCtx,
+      );
+      if (cVia.length >= 2) {
+        const viaLoopM = measureUnsupportedLoopMeters(cVia, rawCh, true);
+        if (viaLoopM >= 160) {
+          const envs = findUnsupportedLoopEnvelopes(cVia, rawCh, true);
+          const viaCum = computeCumArc(cVia);
+          let touched = false;
+          const retryWps: Coord[] = [];
+          for (const spec of viaSpecs) {
+            if (
+              isPointNearEnvelopes(ll(spec.anchor), cVia, viaCum, envs, 650) ||
+              isPointNearEnvelopes(spec.queryCoord, cVia, viaCum, envs, 650)
+            ) {
+              touched = true;
+              if (spec.alt) {
+                retryWps.push(spec.alt.queryCoord);
+              }
+            } else {
+              retryWps.push(spec.queryCoord);
+            }
+          }
+          const differs =
+            retryWps.length !== wps.length || retryWps.some((wp, idx) => pDist(wp, wps[idx]!) > 1);
+          if (touched && retryWps.length > 0 && differs) {
+            const cRetry = await callDrivingCandidates(
+              amap,
+              req,
+              cacheKeyCoords("driving9-via", [ll(o), ...retryWps, ll(d)]),
+              rawCh,
+              retryWps,
+              multiPolicy,
+              historicalSamples,
+              chunkPrevHeading,
+              proxyCtx,
+            );
+            if (cRetry.length >= 2) {
+              const retryLoopM = measureUnsupportedLoopMeters(cRetry, rawCh, true);
+              if (
+                retryLoopM + 1e-3 < viaLoopM ||
+                (Math.abs(retryLoopM - viaLoopM) <= 1e-3 &&
+                  computeCappedRmsMeters(rawCh, cRetry, 800) < computeCappedRmsMeters(rawCh, cVia, 800))
+              ) {
+                cVia = cRetry;
+              }
+            }
+          }
+          if (measureUnsupportedLoopMeters(cVia, rawCh, true) >= 160) {
+            cVia = await healSyntheticLoops(amap, req, rawCh, cVia, true, historicalSamples, proxyCtx);
+            healedVia = true;
+          }
+        }
+      }
       if (
         cVia.length >= 2
         && (cDirect.length < 2
@@ -791,11 +1762,28 @@ async function runDrive(
       }
     }
     if (c.length < 2) {
-      if (vias.length === 0) {
+      if (viaSpecs.length === 0) {
         c = await callDrivingCandidates(amap, req, cacheKey("driving9-lt", [o, d]), rawCh, [], leastTimePolicy, historicalSamples, chunkPrevHeading, proxyCtx);
       } else {
-        const stops = [o, ...vias, d];
+        const stops = [o, ...viaSpecs.map((s) => s.anchor), d];
         const pairOut: HistoryTrackPoint[] = [];
+        let stitchedCoords: Coord[] = [];
+        let stitchedRaw: HistoryTrackPoint[] = [];
+        const flushStitched = async () => {
+          if (stitchedCoords.length < 2 || stitchedRaw.length < 2) {
+            stitchedCoords = [];
+            stitchedRaw = [];
+            return;
+          }
+          if (measureUnsupportedLoopMeters(stitchedCoords, stitchedRaw, true) >= 160) {
+            stitchedCoords = await healSyntheticLoops(amap, req, stitchedRaw, stitchedCoords, true, historicalSamples, proxyCtx);
+          }
+          const seg = projectDriveSegment(stitchedRaw, stitchedCoords, historicalSamples, false);
+          historyAssisted ||= seg.historyAssisted;
+          pairOut.push(...(pairOut.length ? seg.pts.slice(1) : seg.pts));
+          stitchedCoords = [];
+          stitchedRaw = [];
+        };
         for (let k = 0; k < stops.length - 1; k += 1) {
           const sa = stops[k]!;
           const sb = stops[k + 1]!;
@@ -803,22 +1791,30 @@ async function runDrive(
           const pi1 = rawCh.indexOf(sb, pi0);
           const pairRaw = pi1 > pi0 ? rawCh.slice(pi0, pi1 + 1) : [sa, sb];
           const pairCoords = await callDrivingCandidates(amap, req, cacheKey("driving9-pair", [sa, sb]), pairRaw, [], leastTimePolicy, historicalSamples, prevEndHeadingRad, proxyCtx);
-          let pairPts: HistoryTrackPoint[];
           if (pairCoords.length >= 2 && passesFidelityGate(pairRaw, pairCoords, 220)) {
             matched = true;
-            const seg = projectDriveSegment(pairRaw, pairCoords, historicalSamples, false);
-            historyAssisted ||= seg.historyAssisted;
-            pairPts = seg.pts;
+            if (stitchedCoords.length === 0) {
+              stitchedCoords = pairCoords.slice();
+              stitchedRaw = pairRaw.slice();
+            } else {
+              stitchedCoords = dedupeCoords([...stitchedCoords, ...pairCoords]);
+              stitchedRaw = [...stitchedRaw, ...pairRaw.slice(1)];
+            }
             prevEndHeadingRad = routeEndHeadingRad(pairCoords);
           } else {
-            pairPts = fitClothoidTrack(pairRaw);
+            await flushStitched();
+            const pairPts = fitClothoidTrack(pairRaw);
+            pairOut.push(...(pairOut.length ? pairPts.slice(1) : pairPts));
             prevEndHeadingRad = null;
           }
-          pairOut.push(...(pairOut.length ? pairPts.slice(1) : pairPts));
         }
+        await flushStitched();
         out.push(...(out.length ? pairOut.slice(1) : pairOut));
         continue;
       }
+    }
+    if (!healedVia && c.length >= 2 && measureUnsupportedLoopMeters(c, rawCh, allowWider) >= 160) {
+      c = await healSyntheticLoops(amap, req, rawCh, c, allowWider, historicalSamples, proxyCtx);
     }
     const ok = passesFidelityGate(rawCh, c, 220);
     matched ||= ok;

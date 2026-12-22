@@ -11,6 +11,19 @@ Before `1.0.0`, `ha-amap` uses these rules:
 - A signed `vX.Y.Z` tag on `main` triggers `.github/workflows/release.yml`, which publishes `ha_amap.zip` and
   `ha-amap.js` for HACS releases.
 
+## [0.7.2] - 2026-12-22
+
+- Prefer straight mid-corridor anchors over sharp interchange bends when the service selects `AMap.Driving` waypoints.
+- Offset query coordinates of fast, straight driving waypoints by `+7 m` to the right side without changes to stored
+  anchors.
+- Detect unsupported self-intersections, tight loops, antiparallel double-backs, and flow-reversing block loops in
+  snapped routes.
+- Keep legal divided-expressway U-turns, grade-separated `90°` cloverleaf ramps, and round-trips with chronological
+  anchor support.
+- Retry or drop waypoints near unsupported loops once, trim start or end U-turn stems, and bridge mid-route loops with
+  zero-waypoint `AMap.Driving` routes.
+- Use separate `cacheKeyCoords` cache keys for waypoint and bridge queries to prevent collisions with direct queries.
+
 ## [0.7.1] - 2026-12-22
 
 - Decrease the opacity and scale of zone, occupant-stack, person, device, cluster, and picked-place markers during
