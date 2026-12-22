@@ -8,7 +8,15 @@ import {
 import { MapInitCircuitBreaker } from "../../src/amap/circuit-breaker";
 import { AmapTrackLayer } from "../../src/amap/track-layer";
 import type { ParsedEntitiesSnapshot, ParsedMapEntity } from "../../src/data/entities";
-import type { HistoryTrackPoint, PlaybackSample } from "../../src/data/history";
+import {
+  buildPlaybackSchedule,
+  type HistoryTrackPoint,
+  type PlaybackSample,
+} from "../../src/data/history";
+import {
+  buildPlaybackZoomProfile,
+  samplePlaybackTargetZoom,
+} from "../../src/geo/camera-math";
 import type { AMapLngLat, AMapLngLatLike, AMapNamespace, AMapPixel } from "../../src/types/amap";
 
 const SCALE = 10_000;
@@ -721,5 +729,438 @@ describe("AmapMapRenderer playback fade and track layer", () => {
     expect(stub.customLayers[1]!.opts.zIndex).toBe(135);
     expect(stub.customLayers[1]!.canvas.style.zIndex).toBe("135");
     layer.clear(map);
+  });
+});
+
+function makeTrackPoint(timestampMs: number, lng: number, lat: number): HistoryTrackPoint {
+  return {
+    timestampMs,
+    rawLng: lng,
+    rawLat: lat,
+    wgsLng: lng,
+    wgsLat: lat,
+    gcjLng: lng,
+    gcjLat: lat,
+    state: "not_home",
+    zoneId: null,
+    zoneLabel: null,
+  };
+}
+
+function buildSyntheticHighwayTrip(): HistoryTrackPoint[] {
+  const mLat = 111_320;
+  const baseLat = 39.9;
+  const mLng = mLat * Math.max(0.15, Math.cos((baseLat * Math.PI) / 180));
+  const pts: HistoryTrackPoint[] = [];
+  let x = 0;
+  let y = 0;
+  let t = 1_700_000_000_000;
+  const push = (dx: number, dy: number, speedMps: number) => {
+    const dist = Math.hypot(dx, dy);
+    if (pts.length > 0 && dist > 0) {
+      t += (dist / speedMps) * 1000;
+    }
+    x += dx;
+    y += dy;
+    pts.push(makeTrackPoint(t, 116.4 + x / mLng, baseLat + y / mLat));
+  };
+
+  push(0, 0, 5);
+  // Winding departure (~1.6 km at 5 m/s).
+  for (let i = 0; i < 20; i += 1) {
+    if (i % 2 === 0) push(80, 0, 5);
+    else push(0, 80, 5);
+  }
+  // Straight expressway cruise (~11 km east at 25 m/s) with a brief mid-highway wiggle and slowdown.
+  for (let i = 0; i < 22; i += 1) {
+    if (i === 11) {
+      push(50, 40, 4);
+      push(50, -40, 4);
+      push(50, 35, 4);
+      push(50, -35, 4);
+    } else {
+      push(500, 0, 25);
+    }
+  }
+  // Winding arrival (~1.6 km at 5 m/s).
+  for (let i = 0; i < 20; i += 1) {
+    if (i % 2 === 0) push(80, 0, 5);
+    else push(0, -80, 5);
+  }
+  return pts;
+}
+
+describe("buildPlaybackZoomProfile and samplePlaybackTargetZoom", () => {
+  it("returns a flat 15.8 profile for short or degenerate tracks", () => {
+    const single = [makeTrackPoint(1_000, 116.4, 39.9)];
+    const pSingle = buildPlaybackZoomProfile(single, buildPlaybackSchedule(single));
+    expect(pSingle.knots).toHaveLength(81);
+    expect(pSingle.anchor).toBe(15.8);
+    expect(samplePlaybackTargetZoom(pSingle, 0.5, 4)).toBe(15.8);
+
+    const tiny = [makeTrackPoint(1_000, 116.4, 39.9), makeTrackPoint(2_000, 116.4004, 39.9)];
+    const pTiny = buildPlaybackZoomProfile(tiny, buildPlaybackSchedule(tiny));
+    expect(pTiny.knots).toHaveLength(81);
+    expect(pTiny.knots.every((z) => z === 15.8)).toBe(true);
+    expect(pTiny.anchor).toBe(15.8);
+  });
+
+  it("frames winding departure and arrival tightly while stabilizing expressway cruise", () => {
+    const pts = buildSyntheticHighwayTrip();
+    const profile = buildPlaybackZoomProfile(pts, buildPlaybackSchedule(pts));
+    expect(profile.knots).toHaveLength(81);
+
+    const zStart = samplePlaybackTargetZoom(profile, 0, 1);
+    const zMid = samplePlaybackTargetZoom(profile, 0.5, 1);
+    const zEnd = samplePlaybackTargetZoom(profile, 1, 1);
+    expect(zStart).toBeGreaterThanOrEqual(15.3);
+    expect(zEnd).toBeGreaterThanOrEqual(15.3);
+    expect(zMid).toBeLessThanOrEqual(14.2);
+
+    // Count non-zero sign reversals across the entire profile.
+    let prevSign = 0;
+    let reversals = 0;
+    for (let i = 1; i < profile.knots.length; i += 1) {
+      const diff = profile.knots[i]! - profile.knots[i - 1]!;
+      if (Math.abs(diff) < 1e-6) continue;
+      const sign = diff > 0 ? 1 : -1;
+      if (prevSign !== 0 && sign !== prevSign) {
+        reversals += 1;
+      }
+      prevSign = sign;
+    }
+    expect(reversals).toBeLessThanOrEqual(2);
+
+    // Mid-cruise [0.28..0.72] remains flat after morphological filtering and latching.
+    let midMin = Infinity;
+    let midMax = -Infinity;
+    for (let p = 0.28; p <= 0.7201; p += 0.01) {
+      const z = samplePlaybackTargetZoom(profile, p, 1);
+      midMin = Math.min(midMin, z);
+      midMax = Math.max(midMax, z);
+    }
+    expect(midMax - midMin).toBeLessThan(0.08);
+  });
+
+  it("damps dynamic zoom range at 2x and 4x playback speeds", () => {
+    const pts = buildSyntheticHighwayTrip();
+    const profile = buildPlaybackZoomProfile(pts, buildPlaybackSchedule(pts));
+    const spread = (speed: number): number => {
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let i = 0; i <= 40; i += 1) {
+        const z = samplePlaybackTargetZoom(profile, i / 40, speed);
+        minZ = Math.min(minZ, z);
+        maxZ = Math.max(maxZ, z);
+      }
+      return maxZ - minZ;
+    };
+    const s1 = spread(1);
+    const s2 = spread(2);
+    const s4 = spread(4);
+    expect(s1).toBeGreaterThan(1.0);
+    expect(s2 / s1).toBeCloseTo(0.65, 5);
+    expect(s4).toBeLessThan(s1 * 0.4);
+  });
+
+  it("pulls zoom back on sparse-anchor straight macro corridors even at moderate speed", () => {
+    const mLng = 111_320 * Math.cos((39.9 * Math.PI) / 180);
+    const t0 = 1_700_000_000_000;
+    // 4 km straight corridor at 6 m/s (speed alone would choose 15.55, macro corridor pulls to <= 14.65).
+    const pts: HistoryTrackPoint[] = [];
+    for (let i = 0; i <= 4; i += 1) {
+      const dist = i * 1000;
+      pts.push(makeTrackPoint(t0 + (dist / 6) * 1000, 116.4 + dist / mLng, 39.9));
+    }
+    const profile = buildPlaybackZoomProfile(pts, buildPlaybackSchedule(pts));
+    expect(samplePlaybackTargetZoom(profile, 0.5, 1)).toBeLessThanOrEqual(14.65);
+  });
+});
+
+function installZoomScaledStubMap(opts: {
+  zoom: number;
+  center: [number, number];
+  width: number;
+  height: number;
+}) {
+  let zoom = opts.zoom;
+  let center: [number, number] = [...opts.center];
+  const listeners = new Map<string, Set<(event?: unknown) => void>>();
+  const zoomAndCenterCalls: Array<{ zoom: number; center: [number, number] }> = [];
+  const setCenterCalls: Array<{ center: [number, number] }> = [];
+  const baseScale = 10_000;
+  const scaleAt = (z: number) => baseScale * Math.pow(2, z - 15);
+  const lngLatToPixel = (lnglat: AMapLngLatLike, z: number = zoom): AMapPixel => {
+    const [lng, lat] = toTuple(lnglat);
+    const s = scaleAt(z);
+    return new StubPixel(lng * s, -lat * s);
+  };
+  const pixelToLngLat = (pixel: AMapPixel, z: number = zoom): AMapLngLat => {
+    const s = scaleAt(z);
+    const x = pixel.getX ? pixel.getX() : pixel.x;
+    const y = pixel.getY ? pixel.getY() : pixel.y;
+    return makeLngLat(x / s, -y / s);
+  };
+  const projectToScreen = (pt: [number, number]): [number, number] => {
+    const p = lngLatToPixel(pt, zoom);
+    const c = lngLatToPixel(center, zoom);
+    return [opts.width / 2 + (p.x - c.x), opts.height / 2 + (p.y - c.y)];
+  };
+
+  class ScaledMap {
+    on(name: string, fn: (event?: unknown) => void) {
+      let set = listeners.get(name);
+      if (!set) {
+        set = new Set();
+        listeners.set(name, set);
+      }
+      set.add(fn);
+    }
+    off(name: string, fn?: (event?: unknown) => void) {
+      if (!fn) listeners.delete(name);
+      else listeners.get(name)?.delete(fn);
+    }
+    getZoom() { return zoom; }
+    setZoom(nextZ: number) { zoom = nextZ; }
+    getCenter() { return makeLngLat(center[0], center[1]); }
+    getSize() { return { width: opts.width, height: opts.height, getWidth: () => opts.width, getHeight: () => opts.height }; }
+    lngLatToPixel = lngLatToPixel;
+    pixelToLngLat = pixelToLngLat;
+    setZoomAndCenter(z: number, c: AMapLngLatLike) {
+      zoom = z;
+      center = toTuple(c);
+      zoomAndCenterCalls.push({ zoom, center: [...center] });
+    }
+    setCenter(c: AMapLngLatLike) {
+      center = toTuple(c);
+      setCenterCalls.push({ center: [...center] });
+    }
+    clearMap() {}
+    destroy() {}
+    remove() {}
+  }
+
+  window.AMap = {
+    Map: ScaledMap,
+    Pixel: StubPixel,
+    LngLat: class {
+      constructor(public lng: number, public lat: number) {}
+      getLng() { return this.lng; }
+      getLat() { return this.lat; }
+    },
+    Marker: function StubMarker() {},
+    Circle: function StubCircle() {},
+    TileLayer: { Satellite: function Satellite() {}, RoadNet: function RoadNet() {}, Traffic: function Traffic() {} },
+    plugin: (_p: string | string[], cb: () => void) => cb(),
+  } as unknown as AMapNamespace;
+
+  return {
+    getZoom: () => zoom,
+    zoomAndCenterCalls,
+    setCenterCalls,
+    projectToScreen,
+    emit: (name: string) => {
+      for (const fn of Array.from(listeners.get(name) ?? [])) {
+        fn({});
+      }
+    },
+  };
+}
+
+describe("AmapMapRenderer dynamic zoom follow", () => {
+  it("enforces the 0.65 zoom/s slew limit and switches back to setCenter once settled", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const stub = installZoomScaledStubMap({ zoom: 15, center: [116.4, 39.9], width: 1000, height: 800 });
+    const { renderer } = await createInitializedRenderer();
+    const params = { layoutMode: "compact" as const, smooth: true };
+
+    const initZoom = renderer.startPlaybackFollow(
+      [[116.4, 39.9], [116.5, 39.9]],
+      [116.4, 39.9],
+      params,
+      false,
+      15.6,
+    );
+    expect(initZoom).toBe(15.6);
+    expect(stub.zoomAndCenterCalls[0]?.zoom).toBe(15.6);
+
+    vi.advanceTimersByTime(500);
+    let prevZ = stub.getZoom();
+    // Zoom out toward 13.8 with 16 ms frames: each step must stay within 0.65 * 0.016 = 0.0104.
+    for (let i = 0; i < 30; i += 1) {
+      vi.advanceTimersByTime(16);
+      renderer.followPlaybackSample([116.4, 39.9], null, initZoom, {
+        ...params,
+        frameDtMs: 16,
+        dynamicZoom: 13.8,
+      });
+      const curZ = stub.getZoom();
+      expect(Math.abs(curZ - prevZ)).toBeLessThanOrEqual(0.65 * 0.016 + 1e-6);
+      expect(curZ).toBeLessThan(prevZ);
+      prevZ = curZ;
+    }
+
+    // Converge to a plateau at 15.0 with larger frames, then verify setCenter takes over with 0 zoom calls.
+    for (let i = 0; i < 80; i += 1) {
+      vi.advanceTimersByTime(80);
+      renderer.followPlaybackSample([116.4, 39.9], null, initZoom, {
+        ...params,
+        frameDtMs: 80,
+        dynamicZoom: 15.0,
+      });
+    }
+    const callsBeforePlateau = stub.zoomAndCenterCalls.length;
+    const setCenterBeforePlateau = stub.setCenterCalls.length;
+    for (let i = 0; i < 5; i += 1) {
+      vi.advanceTimersByTime(16);
+      renderer.followPlaybackSample([116.4 + i * 0.0001, 39.9], null, initZoom, {
+        ...params,
+        frameDtMs: 16,
+        dynamicZoom: 15.0,
+      });
+    }
+    expect(stub.zoomAndCenterCalls.length).toBe(callsBeforePlateau);
+    expect(stub.setCenterCalls.length).toBeGreaterThan(setCenterBeforePlateau);
+  });
+
+  it("keeps desktop sidebar viewport compensation drift-free across zoom transitions", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(120_000);
+    const stub = installZoomScaledStubMap({ zoom: 15, center: [116.4, 39.9], width: 1000, height: 800 });
+    const { renderer } = await createInitializedRenderer();
+    // sidebarWidth 300 -> left offset 312 px, visible right pane [312..1000], center x = 656 px.
+    const params = {
+      layoutMode: "desktop" as const,
+      sidebarWidth: 300,
+      sidebarCollapsed: false,
+      smooth: true,
+    };
+    const target: [number, number] = [116.4, 39.9];
+
+    renderer.startPlaybackFollow([target, [116.5, 39.9]], target, params, false, 15.6);
+    vi.advanceTimersByTime(500);
+
+    for (let i = 0; i < 40; i += 1) {
+      vi.advanceTimersByTime(40);
+      renderer.followPlaybackSample(target, null, 15.6, {
+        ...params,
+        frameDtMs: 40,
+        dynamicZoom: 13.8,
+      });
+      const [sx, sy] = stub.projectToScreen(target);
+      expect(sx).toBeGreaterThan(312);
+      expect(Math.abs(sx - 656)).toBeLessThan(2);
+      expect(Math.abs(sy - 400)).toBeLessThan(2);
+    }
+    expect(stub.getZoom()).toBeLessThan(14.8);
+  });
+
+  it("preserves user zoom when preserveZoom is true even when initialDynamicZoom is supplied", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(140_000);
+    const stub = installZoomScaledStubMap({ zoom: 16.4, center: [116.4, 39.9], width: 1000, height: 800 });
+    const { renderer } = await createInitializedRenderer();
+    const params = { layoutMode: "compact" as const, smooth: true };
+
+    const cruiseZoom = renderer.startPlaybackFollow(
+      [[116.4, 39.9], [116.5, 39.9]],
+      [116.4, 39.9],
+      params,
+      true,
+      14.0,
+    );
+    expect(cruiseZoom).toBe(16.4);
+    expect(stub.zoomAndCenterCalls[0]?.zoom).toBe(16.4);
+
+    renderer.followPlaybackSample([116.4002, 39.9], null, cruiseZoom, {
+      ...params,
+      frameDtMs: 16,
+      dynamicZoom: undefined,
+    });
+    expect(stub.getZoom()).toBe(16.4);
+    expect(stub.zoomAndCenterCalls).toHaveLength(1);
+    expect(stub.setCenterCalls).toHaveLength(1);
+  });
+
+  it("throttles zoomchange collision re-projection below 0.04 zoom step during playback", async () => {
+    let zoom = 15;
+    const listeners = new Map<string, Set<() => void>>();
+    const projSpy = vi.fn((pt: AMapLngLatLike) => {
+      const [lng, lat] = toTuple(pt);
+      return new StubPixel(500 + (lng - 116.4) * 10_000, 400 - (lat - 39.9) * 10_000);
+    });
+    class ThrottleMap {
+      on(name: string, fn: () => void) {
+        let set = listeners.get(name);
+        if (!set) {
+          set = new Set();
+          listeners.set(name, set);
+        }
+        set.add(fn);
+      }
+      off(name: string, fn?: () => void) {
+        if (!fn) listeners.delete(name);
+        else listeners.get(name)?.delete(fn);
+      }
+      getZoom() { return zoom; }
+      getCenter() { return makeLngLat(116.4, 39.9); }
+      getSize() { return { width: 1000, height: 800, getWidth: () => 1000, getHeight: () => 800 }; }
+      lngLatToContainer = projSpy;
+      lngLatToPixel = projSpy;
+      pixelToLngLat = () => makeLngLat(116.4, 39.9);
+      add() {}
+      remove() {}
+      clearMap() {}
+      destroy() {}
+    }
+    window.AMap = {
+      Map: ThrottleMap,
+      Pixel: StubPixel,
+      LngLat: class {
+        constructor(public lng: number, public lat: number) {}
+        getLng() { return this.lng; }
+        getLat() { return this.lat; }
+      },
+      Marker: class { on = vi.fn(); },
+      Circle: class { setOptions = vi.fn(); },
+      TileLayer: { Satellite: function Satellite() {}, RoadNet: function RoadNet() {}, Traffic: function Traffic() {} },
+      plugin: (_p: string | string[], cb: () => void) => cb(),
+    } as unknown as AMapNamespace;
+    const emit = (name: string) => {
+      for (const fn of Array.from(listeners.get(name) ?? [])) fn();
+    };
+
+    const { renderer } = await createInitializedRenderer();
+    const zone = makeTestEntity({ entityId: "zone.a", domain: "zone", displayName: "A", gcjLng: 116.4, gcjLat: 39.9, radius: 100 });
+    renderer.renderEntities({
+      snapshot: {
+        people: [],
+        devices: [],
+        zones: [zone],
+        allById: new Map([[zone.entityId, zone]]),
+        hasStandaloneDevices: false,
+        availableTabs: ["zones"],
+      },
+      activeTab: "zones",
+      selectedEntityId: null,
+      config: { show_zone_radius: true, cluster_markers: false, theme_mode: "dark" },
+      isDark: true,
+    });
+
+    renderer.setPlaybackActive(true);
+    projSpy.mockClear();
+
+    zoom = 15.02;
+    emit("zoomchange");
+    expect(projSpy).toHaveBeenCalledTimes(0);
+
+    zoom = 15.05;
+    emit("zoomchange");
+    expect(projSpy).toHaveBeenCalledTimes(1);
+
+    zoom = 15.06;
+    emit("zoomend");
+    expect(projSpy).toHaveBeenCalledTimes(2);
   });
 });

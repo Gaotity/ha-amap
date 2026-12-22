@@ -237,6 +237,7 @@ export class HaAmapCard extends LitElement {
   private _pbFl = true;
   private _pbPz = false;
   private _pbZm = 12;
+  private _pTz: number | undefined = undefined;
   private _usrZm = false;
   private _skReq: { seq: number; timestampMs: number } | null = null;
   private _skSeq = 0;
@@ -1084,6 +1085,7 @@ export class HaAmapCard extends LitElement {
     this._pbBk = -2;
     this._pbPl = false;
     this._pbPz = false;
+    this._pTz = undefined;
     this._usrZm = false;
     this._skReq = null;
     this._ancCnt = 0;
@@ -1149,21 +1151,28 @@ export class HaAmapCard extends LitElement {
     }
   }
 
-  private _startPb(sample?: [number, number] | null): void {
+  private _startPb(sample?: [number, number] | null, targetZoom?: number): void {
     const pts = this._pPts();
     const init = sample ?? pts[0] ?? null;
     if (init) {
-      this._pbZm = this._rn.startPlaybackFollow(pts.length ? pts : [init], init, this._fO(), this._usrZm);
+      this._pbZm = this._rn.startPlaybackFollow(
+        pts.length ? pts : [init],
+        init,
+        this._fO(),
+        this._usrZm,
+        this._usrZm ? undefined : targetZoom,
+      );
     }
   }
 
   private _onPs(event: CustomEvent<TimelinePlayStateDetail>): void {
-    const { playing, sample } = event.detail;
+    const { playing, sample, targetZoom } = event.detail;
     this._pbPl = playing;
+    this._pTz = targetZoom;
     this._rn.setPlaybackActive(playing);
     if (playing) {
       this._pbPz = false;
-      if (this._pbFl) this._startPb(sample ? [sample.gcjLng, sample.gcjLat] : null);
+      if (this._pbFl) this._startPb(sample ? [sample.gcjLng, sample.gcjLat] : null, this._pTz);
     }
   }
 
@@ -1171,10 +1180,19 @@ export class HaAmapCard extends LitElement {
     if (this._pbPz) {
       this._pbPz = false;
       this._pbFl = true;
-      this._startPb(this._pPt);
+      this._startPb(this._pPt, this._pTz);
       return;
     }
-    this._pbFl = !this._pbFl;
+    if (!this._pbFl) {
+      this._usrZm = false;
+      this._pbFl = true;
+      this._pbPz = false;
+      if (this._pbPl && this._pPt) {
+        this._startPb(this._pPt, this._pTz);
+      }
+      return;
+    }
+    this._pbFl = false;
     this._pbPz = false;
   }
 
@@ -1186,12 +1204,18 @@ export class HaAmapCard extends LitElement {
     const s = event.detail.sample;
     this._pTs = s ? s.timestampMs : null;
     this._pPt = s ? [s.gcjLng, s.gcjLat] : null;
+    this._pTz = event.detail.targetZoom;
     if (this._pbPl && this._pbFl && !this._pbPz && s) {
       this._rn.followPlaybackSample(
         [s.gcjLng, s.gcjLat],
         event.detail.lookAhead ?? null,
         this._pbZm,
-        { ...this._fO(), smooth: true, frameDtMs: event.detail.frameDtMs },
+        {
+          ...this._fO(),
+          smooth: true,
+          frameDtMs: event.detail.frameDtMs,
+          dynamicZoom: this._usrZm ? undefined : event.detail.targetZoom,
+        },
       );
     }
     this._rn.setPlaybackPoint(s, {

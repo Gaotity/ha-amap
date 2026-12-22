@@ -12,6 +12,11 @@ import {
   type TrackConfidenceSummary,
   type ZoneActivityItem,
 } from "../data/history";
+import {
+  buildPlaybackZoomProfile,
+  samplePlaybackTargetZoom,
+  type PlaybackZoomProfile,
+} from "../geo/camera-math";
 import { haversineDistanceMeters } from "../geo/coord-transform";
 import { renderCardIcon } from "../icons";
 
@@ -29,11 +34,13 @@ export interface TimelineSampleDetail {
   sample: PlaybackSample | null;
   lookAhead?: [number, number] | null;
   frameDtMs?: number;
+  targetZoom?: number;
 }
 
 export interface TimelinePlayStateDetail {
   playing: boolean;
   sample: PlaybackSample | null;
+  targetZoom?: number;
 }
 
 export interface TimelineFocusPointDetail {
@@ -111,6 +118,7 @@ export class AmapTimeline extends LitElement {
   private _so = false;
   private _spBound = false;
   private _sch: PlaybackSchedule | null = null;
+  private _zp: PlaybackZoomProfile | null = null;
   private _rf: number | null = null;
   private _lt: number | null = null;
   private _lastSeekSeq: number | null = null;
@@ -152,6 +160,7 @@ export class AmapTimeline extends LitElement {
   protected willUpdate(changed: Map<string, unknown>): void {
     if (changed.has("points")) {
       this._sch = buildPlaybackSchedule(this.points);
+      this._zp = buildPlaybackZoomProfile(this.points, this._sch);
     }
     if (changed.has("entityId") || changed.has("points") || (changed.has("hoursToShow") && this.hoursToShow <= 0)) {
       this._stop();
@@ -222,8 +231,16 @@ export class AmapTimeline extends LitElement {
   private _getSch(): PlaybackSchedule {
     if (!this._sch || this._sch.cumProgress.length !== this.points.length) {
       this._sch = buildPlaybackSchedule(this.points);
+      this._zp = null;
     }
     return this._sch;
+  }
+
+  private _getZp(): PlaybackZoomProfile {
+    if (!this._zp) {
+      this._zp = buildPlaybackZoomProfile(this.points, this._getSch());
+    }
+    return this._zp;
   }
 
   private _at(progress: number): PlaybackSample | null {
@@ -249,10 +266,16 @@ export class AmapTimeline extends LitElement {
     return [s.gcjLng, s.gcjLat];
   }
 
-  private _emitS(sample: PlaybackSample | null, lookAhead: [number, number] | null = null, frameDtMs?: number): void {
+  private _emitS(
+    sample: PlaybackSample | null,
+    lookAhead: [number, number] | null = null,
+    frameDtMs?: number,
+    progress = this._pr,
+  ): void {
+    const targetZoom = samplePlaybackTargetZoom(this._getZp(), progress, SPEEDS[this._si] ?? 1);
     const detail: TimelineSampleDetail = frameDtMs === undefined
-      ? { sample, lookAhead }
-      : { sample, lookAhead, frameDtMs };
+      ? { sample, lookAhead, targetZoom }
+      : { sample, lookAhead, frameDtMs, targetZoom };
     this._em("timeline-sample", detail);
   }
 
@@ -294,7 +317,8 @@ export class AmapTimeline extends LitElement {
     this._pl = true;
     this._lt = null;
     const sample = this._at(this._pr);
-    this._em("timeline-play-state", { playing: true, sample } satisfies TimelinePlayStateDetail);
+    const targetZoom = samplePlaybackTargetZoom(this._getZp(), this._pr, SPEEDS[this._si] ?? 1);
+    this._em("timeline-play-state", { playing: true, sample, targetZoom } satisfies TimelinePlayStateDetail);
     this._emitS(sample, this._la(this._pr, sample));
     if (typeof requestAnimationFrame === "function") {
       this._rf = requestAnimationFrame(this._onFrame);
