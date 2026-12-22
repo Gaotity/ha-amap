@@ -89,14 +89,48 @@ test.describe("Shadow DOM guard and integration panel", () => {
       const sim = document.querySelector(".ha-panel-custom-sim");
       const panel = document.querySelector("ha-amap-panel");
       const card = panel?.shadowRoot?.querySelector("ha-amap-card");
+      const overview = card?.shadowRoot?.querySelector("amap-overview");
+      const sheet = overview?.shadowRoot?.querySelector("amap-bottom-sheet");
       return {
         simH: sim?.getBoundingClientRect().height ?? 0,
         panelH: panel?.getBoundingClientRect().height ?? 0,
         cardH: card?.getBoundingClientRect().height ?? 0,
+        panelBottom: panel?.getBoundingClientRect().bottom ?? 0,
+        cardBottom: card?.getBoundingClientRect().bottom ?? 0,
+        sheetBottom: sheet?.getBoundingClientRect().bottom ?? 0,
       };
     });
     expect(Math.abs(mobileBoxes.simH - 844)).toBeLessThanOrEqual(1);
-    expect(Math.abs(mobileBoxes.panelH - 763)).toBeLessThanOrEqual(1);
-    expect(Math.abs(mobileBoxes.cardH - 707)).toBeLessThanOrEqual(1);
+    expect(Math.abs(mobileBoxes.panelH - 797)).toBeLessThanOrEqual(1);
+    expect(Math.abs(mobileBoxes.cardH - 741)).toBeLessThanOrEqual(1);
+    expect(Math.abs(mobileBoxes.panelBottom - 844)).toBeLessThanOrEqual(1);
+    expect(Math.abs(mobileBoxes.cardBottom - 844)).toBeLessThanOrEqual(1);
+    expect(Math.abs(mobileBoxes.sheetBottom - 844)).toBeLessThanOrEqual(1);
+
+    const collapsedBoxes = await page.evaluate(async () => {
+      const panel = document.querySelector("ha-amap-panel");
+      const card = panel?.shadowRoot?.querySelector("ha-amap-card");
+      const overview = card?.shadowRoot?.querySelector("amap-overview");
+      const sheet = overview?.shadowRoot?.querySelector("amap-bottom-sheet") as
+        | (HTMLElement & { snapTo: (d: string, a?: boolean) => void; updateComplete: Promise<boolean> })
+        | null;
+      if (!sheet) {
+        return null;
+      }
+      sheet.snapTo("collapsed", false);
+      await sheet.updateComplete;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const peek = sheet.shadowRoot?.querySelector(".peek");
+      const scrollBody = sheet.shadowRoot?.querySelector(".scroll-body");
+      return {
+        peekBottom: peek?.getBoundingClientRect().bottom ?? 0,
+        scrollOpacity: scrollBody ? getComputedStyle(scrollBody).opacity : "",
+        sheetBottom: sheet.getBoundingClientRect().bottom,
+      };
+    });
+    expect(collapsedBoxes).not.toBeNull();
+    expect(collapsedBoxes!.peekBottom).toBeLessThanOrEqual(811);
+    expect(collapsedBoxes!.scrollOpacity).toBe("0");
+    expect(Math.abs(collapsedBoxes!.sheetBottom - 844)).toBeLessThanOrEqual(1);
   });
 });

@@ -11,6 +11,20 @@ Before `1.0.0`, `ha-amap` uses these rules:
 - A signed `vX.Y.Z` tag on `main` triggers `.github/workflows/release.yml`, which publishes `ha_amap.zip` and
   `ha-amap.js` for HACS releases.
 
+## [0.7.8] - 2026-12-23
+
+- Extend `<ha-amap-panel>` into the bottom safe area and remove `--safe-area-inset-bottom` from `:host` height.
+- Add negative `margin-bottom` on `<ha-amap-panel>` to cancel the bottom padding of `<ha-panel-custom>`.
+- Add bottom safe-area padding to `.state-box` when `<ha-amap-panel>` loads or shows an error.
+- Add `data-ha-panel` to `<ha-amap-card>` inside `<ha-amap-panel>` to use `--safe-area-inset-bottom` or `env()`.
+- Replace `--panel-bleed-bottom` with `--amap-sb` in `<ha-amap-card>` and measure it on `.overlay-root`.
+- Add the bottom inset to the bottom clearance of the desktop logo and sidebar overlap checks in `_updLogo`.
+- Set `<amap-bottom-sheet>` to `bottom: 0` and add the bottom inset to its collapsed height.
+- Fade `.scroll-body` and disable pointer events on it when `<amap-bottom-sheet>` collapses into the safe area.
+- Add bottom safe-area padding to mobile lists, detail bodies, and footers, and decrease the maximum height of the
+  sidebar.
+- Update the road-snap cache key version to `v0.7.8`.
+
 ## [0.7.7] - 2026-12-23
 
 - Increase `DWELL_ZONE_RADIUS_M` from `250` to `300` so the dwell radius matches a 150 m zone diameter.

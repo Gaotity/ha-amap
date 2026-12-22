@@ -46,8 +46,9 @@ export class HaAmapPanel extends LitElement {
       display: flex;
       flex-direction: column;
       width: 100%;
-      height: calc(100vh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px));
-      height: calc(100dvh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px));
+      height: calc(100vh - var(--safe-area-inset-top, 0px));
+      height: calc(100dvh - var(--safe-area-inset-top, 0px));
+      margin-bottom: calc(-1 * var(--safe-area-inset-bottom, 0px));
       min-height: 0;
       overflow: hidden;
       box-sizing: border-box;
@@ -119,7 +120,7 @@ export class HaAmapPanel extends LitElement {
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 24px;
+      padding: 24px 24px calc(24px + max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px)));
       box-sizing: border-box;
     }
     .state-card {
@@ -297,7 +298,7 @@ export class HaAmapPanel extends LitElement {
       </header>
       <main class="panel-body">
         ${this._cfg
-          ? html`<ha-amap-card layout="panel"></ha-amap-card>`
+          ? html`<ha-amap-card layout="panel" data-ha-panel></ha-amap-card>`
           : this._loading
             ? html`
                 <div class="state-box" data-panel-state="loading">
