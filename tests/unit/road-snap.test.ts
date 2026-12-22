@@ -903,7 +903,7 @@ describe("RoadSnapService", () => {
   });
 
   it("uses package-versioned cache key, keeps v5 budget key, and recovers from JSONP script-block events through direct proxy fetch", async () => {
-    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.7.0");
+    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.7.1");
     expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe(`ha-amap-card:road-snap-cache:v${pkg.version}`);
     expect(ROAD_SNAP_BUDGET_STORAGE_KEY).toBe("ha-amap-card:road-snap-budget:v5");
 

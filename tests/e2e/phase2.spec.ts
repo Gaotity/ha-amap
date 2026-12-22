@@ -126,7 +126,10 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     }));
 
     // Start playback and make sure that the playback marker moves.
+    const homeZoneMarker = page.locator('ha-amap-card .ha-amap-marker-zone[data-entity-id="zone.home"]');
     await timeline.locator('button[data-action="timeline-play"]').click();
+    await expect(homeZoneMarker).toHaveAttribute("data-playback-dimmed", "playing");
+    await expect(trackCanvas).toHaveCSS("z-index", "135");
     await page.waitForTimeout(350);
     const posAfterPlay = await playbackMarker.evaluate((el) => ({
       left: el.style.left,
@@ -149,6 +152,8 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     expect((await getTelemetry(page)).polylineCount).toBe(0);
     await expect(trackCanvas).toHaveCount(0);
     await expect(playbackMarker).toHaveCount(0);
+    await expect(homeZoneMarker).not.toHaveAttribute("data-playback-dimmed");
+    await expect(homeZoneMarker).toHaveCSS("opacity", "1");
 
     // hoursToShow=0 skips WS calls and hides timeline.
     await openHarness(page, "layout=panel&theme=dark&hoursToShow=0");

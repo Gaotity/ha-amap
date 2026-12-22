@@ -266,6 +266,34 @@ export class AmapTrackLayer {
   private _dk = true;
   private _dr = false;
   private _rq = false;
+  private _pbOn = false;
+
+  private _syncAnchors(): void {
+    for (const dot of this._ap) {
+      if (dot.occ && !this._pbOn && !this._as) {
+        dot.el.style.opacity = "0";
+        dot.el.style.pointerEvents = "none";
+        dot.el.setAttribute("data-anchor-occluded", "true");
+      } else if (this._pbOn) {
+        dot.el.style.opacity = dot.primary ? "0.38" : "0.26";
+        dot.el.style.pointerEvents = "none";
+        dot.el.removeAttribute("data-anchor-occluded");
+      } else {
+        dot.el.style.opacity = dot.primary ? "1" : "0.78";
+        dot.el.style.pointerEvents = "auto";
+        dot.el.removeAttribute("data-anchor-occluded");
+      }
+    }
+  }
+
+  setPlaybackActive(playing: boolean): void {
+    this._pbOn = playing;
+    if (this._cv) {
+      this._cv.style.zIndex = playing ? "135" : "";
+      this._cl?.setzIndex?.(playing ? 135 : 65);
+    }
+    this._syncAnchors();
+  }
 
   private _syncDotVis(): void {
     if (!this._el) return;
@@ -552,9 +580,13 @@ export class AmapTrackLayer {
         }
         if (this._pl.length) map.add(this._pl);
       }
+      const zIndex = this._pbOn ? 135 : 65;
       const cv = document.createElement("canvas");
       cv.setAttribute("data-track-canvas", "true");
-      const cl = new amap.CustomLayer!(cv, { zIndex: 65, zooms: [2, 22], alwaysRender: true });
+      const cl = new amap.CustomLayer!(cv, { zIndex, zooms: [2, 22], alwaysRender: true });
+      if (this._pbOn) {
+        cv.style.zIndex = "135";
+      }
       cl.render = () => this._draw();
       this._cv = cv;
       this._cl = cl;
@@ -608,6 +640,7 @@ export class AmapTrackLayer {
         this._ap.push({ el: content, lng: point.gcjLng, lat: point.gcjLat, primary, occ: false });
       }
       if (this._ac.length) map.add(this._ac);
+      if (this._ap.length) this._syncAnchors();
     }
   }
 
@@ -615,7 +648,10 @@ export class AmapTrackLayer {
     if (!map || this._ap.length === 0) return;
     const hasCtn = typeof map.lngLatToContainer === "function";
     const hasPx = typeof map.lngLatToPixel === "function";
-    if (!hasCtn && !hasPx) return;
+    if (!hasCtn && !hasPx) {
+      this._syncAnchors();
+      return;
+    }
     const z = hasCtn ? 0 : map.getZoom();
     const proj = (lng: number, lat: number): { x: number; y: number } => {
       const p = hasCtn ? map.lngLatToContainer!([lng, lat]) : map.lngLatToPixel([lng, lat], z);
@@ -624,18 +660,9 @@ export class AmapTrackLayer {
     const zPts = zoneCenters.map(([lng, lat]) => proj(lng, lat));
     for (const dot of this._ap) {
       const dPt = proj(dot.lng, dot.lat);
-      const occluded = zPts.some((zp) => hy(dPt.x - zp.x, dPt.y - zp.y) < 22);
-      if (occluded !== dot.occ) {
-        dot.occ = occluded;
-        dot.el.style.opacity = occluded ? "0" : (dot.primary ? "1" : "0.78");
-        dot.el.style.pointerEvents = occluded ? "none" : "auto";
-        if (occluded) {
-          dot.el.setAttribute("data-anchor-occluded", "true");
-        } else {
-          dot.el.removeAttribute("data-anchor-occluded");
-        }
-      }
+      dot.occ = zPts.some((zp) => hy(dPt.x - zp.x, dPt.y - zp.y) < 22);
     }
+    this._syncAnchors();
   }
 
   updateSegmentStyles(segments: TrackSegment[], ribbon?: TrackRibbonState): void {
@@ -666,7 +693,9 @@ export class AmapTrackLayer {
     const prevTs = this._as?.timestampMs ?? null;
     const prevLng = this._as?.gcjLng ?? null;
     const prevLat = this._as?.gcjLat ?? null;
+    const hadSample = this._as !== null;
     this._as = sample;
+    if (hadSample !== (sample !== null)) this._syncAnchors();
     if (options?.isDark !== undefined) this._dk = options.isDark;
     if (!sample) {
       rmOverlay(map ?? this._mp, this._mk);
@@ -702,6 +731,7 @@ export class AmapTrackLayer {
     this._ap = [];
     this._sc = null;
     this._as = null;
+    this._pbOn = false;
     this._mk = this._el = this._mp = null;
   }
 }

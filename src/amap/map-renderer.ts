@@ -192,7 +192,7 @@ const mkBox = (cls: string, entity: ParsedMapEntity, cssText: string): HTMLEleme
   root.className = cls;
   root.setAttribute("data-entity-id", entity.entityId);
   root.title = entity.displayName;
-  root.style.cssText = cssText;
+  root.style.cssText = `${cssText};transform-origin:center center;transition:opacity 180ms ease,transform 180ms ease;`;
   return root;
 };
 const shd = (isDark: boolean): string =>
@@ -283,6 +283,8 @@ export function buildZoneOccupantsStackContent(
       false
     );
     item.classList.add("ha-amap-zone-occupants");
+    item.style.transformOrigin = "bottom center";
+    item.style.transition = "opacity 180ms ease,transform 180ms ease";
     item.addEventListener("click", (event) => {
       event.stopPropagation();
       onSelectEntity?.(first.entityId);
@@ -292,7 +294,7 @@ export function buildZoneOccupantsStackContent(
 
   const container = document.createElement("div");
   container.className = "ha-amap-zone-occupants";
-  container.style.cssText = "display:inline-flex;align-items:center";
+  container.style.cssText = "display:inline-flex;align-items:center;transform-origin:bottom center;transition:opacity 180ms ease,transform 180ms ease;";
 
   occupants.slice(0, 3).forEach((person, index) => {
     const item = buildPersonAvatarContent(
@@ -326,7 +328,7 @@ export function buildClusterBubbleContent(count: number, isDark: boolean): HTMLE
   const bubble = document.createElement("div");
   bubble.className = "ha-amap-cluster-bubble";
   bubble.textContent = String(count);
-  bubble.style.cssText = `min-width:34px;height:34px;padding:0 8px;border-radius:17px;${FLEX_CTR}font-size:13px;font-weight:700;cursor:pointer;background:${isDark ? "#38bdf8" : "#0284c7"};color:#ffffff;border:1.5px solid rgba(255,255,255,0.85);box-shadow:0 2px 8px rgba(0,0,0,0.32)`;
+  bubble.style.cssText = `min-width:34px;height:34px;padding:0 8px;border-radius:17px;${FLEX_CTR}font-size:13px;font-weight:700;cursor:pointer;background:${isDark ? "#38bdf8" : "#0284c7"};color:#ffffff;border:1.5px solid rgba(255,255,255,0.85);box-shadow:0 2px 8px rgba(0,0,0,0.32);transform-origin:center center;transition:opacity 180ms ease,transform 180ms ease;`;
   return bubble;
 }
 
@@ -372,9 +374,13 @@ export class AmapMapRenderer {
   private _ov: AMapOverlay[] = [];
   private _ef: AMapOverlay[] = [];
   private _zf: AMapOverlay[] = [];
-  private _zc: Array<{ circle: AMapCircle; lat: number; radius: number; fill: number; stroke: number; fade: number }> = [];
+  private _zc: Array<{ circle: AMapCircle; lat: number; radius: number; fill: number; stroke: number; zFade: number; applied: number }> = [];
   private _zb: Array<[number, number]> = [];
   private _zbm: Array<{ el: HTMLElement; lng: number; lat: number; pri: number; sel: boolean; occStack: boolean; occ: boolean }> = [];
+  private _mEls: Array<{ el: HTMLElement; lng: number; lat: number; kind: "zone" | "stack" | "entity"; zItem?: { occ: boolean }; sig: string }> = [];
+  private _pmEl: { el: HTMLElement; lng: number; lat: number; sig: string } | null = null;
+  private _pbOn = false;
+  private _pbPt: [number, number] | null = null;
   private _cl: AMapMarkerCluster | null = null;
   private _cp: Array<[number, number]> = [];
   private _pm: AMapMarker | null = null;
@@ -463,13 +469,25 @@ export class AmapMapRenderer {
     return true;
   }
 
+  setPlaybackActive(playing: boolean): void {
+    if (this._pbOn === playing) return;
+    this._pbOn = playing;
+    this._tl.setPlaybackActive(playing);
+    this._syncOverlayFade();
+  }
+
   setPlaybackPoint(sample: PlaybackSample | null, options?: PlaybackMarkerOptions): void {
+    this._pbPt = sample ? [sample.gcjLng, sample.gcjLat] : null;
     this._tl.setPlaybackSample(this._am, this._mp, sample, options);
+    this._syncOverlayFade();
   }
 
   clearTrack(): void {
+    this._pbOn = false;
+    this._pbPt = null;
     this._tl.clear(this._mp);
     this.clearZoneDraft();
+    this._syncOverlayFade();
   }
 
   setPickedPlace(place: { name: string; gcjLng: number; gcjLat: number } | null, isDark: boolean): void {
@@ -477,6 +495,7 @@ export class AmapMapRenderer {
       tryDo(() => this._mp!.remove(this._pm!));
     }
     this._pm = null;
+    this._pmEl = null;
     if (!place || !this._mp || !this._am || !Number.isFinite(place.gcjLng) || !Number.isFinite(place.gcjLat)) {
       return;
     }
@@ -484,7 +503,7 @@ export class AmapMapRenderer {
     el.setAttribute("data-picked-place-marker", "true");
     el.title = place.name;
     const ring = isDark ? "rgba(6,182,212,0.34)" : "rgba(79,70,229,0.24)";
-    el.style.cssText = `width:34px;height:34px;border-radius:11px;${FLEX_CTR}pointer-events:none;background:linear-gradient(135deg,#06b6d4,#4f46e5);border:2px solid #ffffff;box-shadow:0 0 0 4px ${ring},0 4px 14px rgba(0,0,0,0.38)`;
+    el.style.cssText = `width:34px;height:34px;border-radius:11px;${FLEX_CTR}pointer-events:none;background:linear-gradient(135deg,#06b6d4,#4f46e5);border:2px solid #ffffff;box-shadow:0 0 0 4px ${ring},0 4px 14px rgba(0,0,0,0.38);transform-origin:center center;transition:opacity 180ms ease,transform 180ms ease;`;
     el.appendChild(createSvgElement(ICON_PATHS.pin, 18, "#ffffff"));
     const marker = new this._am.Marker({
       position: [place.gcjLng, place.gcjLat],
@@ -497,6 +516,8 @@ export class AmapMapRenderer {
     });
     this._mp.add(marker);
     this._pm = marker;
+    this._pmEl = { el, lng: place.gcjLng, lat: place.gcjLat, sig: "" };
+    this._syncOverlayFade();
   }
 
   async init(options: AmapRendererInitOptions): Promise<boolean> {
@@ -990,6 +1011,108 @@ export class AmapMapRenderer {
     this._zc = [];
     this._zb = [];
     this._zbm = [];
+    this._mEls = [];
+  }
+
+  private _syncOverlayFade(): void {
+    const pbFactor = this._pbOn ? 0.28 : this._pbPt ? 0.58 : 1;
+    for (const entry of this._zc) {
+      const eff = Math.round(entry.zFade * pbFactor * 1000) / 1000;
+      if (Math.abs(eff - entry.applied) >= 0.004) {
+        entry.applied = eff;
+        entry.circle.setOptions?.({
+          fillOpacity: Number((entry.fill * eff).toFixed(4)),
+          strokeOpacity: Number((entry.stroke * eff).toFixed(4))
+        });
+      }
+    }
+
+    const map = this._mp;
+    const hasCtn = Boolean(map && typeof map.lngLatToContainer === "function");
+    const hasPx = Boolean(map && typeof map.lngLatToPixel === "function");
+    const zoom = map?.getZoom();
+    let proj: ((lng: number, lat: number) => [number, number]) | null = null;
+    let pbPx: [number, number] | null = null;
+    if (map && this._pbPt && (hasCtn || (hasPx && typeof zoom === "number" && Number.isFinite(zoom)))) {
+      if (hasCtn) {
+        proj = (lng, lat) => {
+          const p = map.lngLatToContainer!([lng, lat]);
+          return [pxX(p), pxY(p)];
+        };
+      } else {
+        const sz = map.getSize?.();
+        const w = sz ? Math.max(1, sz.getWidth?.() ?? sz.width) : 0;
+        const h = sz ? Math.max(1, sz.getHeight?.() ?? sz.height) : 0;
+        const cPx = map.lngLatToPixel(map.getCenter(), zoom!);
+        const cx = pxX(cPx);
+        const cy = pxY(cPx);
+        proj = (lng, lat) => {
+          const p = map.lngLatToPixel([lng, lat], zoom!);
+          return [w * 0.5 + pxX(p) - cx, h * 0.5 + pxY(p) - cy];
+        };
+      }
+      pbPx = proj(this._pbPt[0], this._pbPt[1]);
+    }
+
+    const applyMarkerFade = (
+      item: { el: HTMLElement; lng: number; lat: number; sig: string },
+      kind: "zone" | "stack" | "entity",
+      occluded: boolean,
+      forceNoPointer = false
+    ) => {
+      let op = "1";
+      let tr = "";
+      let pe = forceNoPointer ? "none" : "auto";
+      let dim = "";
+      if (occluded) {
+        op = "0";
+        pe = "none";
+      } else if (this._pbOn) {
+        const d = pbPx && proj
+          ? (() => {
+              const mp = proj(item.lng, item.lat);
+              return Math.hypot(mp[0] - pbPx[0], mp[1] - pbPx[1]);
+            })()
+          : Infinity;
+        const near = d < 56;
+        op = near ? "0.06" : kind === "zone" ? "0.18" : "0.12";
+        tr = near ? "scale(0.7)" : kind === "zone" ? "scale(0.76)" : "scale(0.72)";
+        pe = "none";
+        dim = "playing";
+      } else if (this._pbPt !== null) {
+        const d = pbPx && proj
+          ? (() => {
+              const mp = proj(item.lng, item.lat);
+              return Math.hypot(mp[0] - pbPx[0], mp[1] - pbPx[1]);
+            })()
+          : Infinity;
+        const near = d < 46;
+        op = near ? "0.14" : kind === "zone" ? "0.58" : "0.42";
+        tr = near ? "scale(0.76)" : "scale(0.88)";
+        pe = near || forceNoPointer ? "none" : "auto";
+        dim = near ? "near" : "paused";
+      }
+      const sig = `${op}|${tr}|${pe}|${dim}`;
+      if (item.sig === sig) {
+        return;
+      }
+      item.sig = sig;
+      item.el.style.opacity = op;
+      item.el.style.transform = tr;
+      item.el.style.pointerEvents = pe;
+      if (dim) {
+        item.el.setAttribute("data-playback-dimmed", dim);
+      } else {
+        item.el.removeAttribute("data-playback-dimmed");
+      }
+    };
+
+    for (const item of this._mEls) {
+      applyMarkerFade(item, item.kind, Boolean(item.zItem?.occ));
+    }
+    if (this._pmEl) {
+      applyMarkerFade(this._pmEl, "entity", false, true);
+    }
   }
 
   private _syncZoom(): void {
@@ -999,21 +1122,14 @@ export class AmapMapRenderer {
       return;
     }
     for (const entry of this._zc) {
-      const f = Math.round(circleZoomFade(circlePixelRadius(entry.lat, entry.radius, zoom)) * 1000) / 1000;
-      if (Math.abs(f - entry.fade) >= 0.004) {
-        entry.fade = f;
-        entry.circle.setOptions?.({
-          fillOpacity: Number((entry.fill * f).toFixed(4)),
-          strokeOpacity: Number((entry.stroke * f).toFixed(4))
-        });
-      }
+      entry.zFade = Math.round(circleZoomFade(circlePixelRadius(entry.lat, entry.radius, zoom)) * 1000) / 1000;
     }
     const hasCtn = typeof map.lngLatToContainer === "function";
     const hasPx = typeof map.lngLatToPixel === "function";
     if (this._zbm.length > 0 && (hasCtn || hasPx)) {
       const proj = (lng: number, lat: number): [number, number] => {
         const p = hasCtn ? map.lngLatToContainer!([lng, lat]) : map.lngLatToPixel([lng, lat], zoom);
-        return [typeof p.getX === "function" ? p.getX() : p.x, typeof p.getY === "function" ? p.getY() : p.y];
+        return [pxX(p), pxY(p)];
       };
       const pts = this._zbm.map((item) => proj(item.lng, item.lat));
       const order = this._zbm.map((_, idx) => idx);
@@ -1027,8 +1143,6 @@ export class AmapMapRenderer {
         const collided = !item.sel && accepted.some(([ax, ay]) => Math.hypot(x - ax, y - ay) < 34);
         if (collided !== item.occ) {
           item.occ = collided;
-          item.el.style.opacity = collided ? "0" : "1";
-          item.el.style.pointerEvents = collided ? "none" : "auto";
           if (collided) {
             item.el.setAttribute("data-zone-occluded", "true");
           } else {
@@ -1046,6 +1160,7 @@ export class AmapMapRenderer {
       }
       this._zb = visibleCenters;
     }
+    this._syncOverlayFade();
     this._tl.syncZoneClearance(map, this._zb);
   }
 
@@ -1144,7 +1259,7 @@ export class AmapMapRenderer {
         });
         nextOverlays.push(circle);
         zoneFit.push(circle);
-        this._zc.push({ circle, lat: zone.gcjLat!, radius: zone.radius, fill, stroke, fade: 1 });
+        this._zc.push({ circle, lat: zone.gcjLat!, radius: zone.radius, fill, stroke, zFade: 1, applied: 1 });
       }
     }
 
@@ -1170,7 +1285,7 @@ export class AmapMapRenderer {
         }
       );
       nextOverlays.push(accCircle);
-      this._zc.push({ circle: accCircle, lat: selectedEntity.gcjLat!, radius: selectedEntity.gpsAccuracy, fill: 0.12, stroke: 0.75, fade: 1 });
+      this._zc.push({ circle: accCircle, lat: selectedEntity.gcjLat!, radius: selectedEntity.gpsAccuracy, fill: 0.12, stroke: 0.75, zFade: 1, applied: 1 });
     }
 
     // 3. Zone center badge markers (visible across tabs).
@@ -1200,7 +1315,7 @@ export class AmapMapRenderer {
       nextOverlays.push(zoneMarker);
       zoneFit.push(zoneMarker);
       this._zb.push([zone.gcjLng!, zone.gcjLat!]);
-      this._zbm.push({
+      const zItem = {
         el: contentEl,
         lng: zone.gcjLng!,
         lat: zone.gcjLat!,
@@ -1208,6 +1323,15 @@ export class AmapMapRenderer {
         sel: isSelected,
         occStack: hasOccupantStack,
         occ: false
+      };
+      this._zbm.push(zItem);
+      this._mEls.push({
+        el: contentEl,
+        lng: zone.gcjLng!,
+        lat: zone.gcjLat!,
+        kind: "zone",
+        zItem,
+        sig: ""
       });
 
       // Stack occupants above the zone badge on the people tab.
@@ -1235,6 +1359,14 @@ export class AmapMapRenderer {
         });
         nextOverlays.push(stackMarker);
         entityFit.push(stackMarker);
+        this._mEls.push({
+          el: stackContent,
+          lng: zone.gcjLng!,
+          lat: zone.gcjLat!,
+          kind: "stack",
+          zItem,
+          sig: ""
+        });
       }
     }
 
@@ -1245,6 +1377,7 @@ export class AmapMapRenderer {
       const m = this._cM(e, c, z);
       nextOverlays.push(m);
       entityFit.push(m);
+      this._mEls.push({ el: c, lng: e.gcjLng!, lat: e.gcjLat!, kind: "entity", sig: "" });
     };
     if (activeTab === "people") {
       for (const person of snapshot.people) {
@@ -1303,16 +1436,21 @@ export class AmapMapRenderer {
           });
           context.marker.setContent(content);
           context.marker.setExtData?.(entity.entityId);
+          this._mEls.push({ el: content, lng: entity.gcjLng!, lat: entity.gcjLat!, kind: "entity", sig: "" });
+          if (this._pbOn || this._pbPt !== null) this._syncOverlayFade();
         },
         renderClusterMarker: (context) => {
           const bubble = buildClusterBubbleContent(context.count, isDark);
+          const pos = context.marker.getPosition();
           bubble.addEventListener("click", (event) => {
             event.stopPropagation();
-            const pos = context.marker.getPosition();
+            const targetPos = context.marker.getPosition();
             const nextZoom = Math.min(FOCUS_MAX_ZOOM, map.getZoom() + 2);
-            map.setZoomAndCenter(nextZoom, pos, false, 250);
+            map.setZoomAndCenter(nextZoom, targetPos, false, 250);
           });
           context.marker.setContent(bubble);
+          this._mEls.push({ el: bubble, lng: pos.getLng(), lat: pos.getLat(), kind: "entity", sig: "" });
+          if (this._pbOn || this._pbPt !== null) this._syncOverlayFade();
         }
       });
     }
@@ -1573,6 +1711,10 @@ export class AmapMapRenderer {
     this._zc = [];
     this._zb = [];
     this._zbm = [];
+    this._mEls = [];
+    this._pmEl = null;
+    this._pbOn = false;
+    this._pbPt = null;
     this._cl = null;
     this._cp = [];
     this._sl = null;

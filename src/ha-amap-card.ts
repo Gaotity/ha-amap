@@ -1160,6 +1160,7 @@ export class HaAmapCard extends LitElement {
   private _onPs(event: CustomEvent<TimelinePlayStateDetail>): void {
     const { playing, sample } = event.detail;
     this._pbPl = playing;
+    this._rn.setPlaybackActive(playing);
     if (playing) {
       this._pbPz = false;
       if (this._pbFl) this._startPb(sample ? [sample.gcjLng, sample.gcjLat] : null);
@@ -1178,6 +1179,10 @@ export class HaAmapCard extends LitElement {
   }
 
   private _onSample(event: CustomEvent<TimelineSampleDetail>): void {
+    if (this._snap.allById.get(this._sel ?? "")?.domain === "zone") {
+      this._rn.setPlaybackPoint(null);
+      return;
+    }
     const s = event.detail.sample;
     this._pTs = s ? s.timestampMs : null;
     this._pPt = s ? [s.gcjLng, s.gcjLat] : null;
@@ -1215,6 +1220,7 @@ export class HaAmapCard extends LitElement {
 
   private _onRstFocus(): void {
     this._usrZm = false;
+    this._rn.setPlaybackActive(false);
     if (this._fLeg === null && this._fKey === null && this._pTs === null) {
       return;
     }
