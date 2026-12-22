@@ -11,6 +11,18 @@ Before `1.0.0`, `ha-amap` uses these rules:
 - A signed `vX.Y.Z` tag on `main` triggers `.github/workflows/release.yml`, which publishes `ha_amap.zip` and
   `ha-amap.js` for HACS releases.
 
+## [0.7.1] - 2026-12-22
+
+- Decrease the opacity and scale of zone, occupant-stack, person, device, cluster, and picked-place markers during
+  playback.
+- Set the track canvas `z-index` to `135` during playback so the track stays above zone badges and unselected markers.
+- Decrease the opacity more for markers near the playback puck (less than `56px` during playback, less than `46px` when
+  paused).
+- Keep markers at `46px` or more from the playback puck clickable when paused with a sample.
+- Decrease zone circle and accuracy circle opacity during playback (`0.28x`) and when paused with a sample (`0.58x`).
+- Keep track anchor dots dim with `pointer-events: none` during playback.
+- Set markers and circles back to full opacity when playback clears, while collision-occluded zones stay hidden.
+
 ## [0.7.0] - 2026-12-22
 
 - Add `AMap.PlaceSearch` to the plugin allowlist and connect overview and zone editor search with a 60-entry 24-hour

@@ -46,6 +46,7 @@ export interface AMapCustomLayerOptions {
 export interface AMapCustomLayer {
   render?: () => void;
   setMap(map: AMapMap | null): void;
+  setzIndex?(zIndex: number): void;
   show(): void;
   hide(): void;
 }
