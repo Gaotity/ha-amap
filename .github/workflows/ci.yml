@@ -31,6 +31,8 @@ jobs:
         run: pnpm lint
       - name: Typecheck
         run: pnpm typecheck
+      - name: Build VitePress documentation site
+        run: pnpm docs:build
       - name: Build single-file ESM bundle
         run: pnpm build
       - name: Verify single JS bundle and package integration archive

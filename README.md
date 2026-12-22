@@ -3,6 +3,8 @@
 `ha-amap` is a Home Assistant custom integration that adds a full-screen AMap sidebar panel and registers the
 `ha-amap-card` Lovelace card. It uses AMap JS API 2.0.
 
+Read the documentation site in [简体中文](https://gaotity.com/ha-amap/) or [English](https://gaotity.com/ha-amap/en/).
+
 ## Preview
 
 | Desktop Overview (Dark) | Mobile Overview (Dark) |
