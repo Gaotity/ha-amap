@@ -37,7 +37,7 @@ If you select a Web Service key, AMap sends error `10009 (USERKEY_PLAT_NOMATCH)`
 4. Restart Home Assistant.
 
 ::: info Version and Runtime Requirements
-Version `0.7.7` requires Home Assistant `2024.7.0` or later.
+Version `0.7.8` requires Home Assistant `2024.7.0` or later.
 The Python integration has zero external PyPI packages (`requirements: []`).
 :::
 

@@ -2,6 +2,7 @@ import { defineConfig } from "vitepress";
 
 export default defineConfig({
   base: "/ha-amap/",
+  sitemap: { hostname: "https://open.gaotity.com/ha-amap/" },
   cleanUrls: true,
   lastUpdated: false,
   markdown: {
