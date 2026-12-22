@@ -11,6 +11,37 @@ Before `1.0.0`, `ha-amap` uses these rules:
 - A signed `vX.Y.Z` tag on `main` triggers `.github/workflows/release.yml`, which publishes `ha_amap.zip` and
   `ha-amap.js` for HACS releases.
 
+## [0.7.4] - 2026-12-22
+
+- Keep playback active and hold the timestamp position when road-snap updates replace the track.
+- Show `正在拟合路线…` in the ready timeline status while `roadSnapLoading` and `roadSnapActive` are true.
+- Move the playback marker to the interpolated point on the new track immediately when the track changes.
+- Request multi-day prior context at the same time as entity history, with a `900 ms` time limit.
+- Emit `trackSwapped` on track updates and move the camera smoothly across lateral jumps of `0.0025°` or more.
+- Set playback back to `0` when the entity changes, `hoursToShow` changes, `loading` becomes true, or time windows do
+  not overlap.
+- Remove unsupported viaduct and garage S-coils at the start and end of snapped routes without extra API calls.
+- Find backward-flow loops on two-anchor chunks and find mid-route S-pretzel coils up to `3000 m`.
+- Use `AMap.DrivingPolicy.LEAST_DISTANCE` first for loop bridges, then `MULTI_POLICIES`, and use `LEAST_TIME` only if
+  both give no route.
+- Increase bridge padding to `[280, 680, 1350]` m and use chunk endpoints when `1350 m` reaches an end.
+- Accept each loop heal across five passes when total loop length decreases by at least `65%` of that loop span.
+- Replace the timeline speed popover with an inline speed bar (`0.1×`–`16×`), logarithmic slider, stepper buttons,
+  custom numeric input, and octave ticks (`0.25×`–`8×`).
+- Change playback speed while animation runs without a stop, and keep the selected speed across track updates and
+  resets.
+- Replace discrete damping steps for playback zoom with a continuous curve (`s^-0.82`, clamped to `[0.22, 1]`).
+- Update playback state before follow moves the camera so synchronous `CustomLayer.render()` calls draw the current
+  puck once.
+- Project track frames with a 4-corner Web-Mercator homography and 8 center offset samples to stay sub-pixel with 12
+  map projection calls.
+- Pin direction chevrons to cached arc lengths in meters with octave crossfades, viewport culling, and 96-bucket
+  gradient path batching.
+- Remove the manual `贴路` switch so `enable_road_snap` controls road-snapping with automatic fallback.
+- Widen the desktop (`412px`) and tablet (`372px`) entity detail sidebar and raise the split scroll query to `700px`.
+- Add custom progress-filled range sliders, move status above the speed bar, and add a `.cfb` composition bar to
+  `<amap-timeline>`.
+
 ## [0.7.3] - 2026-12-22
 
 - Add an 81-knot playback zoom profile with morphological opening and closing, a `0.26` deadband latch, and

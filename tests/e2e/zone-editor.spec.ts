@@ -112,8 +112,8 @@ test.describe("HA AMap Phase 3 visual zone editor and timeline polish", () => {
 
     await page.waitForTimeout(260);
     const detailBox = await sidebar.boundingBox();
-    // 372px content width + 1px border on each side.
-    expect(Math.round(detailBox?.width ?? 0)).toBe(374);
+    // 412px content width + 1px border on each side.
+    expect(Math.round(detailBox?.width ?? 0)).toBe(414);
     expect(Math.round(detailBox?.height ?? 0)).toBeLessThanOrEqual(maxRailHeight);
 
     await page.locator('amap-overview button[data-action="back"]').click();

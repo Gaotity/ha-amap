@@ -1,3 +1,4 @@
+import { clamp } from "es-toolkit";
 import {
   computeNormT,
   findBlackoutGaps,
@@ -21,8 +22,23 @@ import type {
 const MAX_ANCHOR_DOTS = 64;
 const PRIMARY_ANCHOR_SPACING_M = 40;
 const SECONDARY_ANCHOR_SPACING_M = 75;
-const CHEV_STEP = 92;
 const CHEV_ARM = 4.2;
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+const GRADIENT_BUCKETS = 96;
+const VIEW_PAD = 24;
+const MAX_CHEVRONS = 4000;
+
+interface TrackMetricsCache {
+  anchorsRef: HistoryTrackPoint[] | undefined;
+  len: number;
+  cumM: Float64Array;
+  totalM: number;
+  normT: number[];
+  simFlags: Uint8Array;
+}
+
+const metricsCache = new WeakMap<HistoryTrackPoint[], TrackMetricsCache>();
 
 export interface TrackRibbonState {
   legs: HistoryTripLeg[];
@@ -172,6 +188,259 @@ const hy = Math.hypot;
 const near = (ax: number, ay: number, bx: number, by: number) => hy(ax - bx, ay - by) < 0.01;
 const pxX = (p: AMapPixel) => p.getX?.() ?? p.x;
 const pxY = (p: AMapPixel) => p.getY?.() ?? p.y;
+const snap5 = (v: number) => Math.round(v * 1e5) / 1e5;
+const snap6 = (v: number) => Math.round(v * 1e6) / 1e6;
+
+function mercY(lat: number): number {
+  const cl = clamp(lat, -85, 85);
+  return RAD_TO_DEG * Math.log(Math.tan(Math.PI * 0.25 + cl * DEG_TO_RAD * 0.5));
+}
+
+function invMercY(my: number): number {
+  return RAD_TO_DEG * (2 * Math.atan(Math.exp(my * DEG_TO_RAD)) - Math.PI * 0.5);
+}
+
+function solve8x8(matrix: number[][], rhs: number[]): number[] | null {
+  const n = 8;
+  const a = matrix.map((row, i) => [...row, rhs[i]!]);
+  for (let col = 0; col < n; col += 1) {
+    let pivot = col;
+    let best = Math.abs(a[col]![col]!);
+    for (let r = col + 1; r < n; r += 1) {
+      const mag = Math.abs(a[r]![col]!);
+      if (mag > best) {
+        best = mag;
+        pivot = r;
+      }
+    }
+    if (!Number.isFinite(best) || best < 1e-12) return null;
+    if (pivot !== col) {
+      const tmp = a[col]!;
+      a[col] = a[pivot]!;
+      a[pivot] = tmp;
+    }
+    const diag = a[col]![col]!;
+    for (let r = col + 1; r < n; r += 1) {
+      const factor = a[r]![col]! / diag;
+      if (factor === 0) continue;
+      for (let c = col; c <= n; c += 1) {
+        a[r]![c] = a[r]![c]! - factor * a[col]![c]!;
+      }
+    }
+  }
+  const sol = new Array<number>(n).fill(0);
+  for (let r = n - 1; r >= 0; r -= 1) {
+    let sum = a[r]![n]!;
+    for (let c = r + 1; c < n; c += 1) {
+      sum -= a[r]![c]! * sol[c]!;
+    }
+    const val = sum / a[r]![r]!;
+    if (!Number.isFinite(val)) return null;
+    sol[r] = val;
+  }
+  return sol;
+}
+
+// Build a 4-corner Web-Mercator homography so projections stay sub-pixel with few map calls.
+function buildFrameProjector(
+  rawProj: (lng: number, lat: number) => [number, number],
+  cLng: number,
+  cLat: number,
+  mapZoom: number,
+): (lng: number, lat: number) => [number, number] {
+  // Snap center and corners to 1e-5 deg to avoid AMap LngLat quantization.
+  const cLng5 = snap5(cLng);
+  const cLat5 = snap5(clamp(cLat, -85, 85));
+  const cMerc = mercY(cLat5);
+  const z = Number.isFinite(mapZoom) ? mapZoom : 15;
+  const span = Math.max(0.005, Math.min(4, snap5(360 / Math.pow(2, z - 2))));
+  const latLo = snap5(clamp(invMercY(cMerc - span), -85, 85));
+  const latHi = snap5(clamp(invMercY(cMerc + span), -85, 85));
+  const lngLo = snap5(cLng5 - span);
+  const lngHi = snap5(cLng5 + span);
+  const corners = [
+    [lngLo, latLo],
+    [lngHi, latLo],
+    [lngHi, latHi],
+    [lngLo, latHi],
+  ] as const;
+
+  const sampled: Array<{ u: number; v: number; x: number; y: number }> = [];
+  let sumX = 0;
+  let sumY = 0;
+  for (const [lng, lat] of corners) {
+    const [x, y] = rawProj(lng, lat);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return rawProj;
+    sampled.push({ u: (lng - cLng5) / span, v: (mercY(lat) - cMerc) / span, x, y });
+    sumX += x;
+    sumY += y;
+  }
+  const ox = sumX / 4;
+  const oy = sumY / 4;
+  let sxy = 1;
+  for (const pt of sampled) {
+    const d = hy(pt.x - ox, pt.y - oy);
+    if (d > sxy) sxy = d;
+  }
+
+  const mat: number[][] = [];
+  const rhs: number[] = [];
+  for (const pt of sampled) {
+    const X = (pt.x - ox) / sxy;
+    const Y = (pt.y - oy) / sxy;
+    mat.push([pt.u, pt.v, 1, 0, 0, 0, -pt.u * X, -pt.v * X]);
+    rhs.push(X);
+    mat.push([0, 0, 0, pt.u, pt.v, 1, -pt.u * Y, -pt.v * Y]);
+    rhs.push(Y);
+  }
+  const sol = solve8x8(mat, rhs);
+  if (!sol) return rawProj;
+  const [a, b, c, d, e, f, g, h] = sol as [number, number, number, number, number, number, number, number];
+  const evalHomo = (lng: number, lat: number): [number, number] | null => {
+    const u = (lng - cLng5) / span;
+    const v = (mercY(lat) - cMerc) / span;
+    const denom = g * u + h * v + 1;
+    if (!Number.isFinite(denom) || Math.abs(denom) < 1e-6) return null;
+    const xh = ox + sxy * ((a * u + b * v + c) / denom);
+    const yh = oy + sxy * ((d * u + e * v + f) / denom);
+    return Number.isFinite(xh) && Number.isFinite(yh) ? [xh, yh] : null;
+  };
+
+  for (let i = 0; i < 4; i += 1) {
+    const [lng, lat] = corners[i]!;
+    const est = evalHomo(lng, lat);
+    if (!est || hy(est[0] - sampled[i]!.x, est[1] - sampled[i]!.y) > 1.5) return rawProj;
+  }
+
+  // Sample 8 center offsets to cancel Math.round bias.
+  const pxSpanX = Math.max(1, hy(sampled[1]!.x - sampled[0]!.x, sampled[1]!.y - sampled[0]!.y));
+  const pxSpanY = Math.max(1, hy(sampled[2]!.x - sampled[1]!.x, sampled[2]!.y - sampled[1]!.y));
+  const degPerPx = Math.max((2 * span) / pxSpanX, (2 * span) / pxSpanY);
+  const ditherStep = Math.max(1e-5, snap5(degPerPx * 0.65));
+  let bxSum = 0;
+  let bySum = 0;
+  let count = 0;
+  for (let k = 0; k < 8; k += 1) {
+    const dlng = snap6(cLng5 + (k - 3.5) * ditherStep);
+    const dlat = snap6(clamp(cLat5 + (((k * 3) % 8) - 3.5) * ditherStep, -85, 85));
+    const [rx, ry] = rawProj(dlng, dlat);
+    const est = evalHomo(dlng, dlat);
+    if (Number.isFinite(rx) && Number.isFinite(ry) && est) {
+      bxSum += rx - est[0];
+      bySum += ry - est[1];
+      count += 1;
+    }
+  }
+  const bx = count > 0 ? bxSum / count : 0;
+  const by = count > 0 ? bySum / count : 0;
+
+  return (lng: number, lat: number): [number, number] => {
+    const est = evalHomo(lng, lat);
+    return est ? [est[0] + bx, est[1] + by] : rawProj(lng, lat);
+  };
+}
+
+function getTrackMetrics(pts: HistoryTrackPoint[], anchors: HistoryTrackPoint[] | undefined): TrackMetricsCache {
+  const cached = metricsCache.get(pts);
+  if (cached && cached.len === pts.length && cached.anchorsRef === anchors) {
+    return cached;
+  }
+  const n = pts.length;
+  const cumM = new Float64Array(n);
+  for (let i = 1; i < n; i += 1) {
+    cumM[i] = cumM[i - 1]! + ptDist(pts[i - 1]!, pts[i]!);
+  }
+  const normT = computeNormT(pts);
+  const gaps = findBlackoutGaps(anchors ?? pts).filter(([g0, g1]) => {
+    const sp = pts.filter((p) => p.timestampMs >= g0 && p.timestampMs <= g1);
+    return !(sp.length > 2 && sp.some((p) => p.confidence !== "gap"));
+  });
+  const simFlags = new Uint8Array(Math.max(0, n - 1));
+  for (let i = 0; i < n - 1; i += 1) {
+    const a = pts[i]!;
+    const b = pts[i + 1]!;
+    const mid = (a.timestampMs + b.timestampMs) * 0.5;
+    const sim = gaps.some(([g0, g1]) =>
+      a.timestampMs < g1 && b.timestampMs > g0 && ((mid >= g0 && mid <= g1) || (g0 >= a.timestampMs && g1 <= b.timestampMs)),
+    ) || (a.confidence ?? b.confidence) === "inferred";
+    simFlags[i] = sim ? 1 : 0;
+  }
+  const entry: TrackMetricsCache = {
+    anchorsRef: anchors,
+    len: n,
+    cumM,
+    totalM: cumM[n - 1] ?? 0,
+    normT,
+    simFlags,
+  };
+  metricsCache.set(pts, entry);
+  return entry;
+}
+
+function sampleAtArc(
+  pts: HistoryTrackPoint[],
+  cumM: Float64Array,
+  simFlags: Uint8Array,
+  s: number,
+): { lng: number; lat: number; isSim: boolean } {
+  const n = pts.length;
+  let lo = 0;
+  let hi = n - 2;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (cumM[mid]! <= s) lo = mid;
+    else hi = mid - 1;
+  }
+  const s0 = cumM[lo]!;
+  const segLen = cumM[lo + 1]! - s0;
+  const f = segLen > 1e-6 ? clamp((s - s0) / segLen, 0, 1) : 0;
+  const p0 = pts[lo]!;
+  const p1 = pts[lo + 1]!;
+  return {
+    lng: p0.gcjLng + (p1.gcjLng - p0.gcjLng) * f,
+    lat: p0.gcjLat + (p1.gcjLat - p0.gcjLat) * f,
+    isSim: simFlags[lo] === 1,
+  };
+}
+
+function clipSegmentToViewport(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  vw: number,
+  vh: number,
+): [number, number] | null {
+  const minX = -VIEW_PAD;
+  const maxX = vw + VIEW_PAD;
+  const minY = -VIEW_PAD;
+  const maxY = vh + VIEW_PAD;
+  let t0 = 0;
+  let t1 = 1;
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const checks: Array<[number, number]> = [
+    [-dx, x0 - minX],
+    [dx, maxX - x0],
+    [-dy, y0 - minY],
+    [dy, maxY - y0],
+  ];
+  for (const [p, q] of checks) {
+    if (p === 0) {
+      if (q < 0) return null;
+      continue;
+    }
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return null;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return null;
+      if (r < t1) t1 = r;
+    }
+  }
+  return [t0, t1];
+}
 
 function decimate(edges: Edge[]): Edge[] {
   const out: Edge[] = [];
@@ -190,13 +459,31 @@ function decimate(edges: Edge[]): Edge[] {
   return out;
 }
 
-function drawEdges(c: CanvasRenderingContext2D, edges: Edge[], w: number, dk: boolean, solid?: string): void {
-  c.lineWidth = w;
+function drawEdges(
+  c: CanvasRenderingContext2D,
+  edges: Edge[],
+  lw: number,
+  dk: boolean,
+  vw: number,
+  vh: number,
+  solid?: string,
+): void {
+  c.lineWidth = lw;
+  const inView = (x0: number, y0: number, x1: number, y1: number) =>
+    Math.max(x0, x1) >= -VIEW_PAD
+    && Math.min(x0, x1) <= vw + VIEW_PAD
+    && Math.max(y0, y1) >= -VIEW_PAD
+    && Math.min(y0, y1) <= vh + VIEW_PAD;
   if (solid) {
     c.strokeStyle = solid;
     c.beginPath();
     let lx = NaN, ly = NaN;
     for (const [x0, y0, x1, y1] of edges) {
+      if (!inView(x0, y0, x1, y1)) {
+        lx = NaN;
+        ly = NaN;
+        continue;
+      }
       if (!near(x0, y0, lx, ly)) c.moveTo(x0, y0);
       c.lineTo(x1, y1);
       lx = x1;
@@ -205,8 +492,37 @@ function drawEdges(c: CanvasRenderingContext2D, edges: Edge[], w: number, dk: bo
     c.stroke();
     return;
   }
+  let openBucket = -1;
+  let lx = NaN, ly = NaN;
+  const flushBucket = () => {
+    if (openBucket >= 0) {
+      c.stroke();
+      openBucket = -1;
+      lx = NaN;
+      ly = NaN;
+    }
+  };
   for (const [x0, y0, x1, y1, t0, t1] of edges) {
-    if (near(x0, y0, x1, y1)) continue;
+    if (near(x0, y0, x1, y1) || !inView(x0, y0, x1, y1)) {
+      lx = NaN;
+      ly = NaN;
+      continue;
+    }
+    if (Math.abs(t1 - t0) <= 0.015) {
+      const bucket = Math.round(((t0 + t1) * 0.5) * GRADIENT_BUCKETS);
+      if (bucket !== openBucket) {
+        flushBucket();
+        openBucket = bucket;
+        c.strokeStyle = sampleTrackGradientColor(bucket / GRADIENT_BUCKETS, dk);
+        c.beginPath();
+      }
+      if (!near(x0, y0, lx, ly)) c.moveTo(x0, y0);
+      c.lineTo(x1, y1);
+      lx = x1;
+      ly = y1;
+      continue;
+    }
+    flushBucket();
     const g = c.createLinearGradient(x0, y0, x1, y1);
     g.addColorStop(0, sampleTrackGradientColor(t0, dk));
     g.addColorStop(1, sampleTrackGradientColor(t1, dk));
@@ -216,34 +532,93 @@ function drawEdges(c: CanvasRenderingContext2D, edges: Edge[], w: number, dk: bo
     c.lineTo(x1, y1);
     c.stroke();
   }
+  flushBucket();
 }
 
-function drawChevrons(c: CanvasRenderingContext2D, edges: Edge[]): void {
-  let carry = 0, next = CHEV_STEP * 0.5, lx = NaN, ly = NaN;
+function drawWorldChevrons(
+  c: CanvasRenderingContext2D,
+  pts: HistoryTrackPoint[],
+  metrics: TrackMetricsCache,
+  scPts: Array<[number, number]>,
+  frameProj: (lng: number, lat: number) => [number, number],
+  refLng: number,
+  refLat: number,
+  vw: number,
+  vh: number,
+  activeTs: number | null,
+  puckArcM: number,
+): void {
+  const { cumM, totalM, simFlags } = metrics;
+  if (totalM <= 0 || pts.length < 2) return;
+  const dLat100 = 100 / 111_320;
+  const dLng100 = dLat100 / Math.max(0.15, Math.cos(refLat * DEG_TO_RAD));
+  const [rx, ry] = frameProj(refLng, refLat);
+  const [ex, ey] = frameProj(refLng + dLng100, refLat);
+  const [nx, ny] = frameProj(refLng, refLat + dLat100);
+  const pxPerM = (hy(ex - rx, ey - ry) + hy(nx - rx, ny - ry)) / 200;
+  if (!Number.isFinite(pxPerM) || pxPerM <= 1e-4) return;
+  const metersPerPx = 1 / pxPerM;
+  const stepM = Math.pow(2, Math.ceil(Math.log2(Math.max(0.25, 52 * metersPerPx))));
+  const pxPerStep = stepM / metersPerPx;
+  const maxS = activeTs === null ? totalM - 6 * metersPerPx : Math.min(totalM, puckArcM - 6 * metersPerPx);
+  if (maxS < stepM) return;
+
+  const tangentHalfM = clamp(8 * metersPerPx, 5, 24);
+  const maxM = Math.floor(maxS / stepM);
   c.strokeStyle = "#fff";
   c.lineWidth = 1.65;
   c.lineCap = c.lineJoin = "round";
-  for (const [x0, y0, x1, y1, , , sim] of edges) {
-    if (!near(x0, y0, lx, ly)) {
-      carry = 0;
-      next = CHEV_STEP * 0.5;
+
+  const drawAtM = (m: number): boolean => {
+    const lodAlpha = (m & 1) === 0 ? 1 : clamp((pxPerStep - 54) / 34, 0, 1);
+    if (lodAlpha <= 0.02) return false;
+    const s = m * stepM;
+    const revealAlpha = activeTs === null
+      ? 1
+      : clamp((puckArcM - 6 * metersPerPx - s) / Math.max(1e-3, 18 * metersPerPx), 0, 1);
+    if (revealAlpha <= 0.02) return false;
+    const cur = sampleAtArc(pts, cumM, simFlags, s);
+    const [px, py] = frameProj(cur.lng, cur.lat);
+    if (px < -VIEW_PAD || px > vw + VIEW_PAD || py < -VIEW_PAD || py > vh + VIEW_PAD) return false;
+    const back = sampleAtArc(pts, cumM, simFlags, Math.max(0, s - tangentHalfM));
+    const fwd = sampleAtArc(pts, cumM, simFlags, Math.min(totalM, s + tangentHalfM));
+    const [xBack, yBack] = frameProj(back.lng, back.lat);
+    const [xFwd, yFwd] = frameProj(fwd.lng, fwd.lat);
+    if (hy(xFwd - xBack, yFwd - yBack) < 0.05) return false;
+    const a = Math.atan2(yFwd - yBack, xFwd - xBack);
+    c.globalAlpha = (cur.isSim ? 0.68 : 0.9) * lodAlpha * revealAlpha;
+    c.beginPath();
+    c.moveTo(px + Math.cos(a + 2.4) * CHEV_ARM, py + Math.sin(a + 2.4) * CHEV_ARM);
+    c.lineTo(px, py);
+    c.lineTo(px + Math.cos(a - 2.4) * CHEV_ARM, py + Math.sin(a - 2.4) * CHEV_ARM);
+    c.stroke();
+    return true;
+  };
+
+  if (maxM <= MAX_CHEVRONS) {
+    for (let m = 1; m <= maxM; m += 1) {
+      drawAtM(m);
     }
-    const dx = x1 - x0, dy = y1 - y0, len = hy(dx, dy);
-    if (len >= 1) {
-      const a = Math.atan2(dy, dx);
-      c.globalAlpha = sim ? 0.68 : 0.9;
-      for (; carry + len >= next; next += CHEV_STEP) {
-        const f = (next - carry) / len, px = x0 + dx * f, py = y0 + dy * f;
-        c.beginPath();
-        c.moveTo(px + Math.cos(a + 2.4) * CHEV_ARM, py + Math.sin(a + 2.4) * CHEV_ARM);
-        c.lineTo(px, py);
-        c.lineTo(px + Math.cos(a - 2.4) * CHEV_ARM, py + Math.sin(a - 2.4) * CHEV_ARM);
-        c.stroke();
+  } else {
+    // Clip long segments to the viewport so chevron iteration stays bounded.
+    let drawn = 0;
+    for (let i = 0; i < pts.length - 1 && drawn < MAX_CHEVRONS; i += 1) {
+      const s0 = cumM[i]!;
+      const s1 = cumM[i + 1]!;
+      if (s1 < stepM || s0 > maxS || s1 <= s0) continue;
+      const [x0, y0] = scPts[i]!;
+      const [x1, y1] = scPts[i + 1]!;
+      const clipped = clipSegmentToViewport(x0, y0, x1, y1, vw, vh);
+      if (!clipped) continue;
+      const segLen = s1 - s0;
+      const loS = Math.max(stepM, s0 + clipped[0] * segLen);
+      const hiS = Math.min(maxS, s0 + clipped[1] * segLen);
+      const mStart = Math.max(1, Math.ceil(loS / stepM));
+      const mEnd = Math.min(maxM, Math.floor(hiS / stepM));
+      for (let m = mStart; m <= mEnd && drawn < MAX_CHEVRONS; m += 1) {
+        if (drawAtM(m)) drawn += 1;
       }
-      carry += len;
     }
-    lx = x1;
-    ly = y1;
   }
   c.globalAlpha = 1;
 }
@@ -369,32 +744,36 @@ export class AmapTrackLayer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, pw, ph);
 
+    const legs: HistoryTripLeg[] = rb.legs.length
+      ? rb.legs
+      : (rb.points?.length ?? 0) >= 2
+        ? [{ index: 0, startMs: rb.points![0]!.timestampMs, endMs: rb.points!.at(-1)!.timestampMs, distanceMeters: 0, points: rb.points! }]
+        : [];
+    if (!legs.length) return;
+
+    const activeTs = this._as?.timestampMs ?? rb.activeTimestampMs ?? null;
+    const { primaryIdx, dimOthers } = resolvePrimaryLegIndex(legs, rb.focusedLegIndex, activeTs);
+    const dk = rb.isDark;
+    const primary = legs[primaryIdx]!;
+    const pts = primary.points;
+    if (!pts.length) return;
+
     const hasCtn = typeof map.lngLatToContainer === "function";
-    const z = hasCtn ? 0 : map.getZoom();
-    const cPx = hasCtn ? null : map.lngLatToPixel(map.getCenter(), z);
+    const mapZoom = typeof map.getZoom === "function" ? map.getZoom() : 15;
+    const ctr = typeof map.getCenter === "function" ? map.getCenter() : null;
+    const cLng = ctr ? (ctr.getLng?.() ?? ctr.lng ?? pts[0]!.gcjLng) : pts[0]!.gcjLng;
+    const cLat = ctr ? (ctr.getLat?.() ?? ctr.lat ?? pts[0]!.gcjLat) : pts[0]!.gcjLat;
+    const cPx = hasCtn ? null : map.lngLatToPixel([cLng, cLat], mapZoom);
     const cX = cPx ? pxX(cPx) : 0, cY = cPx ? pxY(cPx) : 0;
-    const proj = (lng: number, lat: number): [number, number] => {
+    const rawProj = (lng: number, lat: number): [number, number] => {
       if (hasCtn) {
         const p = map.lngLatToContainer!([lng, lat]);
         return [pxX(p), pxY(p)];
       }
-      const p = map.lngLatToPixel([lng, lat], z);
+      const p = map.lngLatToPixel([lng, lat], mapZoom);
       return [w * 0.5 + pxX(p) - cX, h * 0.5 + pxY(p) - cY];
     };
-    const projExact = (lng: number, lat: number): [number, number] => {
-      const lng6 = Math.round(lng * 1e6) / 1e6;
-      const lat6 = Math.round(lat * 1e6) / 1e6;
-      const [x0, y0] = proj(lng6, lat6);
-      if (lng === lng6 && lat === lat6) return [x0, y0];
-      const [xLng, yLng] = proj(lng6 + 1e-4, lat6);
-      const [xLat, yLat] = proj(lng6, lat6 + 1e-4);
-      const dl = lng - lng6;
-      const da = lat - lat6;
-      return [
-        x0 + ((xLng - x0) * dl + (xLat - x0) * da) * 1e4,
-        y0 + ((yLng - y0) * dl + (yLat - y0) * da) * 1e4,
-      ];
-    };
+    const frameProj = buildFrameProjector(rawProj, cLng, cLat, mapZoom);
 
     // Draw each layer at full opacity on the scratch canvas to prevent joint beads.
     const comp = (a: number, fn: (c: CanvasRenderingContext2D) => void) => {
@@ -410,30 +789,19 @@ export class AmapTrackLayer {
       ctx.globalAlpha = 1;
     };
 
-    const legs: HistoryTripLeg[] = rb.legs.length
-      ? rb.legs
-      : (rb.points?.length ?? 0) >= 2
-        ? [{ index: 0, startMs: rb.points![0]!.timestampMs, endMs: rb.points!.at(-1)!.timestampMs, distanceMeters: 0, points: rb.points! }]
-        : [];
-    if (!legs.length) return;
-
-    const activeTs = this._as?.timestampMs ?? rb.activeTimestampMs ?? null;
-    const { primaryIdx, dimOthers } = resolvePrimaryLegIndex(legs, rb.focusedLegIndex, activeTs);
-    const dk = rb.isDark;
-
     if (legs.length > 1) {
       comp(dimOthers ? 0.16 : 0.42, (c) => {
         c.strokeStyle = dk ? "#475569" : "#94a3b8";
         c.lineWidth = 3.4;
         for (let li = 0; li < legs.length; li += 1) {
-          const pts = legs[li]!.points;
-          if (li === primaryIdx || pts.length < 2) continue;
+          const lPts = legs[li]!.points;
+          if (li === primaryIdx || lPts.length < 2) continue;
           c.beginPath();
-          let [lx, ly] = proj(pts[0]!.gcjLng, pts[0]!.gcjLat);
+          let [lx, ly] = frameProj(lPts[0]!.gcjLng, lPts[0]!.gcjLat);
           c.moveTo(lx, ly);
-          for (let i = 1; i < pts.length; i += 1) {
-            const [x, y] = proj(pts[i]!.gcjLng, pts[i]!.gcjLat);
-            if (i === pts.length - 1 || hy(x - lx, y - ly) >= 1.25) {
+          for (let i = 1; i < lPts.length; i += 1) {
+            const [x, y] = frameProj(lPts[i]!.gcjLng, lPts[i]!.gcjLat);
+            if (i === lPts.length - 1 || hy(x - lx, y - ly) >= 1.25) {
               c.lineTo(x, y);
               lx = x;
               ly = y;
@@ -444,9 +812,7 @@ export class AmapTrackLayer {
       });
     }
 
-    const primary = legs[primaryIdx]!;
-    const pts = primary.points;
-    const puck = this._as ? projExact(this._as.gcjLng, this._as.gcjLat) : null;
+    const puck = this._as ? frameProj(this._as.gcjLng, this._as.gcjLat) : null;
     const drawPuck = () => {
       if (!puck) return;
       const [sx, sy] = puck;
@@ -477,48 +843,50 @@ export class AmapTrackLayer {
       return;
     }
 
-    const normT = computeNormT(pts);
-    const scPts = pts.map((p) => proj(p.gcjLng, p.gcjLat));
-    const gaps = findBlackoutGaps(primary.anchors ?? pts).filter(([g0, g1]) => {
-      const sp = pts.filter((p) => p.timestampMs >= g0 && p.timestampMs <= g1);
-      return !(sp.length > 2 && sp.some((p) => p.confidence !== "gap"));
-    });
+    const metrics = getTrackMetrics(pts, primary.anchors);
+    const { cumM, totalM, normT, simFlags } = metrics;
+    const scPts = pts.map((p) => frameProj(p.gcjLng, p.gcjLat));
 
     const travR: Edge[] = [], upR: Edge[] = [];
+    let puckArcM = activeTs === null || activeTs >= pts[pts.length - 1]!.timestampMs ? totalM : 0;
     for (let i = 0; i < pts.length - 1; i += 1) {
       const a = pts[i]!, b = pts[i + 1]!;
       const [x0, y0] = scPts[i]!, [x1, y1] = scPts[i + 1]!;
       const t0 = normT[i]!, t1 = normT[i + 1]!;
-      const mid = (a.timestampMs + b.timestampMs) * 0.5;
-      const sim = gaps.some(([g0, g1]) => a.timestampMs < g1 && b.timestampMs > g0 && ((mid >= g0 && mid <= g1) || (g0 >= a.timestampMs && g1 <= b.timestampMs)))
-        || (a.confidence ?? b.confidence) === "inferred";
-      if (activeTs === null || b.timestampMs <= activeTs) travR.push([x0, y0, x1, y1, t0, t1, sim]);
-      else if (a.timestampMs >= activeTs) upR.push([x0, y0, x1, y1, t0, t1, sim]);
-      else {
+      const sim = simFlags[i] === 1;
+      if (activeTs === null || b.timestampMs <= activeTs) {
+        travR.push([x0, y0, x1, y1, t0, t1, sim]);
+        if (activeTs !== null) puckArcM = cumM[i + 1]!;
+      } else if (a.timestampMs >= activeTs) {
+        upR.push([x0, y0, x1, y1, t0, t1, sim]);
+      } else {
         const dx = x1 - x0, dy = y1 - y0, lenSq = dx * dx + dy * dy;
         const f = puck && lenSq > 1e-6
-          ? Math.max(0, Math.min(1, ((puck[0] - x0) * dx + (puck[1] - y0) * dy) / lenSq))
+          ? clamp(((puck[0] - x0) * dx + (puck[1] - y0) * dy) / lenSq, 0, 1)
           : (activeTs - a.timestampMs) / Math.max(1, b.timestampMs - a.timestampMs);
         const xm = x0 + dx * f, ym = y0 + dy * f, tm = t0 + (t1 - t0) * f;
+        puckArcM = cumM[i]! + (cumM[i + 1]! - cumM[i]!) * f;
         travR.push([x0, y0, xm, ym, t0, tm, sim]);
         upR.push([xm, ym, x1, y1, tm, t1, sim]);
       }
     }
 
     const trav = decimate(travR), up = decimate(upR);
-    if (up.length) comp(0.24, (c) => drawEdges(c, up, 3.6, dk));
+    if (up.length) comp(0.24, (c) => drawEdges(c, up, 3.6, dk, w, h));
     const simE = trav.filter((e) => e[6]), verE = trav.filter((e) => !e[6]);
     if (simE.length) {
-      comp(0.22, (c) => drawEdges(c, simE, 11, dk));
-      comp(0.58, (c) => drawEdges(c, simE, 4.2, dk));
+      comp(0.22, (c) => drawEdges(c, simE, 11, dk, w, h));
+      comp(0.58, (c) => drawEdges(c, simE, 4.2, dk, w, h));
     }
     if (verE.length) {
-      comp(dk ? 0.84 : 0.92, (c) => drawEdges(c, verE, 8, dk, dk ? "#0b1120" : "#fff"));
-      comp(0.96, (c) => drawEdges(c, verE, 5.2, dk));
+      comp(dk ? 0.84 : 0.92, (c) => drawEdges(c, verE, 8, dk, w, h, dk ? "#0b1120" : "#fff"));
+      comp(0.96, (c) => drawEdges(c, verE, 5.2, dk, w, h));
     }
     if (trav.length) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      drawChevrons(ctx, trav);
+      const refLng = this._as?.gcjLng ?? cLng;
+      const refLat = this._as?.gcjLat ?? cLat;
+      drawWorldChevrons(ctx, pts, metrics, scPts, frameProj, refLng, refLat, w, h, activeTs, puckArcM);
     }
     drawPuck();
   }

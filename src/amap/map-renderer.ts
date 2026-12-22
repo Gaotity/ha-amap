@@ -137,6 +137,7 @@ export interface FocusEntityParams {
   smooth?: boolean;
   frameDtMs?: number;
   dynamicZoom?: number;
+  trackSwapped?: boolean;
 }
 
 function toFailureInfo(error: unknown): MapInitErrorInfo {
@@ -1656,7 +1657,7 @@ export class AmapMapRenderer {
       const ddLng = target[0] - prevD[0];
       const ddLat = target[1] - prevD[1];
       this._fdRaw = [target[0], target[1]];
-      const jump = Math.hypot(ddLng, ddLat) >= 0.02;
+      const jump = Boolean(params.trackSwapped) || Math.hypot(ddLng, ddLat) >= 0.0025;
       const predLng = jump ? curRaw[0] : curRaw[0] + ddLng;
       const predLat = jump ? curRaw[1] : curRaw[1] + ddLat;
       this._ft = now;

@@ -406,6 +406,7 @@ export function samplePlaybackTargetZoom(
   const lo = Math.floor(pos);
   const hi = Math.min(len - 1, lo + 1);
   const z = profile.knots[lo]! + (profile.knots[hi]! - profile.knots[lo]!) * (pos - lo);
-  const blend = speedMultiplier <= 1 ? 1 : speedMultiplier <= 2 ? 0.65 : 0.32;
+  const s = Number.isFinite(speedMultiplier) ? Math.max(0.1, speedMultiplier) : 1;
+  const blend = s <= 1 ? 1 : clamp(Math.pow(s, -0.82), 0.22, 1);
   return profile.anchor + (z - profile.anchor) * blend;
 }
