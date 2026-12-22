@@ -2,7 +2,7 @@ import { clamp, round } from "es-toolkit";
 import { version as CARD_VERSION } from "../../package.json";
 import { DEFAULT_DAILY_ROAD_SNAP_CAP, MAX_DAILY_ROAD_SNAP_CAP } from "../config/schema";
 import { computeCorridorSupport, type CorridorSample } from "../data/corridor-memory";
-import type { HistoryTrackPoint, HistoryTripLeg, NormalizedHistoryEntry } from "../data/history";
+import { maxTrackSpreadMeters, type HistoryTrackPoint, type HistoryTripLeg, type NormalizedHistoryEntry } from "../data/history";
 import { fitClothoidTrack } from "../geo/clothoid";
 import { haversineDistanceMeters, outOfChina } from "../geo/coord-transform";
 import { mergeTrackerTelemetry, smoothTrackRts } from "../geo/kinematics";
@@ -2296,6 +2296,16 @@ function formatDiagError(err: GeocoderErrorInfo | string): string | null {
   return `高德算路异常 (${code})`;
 }
 
+/** Returns true when a short leg in China cannot be matched on the road network. */
+export function isUnobservableMicroLeg(anchors: HistoryTrackPoint[]): boolean {
+  if (anchors.length < 2 || anchors.every((p) => outOfChina(p.gcjLng, p.gcjLat))) {
+    return false;
+  }
+  const spanM = maxTrackSpreadMeters(anchors);
+  const z0 = anchors[0]!.zoneId;
+  return spanM < 130 || (spanM < 220 && z0 !== null && anchors.every((p) => p.zoneId === z0));
+}
+
 /** Matches trip legs to AMap roads with telemetry, history, and confidence scores. */
 export class RoadSnapService {
   private readonly _b: GeocoderDailyBudget;
@@ -2389,6 +2399,7 @@ export class RoadSnapService {
     };
     const out: HistoryTripLeg[] = [];
     let anySnapped = false;
+    let omitted = false;
     for (const leg of legs) {
       if (epoch !== this._q.epoch) {
         return legs;
@@ -2414,6 +2425,12 @@ export class RoadSnapService {
           points: res.points,
           ...(res.historyAssisted ? { historyAssisted: true } : {}),
         });
+      } else if (
+        this._diag === null
+        && !this._b.getStatus().locked
+        && isUnobservableMicroLeg(inputLeg.anchors ?? inputLeg.points)
+      ) {
+        omitted = true;
       } else {
         out.push(leg);
       }
@@ -2421,7 +2438,7 @@ export class RoadSnapService {
     if (anySnapped) {
       this._diag = null;
     }
-    return out;
+    return omitted ? out.map((l, idx) => ({ ...l, index: idx })) : out;
   }
 
   private _req(amap: AMapNamespace, plugin: "AMap.Driving" | "AMap.Walking" | "AMap.GraspRoad", epoch: number, exec: (done: DoneFn) => void): Promise<Coord[]> {

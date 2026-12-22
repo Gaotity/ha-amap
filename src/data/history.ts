@@ -176,9 +176,12 @@ const MAX_DWELL_WEIGHT_RATIO = 0.04;
 const DWELL_FULL_PAUSE_MS = 30 * 60_000;
 const DWELL_CLUSTER_MS = 5 * 60_000;
 const DWELL_RADIUS_M = 45;
-const DWELL_ZONE_RADIUS_M = 250;
+const DWELL_ZONE_RADIUS_M = 300;
 const GAP_SPLIT_MS = 10 * 60_000;
 const MIN_LEG_METERS = 45;
+const INTRINSIC_VAR_M2 = 225; // sigma_0 = 15 m building/room micro-scale
+const CHI2_2_95 = 5.991;
+const CHI2_R = Math.sqrt(CHI2_2_95);
 const TRANSIENT_BLIP_MAX_MS = 45_000;
 const ORIGIN_MAX_GAP_MS = 45 * 60_000;
 const ORIGIN_DWELL_TAIL_MS = 30 * 60_000;
@@ -463,7 +466,16 @@ function legDist(points: HistoryTrackPoint[]): number {
   return d;
 }
 
-/** Removes coarse cellular jumps and single-point V-spikes and keeps endpoints. */
+function pointSigmaM(p: HistoryTrackPoint): number {
+  return clamp(isFin(p.gpsAccuracy) ? p.gpsAccuracy : 18, 8, 500);
+}
+
+function pointVarM2(p: HistoryTrackPoint): number {
+  const s = pointSigmaM(p);
+  return s * s + INTRINSIC_VAR_M2;
+}
+
+/** Removes coarse jumps, single-point V-spikes, and ping-pong bounces, and keeps endpoints. */
 export function cleanTrackPoints(points: HistoryTrackPoint[]): HistoryTrackPoint[] {
   if (points.length <= 2) {
     return points.slice();
@@ -478,9 +490,19 @@ export function cleanTrackPoints(points: HistoryTrackPoint[]): HistoryTrackPoint
     const d2 = ptDist(cur, next);
     const dSpan = ptDist(prev, next);
     const minJump = Math.min(d1, d2);
-    const coarse = isFin(cur.gpsAccuracy) && cur.gpsAccuracy > 160 && (isAcc(prev) || isAcc(next)) && dSpan < minJump * 0.8;
+    const vSum = pointVarM2(prev) + pointVarM2(next);
+    const sameSpot = (dSpan * dSpan) / vSum <= CHI2_2_95 || sameDwell(prev, next);
+    const coarse =
+      isFin(cur.gpsAccuracy)
+      && ((cur.gpsAccuracy > 160 && (isAcc(prev) || isAcc(next)) && dSpan < minJump * 0.8)
+        || (sameSpot && cur.gpsAccuracy >= 55 && minJump > 45 && dSpan < 0.35 * minJump));
     const vSpike = next.timestampMs - prev.timestampMs <= GAP_SPLIT_MS && d1 > 350 && d2 > 350 && dSpan < Math.min(120, 0.25 * minJump);
-    if (!coarse && !vSpike) {
+    const pingPong =
+      next.timestampMs - prev.timestampMs <= GAP_SPLIT_MS
+      && sameSpot
+      && minJump > Math.max(55, CHI2_R * Math.sqrt(vSum))
+      && dSpan < Math.min(45, 0.25 * minJump);
+    if (!coarse && !vSpike && !pingPong) {
       out.push(cur);
     }
   }
@@ -513,7 +535,7 @@ function pickSettledDwellPoint(points: HistoryTrackPoint[], start: number, end: 
   let bestScore = Infinity;
   for (const k of candidates) {
     const pk = points[k]!;
-    let score = 1.5 * (isFin(pk.gpsAccuracy) ? pk.gpsAccuracy : 25) + (k === start ? 35 : 0);
+    let score = 1.5 * pointSigmaM(pk) + (k === start ? 35 : 0);
     for (let q = start; q <= end; q += 1) {
       score += ptDist(pk, points[q]!);
     }
@@ -523,6 +545,118 @@ function pickSettledDwellPoint(points: HistoryTrackPoint[], start: number, end: 
     }
   }
   return points[bestK]!;
+}
+
+/** Computes the maximum distance in meters across up to six spatial extremes in O(n) time. */
+export function maxTrackSpreadMeters(points: HistoryTrackPoint[]): number {
+  const n = points.length;
+  if (n < 2) {
+    return 0;
+  }
+  let minLngIdx = 0;
+  let maxLngIdx = 0;
+  let minLatIdx = 0;
+  let maxLatIdx = 0;
+  for (let i = 1; i < n; i += 1) {
+    const p = points[i]!;
+    if (p.gcjLng < points[minLngIdx]!.gcjLng) minLngIdx = i;
+    if (p.gcjLng > points[maxLngIdx]!.gcjLng) maxLngIdx = i;
+    if (p.gcjLat < points[minLatIdx]!.gcjLat) minLatIdx = i;
+    if (p.gcjLat > points[maxLatIdx]!.gcjLat) maxLatIdx = i;
+  }
+  const extremes = uniq([0, n - 1, minLngIdx, maxLngIdx, minLatIdx, maxLatIdx]);
+  let maxDist = 0;
+  for (let a = 0; a < extremes.length; a += 1) {
+    const pa = points[extremes[a]!]!;
+    for (let b = a + 1; b < extremes.length; b += 1) {
+      const d = ptDist(pa, points[extremes[b]!]!);
+      if (d > maxDist) {
+        maxDist = d;
+      }
+    }
+  }
+  return maxDist;
+}
+
+export interface MoveSignificance {
+  significant: boolean;
+  rgMeters: number;
+  spanMeters: number;
+  reducedChi2: number;
+  sigmaEffMeters: number;
+}
+
+/** Computes whether a track point array shows statistically significant movement. */
+export function computeMoveSignificance(points: HistoryTrackPoint[]): MoveSignificance {
+  const m = points.length;
+  if (m < 2) {
+    return { significant: false, rgMeters: 0, spanMeters: 0, reducedChi2: 0, sigmaEffMeters: 0 };
+  }
+  const grossM = legDist(points);
+  const spanMeters = maxTrackSpreadMeters(points);
+  const p0 = points[0]!;
+  const mLng = planeScale(p0.gcjLat);
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const vs: number[] = [];
+  let sx = 0;
+  let sy = 0;
+  let wSum = 0;
+  for (let k = 0; k < m; k += 1) {
+    const p = points[k]!;
+    const x = (p.gcjLng - p0.gcjLng) * mLng;
+    const y = (p.gcjLat - p0.gcjLat) * 111_320;
+    const v = pointVarM2(p);
+    xs.push(x);
+    ys.push(y);
+    vs.push(v);
+    sx += x / v;
+    sy += y / v;
+    wSum += 1 / v;
+  }
+  const muX = sx / wSum;
+  const muY = sy / wSum;
+  let chi2 = 0;
+  for (let k = 0; k < m; k += 1) {
+    const dx = xs[k]! - muX;
+    const dy = ys[k]! - muY;
+    chi2 += (dx * dx + dy * dy) / vs[k]!;
+  }
+  const sigmaEffMeters = Math.sqrt(m / wSum);
+  const rgMeters = Math.sqrt(chi2 / wSum);
+  const reducedChi2 = chi2 / (2 * (m - 1));
+  let isOscillation = false;
+  if (m >= 5 && spanMeters < 250) {
+    let px = 0;
+    let py = 0;
+    let hasPrev = false;
+    let turnCount = 0;
+    let cosSum = 0;
+    for (let k = 1; k < m; k += 1) {
+      const dx = xs[k]! - xs[k - 1]!;
+      const dy = ys[k]! - ys[k - 1]!;
+      const len = Math.hypot(dx, dy);
+      if (len < 8) continue;
+      const ux = dx / len;
+      const uy = dy / len;
+      if (hasPrev) {
+        cosSum += px * ux + py * uy;
+        turnCount += 1;
+      }
+      px = ux;
+      py = uy;
+      hasPrev = true;
+    }
+    const eta = spanMeters / Math.max(1, grossM);
+    isOscillation = turnCount >= 2 && eta < 0.22 && cosSum / turnCount < -0.2;
+  }
+  const significant =
+    grossM >= MIN_LEG_METERS
+    && spanMeters >= Math.max(MIN_LEG_METERS, CHI2_R * sigmaEffMeters)
+    && rgMeters >= Math.max(18, 0.95 * sigmaEffMeters)
+    && reducedChi2 >= 1.15
+    && !isOscillation;
+  return { significant, rgMeters, spanMeters, reducedChi2, sigmaEffMeters };
 }
 
 /** Splits a cleaned track into moving trip legs between stationary stays. */
@@ -545,11 +679,8 @@ export function splitTrackIntoLegs(points: HistoryTrackPoint[]): HistoryTripLeg[
     };
   };
   const flush = () => {
-    if (cur.length >= 2) {
-      const distanceMeters = legDist(cur);
-      if (distanceMeters >= MIN_LEG_METERS) {
-        legs.push(mkLeg(legs.length, cur, distanceMeters));
-      }
+    if (cur.length >= 2 && computeMoveSignificance(cur).significant) {
+      legs.push(mkLeg(legs.length, cur, legDist(cur)));
     }
     cur = [];
   };
@@ -557,9 +688,38 @@ export function splitTrackIntoLegs(points: HistoryTrackPoint[]): HistoryTripLeg[
   let i = 0;
   while (i < n) {
     const anchor = points[i]!;
+    const mLng = planeScale(anchor.gcjLat);
+    let sx = 0;
+    let sy = 0;
+    let wSum = 1 / pointVarM2(anchor);
+    const stopZoneId = anchor.zoneId;
+    const inStop = (p: HistoryTrackPoint): [number, number, number] | null => {
+      const x = (p.gcjLng - anchor.gcjLng) * mLng;
+      const y = (p.gcjLat - anchor.gcjLat) * 111_320;
+      const dMu = Math.hypot(x - sx / wSum, y - sy / wSum);
+      const v = pointVarM2(p);
+      return dMu <= Math.max(DWELL_RADIUS_M, CHI2_R * Math.sqrt(v + 1 / wSum))
+        || (stopZoneId !== null && p.zoneId === stopZoneId && dMu <= DWELL_ZONE_RADIUS_M)
+        ? [x, y, 1 / v]
+        : null;
+    };
     let end = i;
-    while (end + 1 < n && sameDwell(anchor, points[end + 1]!)) {
-      end += 1;
+    while (end + 1 < n) {
+      let hit = inStop(points[end + 1]!);
+      if (hit) {
+        end += 1;
+      } else if (
+        end + 2 < n
+        && points[end + 2]!.timestampMs - points[end]!.timestampMs <= DWELL_CLUSTER_MS
+        && (hit = inStop(points[end + 2]!))
+      ) {
+        end += 2;
+      } else {
+        break;
+      }
+      sx += hit[2] * hit[0];
+      sy += hit[2] * hit[1];
+      wSum += hit[2];
     }
     if (
       end > i
@@ -610,7 +770,6 @@ export function splitTrackIntoLegs(points: HistoryTrackPoint[]): HistoryTripLeg[
       }
       if (!split) {
         const prev = points[i - 1]!;
-        const mLng = planeScale(anchor.gcjLat);
         const vx1 = (anchor.gcjLng - prev.gcjLng) * mLng;
         const vy1 = (anchor.gcjLat - prev.gcjLat) * 111_320;
         const vx2 = (next.gcjLng - anchor.gcjLng) * mLng;
@@ -637,12 +796,6 @@ export function splitTrackIntoLegs(points: HistoryTrackPoint[]): HistoryTripLeg[
   }
   flush();
 
-  if (legs.length === 0) {
-    const total = legDist(points);
-    if (total > 0) {
-      legs.push(mkLeg(0, points.slice(), total));
-    }
-  }
   return legs;
 }
 
@@ -652,7 +805,7 @@ export function reassembleTrackPoints(
   fallbackPoints: HistoryTrackPoint[] = [],
 ): HistoryTrackPoint[] {
   if (legs.length === 0) {
-    return fallbackPoints.slice();
+    return fallbackPoints.length > 0 ? [pickSettledDwellPoint(fallbackPoints, 0, fallbackPoints.length - 1)] : [];
   }
   const out: HistoryTrackPoint[] = [];
   for (const leg of legs) {
@@ -1383,7 +1536,7 @@ export async function fetchEntityHistory(params: FetchEntityHistoryParams): Prom
     disabled: false,
     points: cleaned,
     legs,
-    segments: legs.length > 0 ? buildLegTrackSegments(legs, { isDark }) : buildGradientSegments(cleaned, { isDark }),
+    segments: legs.length > 0 ? buildLegTrackSegments(legs, { isDark }) : [],
     zoneActivity: compressZoneActivity({ entity, entries, zones, nowMs: resolvedNow, entityNames: names }),
     fetchedAtMs: resolvedNow,
     entries,

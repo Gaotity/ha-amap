@@ -15,6 +15,7 @@ import {
   buildGradientSegments,
   buildLegTrackSegments,
   buildPlaybackSchedule,
+  computeMoveSignificance,
   compressZoneActivity,
   extendInProgressOrigin,
   fetchEntityHistory,
@@ -22,8 +23,10 @@ import {
   formatTimeHm,
   interpolateTrackAtProgress,
   interpolateTrackAtTime,
+  maxTrackSpreadMeters,
   normalizeHistoryEntries,
   progressForTimestamp,
+  reassembleTrackPoints,
   splitTrackIntoLegs,
   type HistoryTrackPoint,
   type HistoryTripLeg,
@@ -1335,7 +1338,7 @@ describe("<amap-timeline>", () => {
     await el.updateComplete;
     expect(el.getAttribute("data-theme")).toBe("light");
 
-    // Inline speed bar supports continuous slider, steppers, wheel, custom input, and octave ticks without stopping playback.
+    // Inline speed bar supports continuous slider, steppers, wheel, custom input, and dblclick reset without stopping playback.
     const speedBar = el.shadowRoot!.querySelector("[data-speed-bar]");
     expect(speedBar).not.toBeNull();
     expect(el.shadowRoot!.querySelector("[data-speed-menu]")).toBeNull();
@@ -1345,9 +1348,8 @@ describe("<amap-timeline>", () => {
     const speedDown = el.shadowRoot!.querySelector('[data-action="timeline-speed-down"]') as HTMLButtonElement;
     const speedUp = el.shadowRoot!.querySelector('[data-action="timeline-speed-up"]') as HTMLButtonElement;
     expect(speedBtn.textContent?.trim()).toBe("1×");
-    const tickBtns = Array.from(speedBar!.querySelectorAll("[data-speed]")) as HTMLButtonElement[];
-    expect(tickBtns.map((btn) => btn.dataset.speed)).toEqual(["0.25", "0.5", "1", "2", "4", "8"]);
-    expect(speedBar!.querySelector('[data-speed="1"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(speedBar!.querySelectorAll("[data-speed]")).toHaveLength(0);
+    expect(speedBar!.querySelector(".spt")).toBeNull();
 
     // Speed slider stops pointerdown & touchstart propagation
     speedSlider.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
@@ -1409,11 +1411,16 @@ describe("<amap-timeline>", () => {
     await el.updateComplete;
     expect((el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement).textContent?.trim()).toBe("1.75×");
 
-    // Tick click selects 4×
-    (el.shadowRoot!.querySelector('[data-speed="4"]') as HTMLButtonElement).click();
+    // Double-click resets speed to 1×
+    speedSlider.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect((el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement).textContent?.trim()).toBe("1×");
+
+    // Slider at 800 maps to 4× (0.25 * 2^(5 * 0.8) = 4)
+    speedSlider.value = "800";
+    speedSlider.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     await el.updateComplete;
     expect((el.shadowRoot!.querySelector('[data-action="timeline-speed"]') as HTMLButtonElement).textContent?.trim()).toBe("4×");
-    expect(speedBar!.querySelector('[data-speed="4"]')?.getAttribute("aria-pressed")).toBe("true");
 
     // Activity click emits timeline-sample and timeline-focus-point
     const samples: TimelineSampleDetail[] = [];
@@ -1466,7 +1473,8 @@ describe("<amap-timeline>", () => {
     expect(delta8x).toBeGreaterThan(60); // 800 / 12000 * 1000 = 66.7
 
     // Restore 4× for completion check
-    (el.shadowRoot!.querySelector('[data-speed="4"]') as HTMLButtonElement).click();
+    liveSpeedSlider.value = "800";
+    liveSpeedSlider.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     await el.updateComplete;
 
     // Advance steps of 100ms to reach 100% and auto-stop
@@ -1539,11 +1547,13 @@ describe("<amap-timeline>", () => {
     const delta1x = Number(slider.value);
     expect(delta1x).toBeGreaterThan(0);
 
-    // Select 0.5× from the inline speed bar and reset to 0.
+    // Select 0.5× via the speed slider (0.25 * 2^(5 * 0.2) = 0.5) and reset to 0.
     playBtn.click();
     await el.updateComplete;
     (el.shadowRoot!.querySelector('[data-action="timeline-reset"]') as HTMLButtonElement).click();
-    (el.shadowRoot!.querySelector('[data-speed="0.5"]') as HTMLButtonElement).click();
+    const speedSlider = el.shadowRoot!.querySelector('[data-control="timeline-speed-slider"]') as HTMLInputElement;
+    speedSlider.value = "200";
+    speedSlider.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     await el.updateComplete;
     expect(speedBtn.textContent?.trim()).toBe("0.5×");
 
@@ -1598,16 +1608,49 @@ describe("<amap-timeline>", () => {
     expect(listEl).not.toBeNull();
     expect(["", "none"]).toContain(getComputedStyle(listEl!).maxHeight);
 
-    // Stationary person with 1 point explains why playback is disabled
+    // Stationary person with 1 point hides playback controls and explains why playback is off.
     el.entityId = "person.alice";
     el.isZone = false;
+    el.roadSnapAvailable = true;
     el.points = makePoints(1, 1_700_000_000_000, 60_000);
+    el.zoneActivity = [
+      {
+        key: "zone:zone.home:1",
+        zoneId: "zone.home",
+        label: "家",
+        zoneColor: "#03a9f4",
+        startMs: 1_700_000_000_000,
+        endMs: 1_700_003_600_000,
+        durationMs: 3_600_000,
+        isCurrent: true,
+        gcjLng: 116.391275,
+        gcjLat: 39.906217,
+      },
+    ];
     await el.updateComplete;
     expect(el.shadowRoot!.querySelector(".t")?.textContent).toContain("历史轨迹");
-    expect(el.shadowRoot!.querySelector(".c")).not.toBeNull();
-    expect(el.shadowRoot!.querySelector('[data-timeline-status="stationary"]')?.textContent).toContain(
-      "位置未移动",
-    );
+    expect(el.shadowRoot!.querySelector(".h")).not.toBeNull();
+    expect(el.shadowRoot!.querySelector(".c")).toBeNull();
+    expect(el.shadowRoot!.querySelector("[data-speed-bar]")).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-action="timeline-follow"]')).toBeNull();
+    expect(el.shadowRoot!.querySelector("[data-timeline-legend]")).toBeNull();
+    const stationaryText = el.shadowRoot!.querySelector('[data-timeline-status="stationary"]')?.textContent ?? "";
+    expect(stationaryText).toContain("一直在");
+    expect(stationaryText).toContain("位置未移动");
+    expect(el.shadowRoot!.querySelector(".al")).not.toBeNull();
+
+    const focusedEvents: TimelineFocusPointDetail[] = [];
+    const sampleEvents: TimelineSampleDetail[] = [];
+    el.addEventListener("timeline-focus-point", (e) => {
+      focusedEvents.push((e as CustomEvent<TimelineFocusPointDetail>).detail);
+    });
+    el.addEventListener("timeline-sample", (e) => {
+      sampleEvents.push((e as CustomEvent<TimelineSampleDetail>).detail);
+    });
+    (el.shadowRoot!.querySelector(".act-row") as HTMLButtonElement).click();
+    await el.updateComplete;
+    expect(focusedEvents).toHaveLength(1);
+    expect(sampleEvents).toHaveLength(0);
   });
 
   it("renders stacked left-aligned confidence rows without a right-pushed .cfr element", async () => {
@@ -1750,8 +1793,10 @@ describe("<amap-timeline>", () => {
       playStates.push((e as CustomEvent<TimelinePlayStateDetail>).detail);
     });
 
-    // Advance playback at 4x speed to ~47% progress.
-    (el.shadowRoot!.querySelector('[data-speed="4"]') as HTMLButtonElement).click();
+    // Advance playback at 4x speed (slider value 800) to ~47% progress.
+    const speedSlider = el.shadowRoot!.querySelector('[data-control="timeline-speed-slider"]') as HTMLInputElement;
+    speedSlider.value = "800";
+    speedSlider.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     await el.updateComplete;
     expect(speedBtn.textContent?.trim()).toBe("4×");
     playBtn.click();
@@ -2347,5 +2392,212 @@ describe("<amap-timeline>", () => {
     } finally {
       HTMLCanvasElement.prototype.getContext = origGetContext;
     }
+  });
+
+  it("drops 48h indoor home jitter and single Wi-Fi bounce into zero legs and one settled point", async () => {
+    const { hass, snapshot } = createTestEntities();
+    const alice = snapshot.allById.get("person.alice")!;
+    const nowMs = Date.parse("2026-12-23T00:00:00Z");
+    const t0 = nowMs - 48 * 3_600_000;
+    const baseLat = 39.906217;
+    const baseLng = 116.391275;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((baseLat * Math.PI) / 180);
+    const entries: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < 59; i += 1) {
+      const angle = i * 2.1;
+      const radiusM = 6 + (i % 5) * 4.75; // 6 m to 25 m inside zone.home.
+      let dx = Math.cos(angle) * radiusM;
+      let dy = Math.sin(angle) * radiusM;
+      let tsMs = t0 + i * 48 * 60_000;
+      let acc = 12 + (i % 4) * 5;
+      if (i === 29) {
+        // Place one 120 m Wi-Fi bounce between i=28 and i=30 (< 180 s window).
+        const prevTs = t0 + 28 * 48 * 60_000;
+        tsMs = prevTs + 45_000;
+        dx = 120;
+        dy = 0;
+        acc = 20;
+      } else if (i === 30) {
+        tsMs = t0 + 28 * 48 * 60_000 + 95_000;
+        dx = Math.cos(28 * 2.1) * 8 + 4;
+        dy = Math.sin(28 * 2.1) * 8 + 3;
+        acc = 10;
+      }
+      entries.push({
+        s: "home",
+        a: {
+          latitude: baseLat + dy / mLat,
+          longitude: baseLng + dx / mLng,
+          gps_accuracy: acc,
+        },
+        lu: tsMs / 1000,
+      });
+    }
+    let rawCumDist = 0;
+    for (let i = 1; i < entries.length; i += 1) {
+      const a = entries[i - 1]!.a as { latitude: number; longitude: number };
+      const b = entries[i]!.a as { latitude: number; longitude: number };
+      rawCumDist += haversineDistanceMeters(a.longitude, a.latitude, b.longitude, b.latitude);
+    }
+    expect(rawCumDist).toBeGreaterThan(200);
+
+    const callWS = vi.fn(async () => ({ "person.alice": entries }));
+    const res = await fetchEntityHistory({
+      hass: { ...hass, callWS: callWS as unknown as HomeAssistant["callWS"] },
+      entity: alice,
+      zones: snapshot.zones,
+      hoursToShow: 48,
+      nowMs,
+    });
+    expect(res.points).toHaveLength(58);
+    expect(res.legs).toEqual([]);
+    expect(res.segments).toEqual([]);
+    const reassembled = reassembleTrackPoints(res.legs, res.points);
+    expect(reassembled).toHaveLength(1);
+    expect(reassembled[0]!.zoneId).toBe("zone.home");
+    const [baseGcjLng, baseGcjLat] = wgs84ToGcj02(baseLng, baseLat);
+    expect(haversineDistanceMeters(reassembled[0]!.gcjLng, reassembled[0]!.gcjLat, baseGcjLng, baseGcjLat)).toBeLessThan(35);
+  });
+
+  it("drops unzoned indoor brownian jitter with high cumulative path length and spread below 45 m", () => {
+    const t0 = 1_700_000_000_000;
+    const baseLat = 39.98412;
+    const baseLng = 116.30749;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((baseLat * Math.PI) / 180);
+    const pts: HistoryTrackPoint[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      const r = i % 2 === 0 ? 18 : -18;
+      const dx = r * Math.cos(i * 0.35);
+      const dy = r * Math.sin(i * 0.35);
+      pts.push({
+        timestampMs: t0 + i * 30_000,
+        rawLng: baseLng + dx / mLng,
+        rawLat: baseLat + dy / mLat,
+        gcjLng: baseLng + dx / mLng,
+        gcjLat: baseLat + dy / mLat,
+        wgsLng: baseLng + dx / mLng,
+        wgsLat: baseLat + dy / mLat,
+        gpsAccuracy: 15,
+        state: "not_home",
+        zoneId: null,
+        zoneLabel: null,
+      });
+    }
+    let totalDist = 0;
+    for (let i = 1; i < pts.length; i += 1) {
+      totalDist += haversineDistanceMeters(pts[i - 1]!.gcjLng, pts[i - 1]!.gcjLat, pts[i]!.gcjLng, pts[i]!.gcjLat);
+    }
+    expect(totalDist).toBeGreaterThan(150);
+    expect(maxTrackSpreadMeters(pts)).toBeLessThan(45);
+    expect(splitTrackIntoLegs(pts)).toEqual([]);
+  });
+
+  it("rejects coarse indoor Wi-Fi clouds with high cumulative length", () => {
+    const t0 = 1_700_000_000_000;
+    const baseLat = 39.98412;
+    const baseLng = 116.30749;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((baseLat * Math.PI) / 180);
+    const pts: HistoryTrackPoint[] = Array.from({ length: 30 }, (_, i) => {
+      const angle = i * 2.25;
+      const r = 45 + (i % 5) * 6.25; // 90 m to 140 m across opposite sides.
+      const dx = Math.cos(angle) * r;
+      const dy = Math.sin(angle) * r;
+      return {
+        timestampMs: t0 + i * 60_000,
+        rawLng: baseLng + dx / mLng,
+        rawLat: baseLat + dy / mLat,
+        gcjLng: baseLng + dx / mLng,
+        gcjLat: baseLat + dy / mLat,
+        wgsLng: baseLng + dx / mLng,
+        wgsLat: baseLat + dy / mLat,
+        gpsAccuracy: 75 + (i % 5) * 5,
+        state: "not_home",
+        zoneId: null,
+        zoneLabel: null,
+      };
+    });
+    let grossM = 0;
+    for (let i = 1; i < pts.length; i += 1) {
+      grossM += haversineDistanceMeters(pts[i - 1]!.gcjLng, pts[i - 1]!.gcjLat, pts[i]!.gcjLng, pts[i]!.gcjLat);
+    }
+    expect(grossM).toBeGreaterThan(600);
+    const sig = computeMoveSignificance(pts);
+    expect(sig.spanMeters).toBeGreaterThanOrEqual(90);
+    expect(sig.spanMeters).toBeLessThanOrEqual(145);
+    expect(sig.significant).toBe(false);
+    expect(splitTrackIntoLegs(pts)).toEqual([]);
+  });
+
+  it("ignores an uncorroborated 90 m excursion during a 48h stay and keeps a corroborated 300 m departure", () => {
+    const t0 = 1_700_000_000_000;
+    const baseLat = 39.906217;
+    const baseLng = 116.391275;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((baseLat * Math.PI) / 180);
+    const mk = (tsMs: number, x: number, y: number, acc = 10): HistoryTrackPoint => ({
+      timestampMs: tsMs,
+      rawLng: baseLng + x / mLng,
+      rawLat: baseLat + y / mLat,
+      gcjLng: baseLng + x / mLng,
+      gcjLat: baseLat + y / mLat,
+      wgsLng: baseLng + x / mLng,
+      wgsLat: baseLat + y / mLat,
+      gpsAccuracy: acc,
+      state: "not_home",
+      zoneId: null,
+      zoneLabel: null,
+    });
+    const stay: HistoryTrackPoint[] = [];
+    for (let i = 0; i < 48; i += 1) {
+      stay.push(mk(t0 + i * 3_600_000, (i % 3) - 1, (i % 2) - 0.5, 10));
+      if (i === 24) {
+        stay.push(mk(t0 + i * 3_600_000 + 60_000, 90, 0, 10));
+        stay.push(mk(t0 + i * 3_600_000 + 180_000, 1, 0, 10));
+      }
+    }
+    expect(splitTrackIntoLegs(stay)).toEqual([]);
+
+    const depEndTs = t0 + 48 * 3_600_000;
+    const withExit = [
+      ...stay,
+      mk(depEndTs + 60_000, 300, 0, 10),
+      mk(depEndTs + 120_000, 305, 2, 10),
+    ];
+    const legs = splitTrackIntoLegs(withExit);
+    expect(legs).toHaveLength(1);
+    const sig = computeMoveSignificance(legs[0]!.anchors ?? legs[0]!.points);
+    expect(sig.significant).toBe(true);
+    expect(sig.reducedChi2).toBeGreaterThanOrEqual(1.15);
+  });
+
+  it("rejects anti-correlated Brownian oscillation inside 250 m", () => {
+    const t0 = 1_700_000_000_000;
+    const baseLat = 39.98412;
+    const baseLng = 116.30749;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((baseLat * Math.PI) / 180);
+    const pts: HistoryTrackPoint[] = Array.from({ length: 12 }, (_, i) => {
+      const dx = i % 2 === 0 ? 0 : 75;
+      const dy = (i % 3) * 0.5;
+      return {
+        timestampMs: t0 + i * 30_000,
+        rawLng: baseLng + dx / mLng,
+        rawLat: baseLat + dy / mLat,
+        gcjLng: baseLng + dx / mLng,
+        gcjLat: baseLat + dy / mLat,
+        wgsLng: baseLng + dx / mLng,
+        wgsLat: baseLat + dy / mLat,
+        gpsAccuracy: 10,
+        state: "not_home",
+        zoneId: null,
+        zoneLabel: null,
+      };
+    });
+    const sig = computeMoveSignificance(pts);
+    expect(sig.spanMeters).toBeLessThan(250);
+    expect(sig.significant).toBe(false);
   });
 });

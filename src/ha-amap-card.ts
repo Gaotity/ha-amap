@@ -966,27 +966,38 @@ export class HaAmapCard extends LitElement {
   }
 
   private _visibleAnchors(): TrackAnchorDot[] {
+    const activeLegs = this._aLegs();
+    if (activeLegs.length === 0) {
+      return [];
+    }
     if (this._fLeg !== null) {
-      const rawLeg = this._rl.find((l) => l.index === this._fLeg);
-      if (!rawLeg) {
+      const activeLeg = activeLegs.find((al) => al.index === this._fLeg);
+      const rawLeg = activeLeg
+        ? this._rl.find((l) => l.startMs === activeLeg.startMs && l.endMs === activeLeg.endMs)
+        : undefined;
+      if (!activeLeg || !rawLeg) {
         return [];
       }
       const inLeg = this._rp.filter(
         (p) => p.timestampMs >= rawLeg.startMs - 1000 && p.timestampMs <= rawLeg.endMs + 1000,
       );
       const pts = inLeg.length > 0 ? inLeg : (rawLeg.anchors ?? rawLeg.points);
-      return pts.map((point) => ({ point, primary: true, legIndex: rawLeg.index }));
+      return pts.map((point) => ({ point, primary: true, legIndex: activeLeg.index }));
     }
-    if (this._rl.length === 0) {
-      return this._rp.map((point) => ({ point, primary: true }));
+    const legs = this._rl.filter((leg) =>
+      activeLegs.some((al) => al.startMs === leg.startMs && al.endMs === leg.endMs),
+    );
+    if (legs.length === 0) {
+      return [];
     }
-    const { primaryIdx, dimOthers } = resolvePrimaryLegIndex(this._rl, this._fLeg, this._pTs);
+    const { primaryIdx, dimOthers } = resolvePrimaryLegIndex(legs, this._fLeg, this._pTs);
     const out: TrackAnchorDot[] = [];
-    for (let i = 0; i < this._rl.length; i += 1) {
-      const leg = this._rl[i]!;
+    for (let i = 0; i < legs.length; i += 1) {
+      const leg = legs[i]!;
       const primary = !dimOthers || i === primaryIdx;
+      const legIndex = activeLegs.find((al) => al.startMs === leg.startMs && al.endMs === leg.endMs)!.index;
       for (const point of leg.anchors ?? leg.points) {
-        out.push({ point, primary, legIndex: leg.index });
+        out.push({ point, primary, legIndex });
       }
     }
     return out;
@@ -1206,11 +1217,15 @@ export class HaAmapCard extends LitElement {
         this._updTrack(false);
         if (this._cfg.enable_road_snap && res.legs.length > 0 && this._rn.getAmapNamespace()) {
           void this._rsRun(entityId, seq, priorPromise);
-        } else if (!this._cfg.enable_road_snap && priorPromise) {
+        } else if (priorPromise) {
           void priorPromise
             .then((prior) => {
-              if (seq === this._hSeq && this.isConnected && this._sel === entityId) {
-                this._tryExtendOrigin(entityId, prior);
+              if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
+                return;
+              }
+              const extended = this._tryExtendOrigin(entityId, prior);
+              if (extended && this._cfg.enable_road_snap && this._rl.length > 0 && this._rn.getAmapNamespace()) {
+                void this._rsRun(entityId, seq, Promise.resolve(prior));
               }
             })
             .catch(() => {});

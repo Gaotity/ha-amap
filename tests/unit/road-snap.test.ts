@@ -3,6 +3,7 @@ import pkg from "../../package.json";
 import { GeocoderDailyBudget, type StorageLike } from "../../src/amap/geocoder-budget";
 import {
   findUnsupportedLoopEnvelopes,
+  isUnobservableMicroLeg,
   measureUnsupportedLoopMeters,
   passesFidelityGate,
   ROAD_SNAP_BUDGET_STORAGE_KEY,
@@ -151,6 +152,10 @@ function createRoadMock(
   class Walking {
     search(origin: [number, number], dest: [number, number], cb: (s: string, r: unknown) => void) {
       walkingCalls.push({ origin, dest });
+      if (opts.errCode) {
+        cb("error", { infocode: opts.errCode, info: "DAILY_QUERY_OVER_LIMIT" });
+        return;
+      }
       if (opts.walkingEmpty) {
         cb("no_data", "NO_DATA");
         return;
@@ -908,7 +913,7 @@ describe("RoadSnapService", () => {
   });
 
   it("uses package-versioned cache key, keeps v5 budget key, and recovers from JSONP script-block events through direct proxy fetch", async () => {
-    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.7.6");
+    expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe("ha-amap-card:road-snap-cache:v0.7.7");
     expect(ROAD_SNAP_CACHE_STORAGE_KEY).toBe(`ha-amap-card:road-snap-cache:v${pkg.version}`);
     expect(ROAD_SNAP_BUDGET_STORAGE_KEY).toBe("ha-amap-card:road-snap-budget:v5");
 
@@ -1700,5 +1705,69 @@ describe("RoadSnapService", () => {
     await svc.snapLegs({ legs: [leg], enableRoadSnap: true, amap: mock.amap });
     expect(mock.drivingCalls).toHaveLength(1);
     expect(mock.walkingCalls).toHaveLength(0);
+  });
+
+  it("omits unobservable same-zone micro-legs when service is healthy and preserves fallback when quota is locked", async () => {
+    const t0 = 1_700_000_000_000;
+    const mLat = 111_320;
+    const mLng = mLat * Math.cos((39.9 * Math.PI) / 180);
+    const xy = (x: number, y: number): [number, number] => [116.3 + x / mLng, 39.9 + y / mLat];
+    const anchors = [
+      pt(t0, ...xy(0, 0), { zoneId: "zone.home", state: "home", gpsAccuracy: 10 }),
+      pt(t0 + 120_000, ...xy(110, 0), { zoneId: "zone.home", state: "home", gpsAccuracy: 10 }),
+    ];
+    expect(isUnobservableMicroLeg(anchors)).toBe(true);
+    const microLeg: HistoryTripLeg = {
+      index: 0,
+      startMs: anchors[0]!.timestampMs,
+      endMs: anchors[1]!.timestampMs,
+      distanceMeters: 110,
+      anchors,
+      points: fitCentripetalTrack(anchors),
+    };
+    const macroAnchors = [
+      pt(t0 + 600_000, ...xy(0, 0), { gpsAccuracy: 10 }),
+      pt(t0 + 780_000, ...xy(1200, 0), { gpsAccuracy: 10 }),
+    ];
+    const macroLeg: HistoryTripLeg = {
+      index: 1,
+      startMs: macroAnchors[0]!.timestampMs,
+      endMs: macroAnchors[1]!.timestampMs,
+      distanceMeters: 1200,
+      anchors: macroAnchors,
+      points: fitCentripetalTrack(macroAnchors),
+    };
+    const healthyMock = createRoadMock({
+      walkingEmpty: true,
+      drivingPath: (pts) => {
+        const spanX = Math.abs((pts.at(-1)![0] - pts[0]![0]) * mLng);
+        return spanX < 300 ? [xy(0, 0), xy(8, 0)] : [xy(0, 0), xy(600, 0), xy(1200, 0)];
+      },
+    });
+    const healthySvc = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    expect(await healthySvc.snapLegs({ legs: [microLeg], enableRoadSnap: true, amap: healthyMock.amap })).toEqual([]);
+    expect(healthySvc.getLastDiagnostic()).toBeNull();
+
+    // Surviving macro leg is re-indexed to 0 when an earlier micro-leg is omitted.
+    const mixedSvc = new RoadSnapService({ storage: memStorage(), minIntervalMs: 0, now: () => t0 });
+    const mixedOut = await mixedSvc.snapLegs({ legs: [microLeg, macroLeg], enableRoadSnap: true, amap: healthyMock.amap });
+    expect(mixedOut).toHaveLength(1);
+    expect(mixedOut[0]!.index).toBe(0);
+    expect(mixedOut[0]!.startMs).toBe(macroLeg.startMs);
+
+    // Quota lock (10003) keeps the fallback micro-leg intact.
+    const lockStorage = memStorage();
+    const budget = new GeocoderDailyBudget({
+      storage: lockStorage,
+      storageKey: ROAD_SNAP_BUDGET_STORAGE_KEY,
+      dailyCap: 150,
+      defaultCap: 150,
+      maxCap: 300,
+    });
+    const lockedMock = createRoadMock({ errCode: "10003" });
+    const lockedSvc = new RoadSnapService({ storage: lockStorage, budget, minIntervalMs: 0, now: () => t0 });
+    const lockedOut = await lockedSvc.snapLegs({ legs: [microLeg], enableRoadSnap: true, amap: lockedMock.amap });
+    expect(lockedOut).toHaveLength(1);
+    expect(lockedSvc.getLastDiagnostic()).not.toBeNull();
   });
 });

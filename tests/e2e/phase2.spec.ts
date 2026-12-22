@@ -151,7 +151,7 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     expect(scrubberRowBox!.y + scrubberRowBox!.height).toBeLessThanOrEqual(statusRowBox!.y + 1);
     expect(statusRowBox!.y + statusRowBox!.height).toBeLessThanOrEqual(speedBarBox!.y + 1);
 
-    // Scrub speed slider to a non-preset value, enter custom 1.75×, then select 0.5× tick.
+    // Scrub speed slider to a non-preset value, enter custom 1.75×, then reset to 1× with double-click.
     const speedBtn = timeline.locator('button[data-action="timeline-speed"]');
     const speedSlider = timeline.locator('input[data-control="timeline-speed-slider"]');
     await speedSlider.fill("487");
@@ -166,8 +166,9 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
     await expect(speedInput).toHaveCount(0);
     await expect(speedBtn).toContainText("1.75×");
 
-    await speedBar.locator('button[data-speed="0.5"]').click();
-    await expect(speedBtn).toContainText("0.5×");
+    await expect(speedBar.locator("button[data-speed]")).toHaveCount(0);
+    await speedSlider.dblclick();
+    await expect(speedBtn).toContainText("1×");
 
     // Back to list clears track bounds polylines, canvas, and playback marker.
     await page.locator('amap-overview button[data-action="back"]').click();
@@ -705,6 +706,75 @@ test.describe("HA AMap Card Phase 2 E2E", () => {
       page.locator('amap-overview .detail-body[data-detail-entity="zone.home"]'),
     ).toBeVisible();
 
+    expect(guards.blockedAmapUrls).toEqual([]);
+    expect(guards.pageErrors).toEqual([]);
+  });
+
+  test("suppresses fake tracks, playback controls, and road-snap calls on 48h stationary home jitter", async ({
+    page,
+  }) => {
+    const guards = await setupPageGuards(page);
+    await openHarness(page, "layout=panel&theme=dark&enableRoadSnap=1&hoursToShow=48");
+    await waitForMapReady(page);
+
+    const beforeTelemetry = await getTelemetry(page);
+    await page.evaluate(() => {
+      const win = window as unknown as {
+        __HARNESS__: {
+          card: { hass: { callWS?: (msg: Record<string, unknown>) => Promise<unknown>; [k: string]: unknown } };
+        };
+      };
+      const baseHass = win.__HARNESS__.card.hass;
+      const origCallWS = baseHass.callWS?.bind(baseHass);
+      const baseLat = 39.98412;
+      const baseLng = 116.30749;
+      const mLat = 111_320;
+      const mLng = mLat * Math.cos((baseLat * Math.PI) / 180);
+      const nowMs = Date.now();
+      const startMs = nowMs - 48 * 3_600_000;
+      const jitterHistory = Array.from({ length: 30 }, (_, i) => {
+        const dx = i % 2 === 0 ? 15 : -15;
+        const dy = ((i % 3) - 1) * 8;
+        return {
+          s: "home",
+          a: {
+            latitude: baseLat + dy / mLat,
+            longitude: baseLng + dx / mLng,
+            gps_accuracy: 14,
+          },
+          lu: (startMs + Math.round((47.5 * 3_600_000 * i) / 29)) / 1000,
+        };
+      });
+      win.__HARNESS__.card.hass = {
+        ...baseHass,
+        callWS: async (msg: Record<string, unknown>) => {
+          if (msg.type === "history/history_during_period") {
+            return { "person.linxi": jitterHistory };
+          }
+          return origCallWS ? origCallWS(msg) : [];
+        },
+      };
+    });
+
+    await page.locator('amap-overview button.entity-row[data-entity-id="person.linxi"]').click();
+    const timeline = page.locator("amap-timeline");
+    const status = timeline.locator('[data-timeline-status="stationary"]');
+    await expect(status).toBeVisible();
+    await expect(status).toContainText("一直在");
+    await expect(status).toContainText("位置未移动");
+    await page.waitForTimeout(150);
+
+    await expect(timeline.locator(".c")).toHaveCount(0);
+    await expect(timeline.locator("[data-speed-bar]")).toHaveCount(0);
+    await expect(timeline.locator('[data-action="timeline-follow"]')).toHaveCount(0);
+    await expect(timeline.locator("[data-timeline-confidence]")).toHaveCount(0);
+    await expect(timeline.locator("[data-timeline-legend]")).toHaveCount(0);
+    await expect(page.locator('ha-amap-card canvas[data-track-canvas="true"]')).toHaveCount(0);
+    await expect(page.locator('ha-amap-card [data-track-anchor="true"]')).toHaveCount(0);
+
+    const afterTelemetry = await getTelemetry(page);
+    expect(afterTelemetry.polylineCount).toBe(0);
+    expect(afterTelemetry.drivingCalls.length).toBe(beforeTelemetry.drivingCalls.length);
     expect(guards.blockedAmapUrls).toEqual([]);
     expect(guards.pageErrors).toEqual([]);
   });

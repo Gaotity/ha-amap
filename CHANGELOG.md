@@ -11,6 +11,28 @@ Before `1.0.0`, `ha-amap` uses these rules:
 - A signed `vX.Y.Z` tag on `main` triggers `.github/workflows/release.yml`, which publishes `ha_amap.zip` and
   `ha-amap.js` for HACS releases.
 
+## [0.7.7] - 2026-12-23
+
+- Increase `DWELL_ZONE_RADIUS_M` from `250` to `300` so the dwell radius matches a 150 m zone diameter.
+- Replace the fixed dwell-bounce filter in `cleanTrackPoints` with heteroscedastic chi-square checks for coarse and
+  ping-pong points.
+- Add `maxTrackSpreadMeters` to measure spatial spread across up to six extreme points in linear time.
+- Add an online Stop centroid in `splitTrackIntoLegs` that uses precision weights and skips single-sample excursions.
+- Export `computeMoveSignificance` to measure displacement, radius of gyration, reduced chi-square, and oscillation, and
+  use it in `splitTrackIntoLegs`.
+- Export `isUnobservableMicroLeg` to omit short unresolved legs when no error or quota lock exists, and re-index the
+  remaining legs.
+- Return one settled dwell point from `reassembleTrackPoints` when `legs` is empty and fallback points exist.
+- Return no track segments from `fetchEntityHistory` when `legs` is empty.
+- Use `_aLegs()` in `_visibleAnchors` so anchor dots agree with the remaining legs and return `[]` when none exist.
+- Load prior context when `legs` is empty in `_loadHist`, and start road-snap only after origin recovery creates legs.
+- Hide playback controls, follow toggle, speed bar, and legend in `<amap-timeline>` when no moving track exists.
+- Show `一直在 <label> · 该时段位置未移动，暂无可回放轨迹` for one stay entry in the stationary timeline status.
+- Send no `timeline-sample` event from `_act` when fewer than two track points exist.
+- Remove the preset button row from the playback speed bar in `<amap-timeline>`. Keep one row with the continuous
+  slider, steppers, wheel control, double-click reset to `1×`, and custom numeric input.
+- Update the road-snap cache key version to `v0.7.7`.
+
 ## [0.7.6] - 2026-12-22
 
 - Add `entityEntries` to `EntityPriorContext` in `CorridorMemoryCache` without extra WebSocket requests.
