@@ -85,7 +85,7 @@ service for the rest of the day.
 | Service | Storage Keys (Cache / Budget) | Cache TTL | LRU Max | Min Interval | Timeout | Default Daily Cap (Max) |
 | --- | --- | --- | --- | --- | --- | --- |
 | `GeocoderService` | `ha-amap-card:geocoder-cache:v1` / `ha-amap-card:geocoder-budget:v1` | `24h` (`86400000 ms`) | `200` | `550 ms` | `8 s` | `100` (max `200`) |
-| `RoadSnapService` | `ha-amap-card:road-snap-cache:v0.7.8` / `ha-amap-card:road-snap-budget:v5` | `24h` (`86400000 ms`) | `80` | `220 ms` | `10 s` | `150` (max `300`) |
+| `RoadSnapService` | `ha-amap-card:road-snap-cache:v0.7.9` / `ha-amap-card:road-snap-budget:v5` | `24h` (`86400000 ms`) | `80` | `220 ms` | `10 s` | `150` (max `300`) |
 | `PlaceSearchService` | `ha-amap-card:place-search-cache:v1` / `ha-amap-card:place-search-budget:v1` | `24h` (`86400000 ms`) | `60` | `200 ms` | `10 s` | `120` (max `200`) |
 | `CorridorMemoryCache` | In-memory `Map` only | `30 min` (`1800000 ms`) | Per entity | HA WS only | — | `0` AMap quota (`7` days) |
 

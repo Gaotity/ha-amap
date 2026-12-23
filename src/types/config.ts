@@ -137,6 +137,7 @@ export interface HassUser {
 }
 
 export interface HassConfig {
+  state?: string;
   latitude?: number;
   longitude?: number;
   elevation?: number;
@@ -156,6 +157,7 @@ export interface HomeAssistant {
     time_format?: string;
   };
   config?: HassConfig;
+  connected?: boolean;
   callWS?: <T = unknown>(msg: { type: string; [key: string]: unknown }) => Promise<T>;
   callService?: (
     domain: string,

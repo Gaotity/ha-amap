@@ -381,6 +381,38 @@ class WebsocketPayloadTests(unittest.TestCase):
     def test_payload_unconfigured(self) -> None:
         self.assertEqual(websocket.build_frontend_config_payload(None), {"configured": False})
 
+    def test_ws_get_config_falls_back_to_config_entries(self) -> None:
+        entry = _FakeEntry(
+            data={const.CONF_AMAP_KEY: "entry-key", const.CONF_SECURITY_JS_CODE: "entry-scode"},
+            options={const.CONF_USE_PROXY: True, const.CONF_SIDEBAR_TITLE: "Fallback Map"},
+        )
+
+        class _EntriesWithLookup:
+            def async_entries(self, domain: str) -> list[_FakeEntry]:
+                return [entry] if domain == const.DOMAIN else []
+
+        class _FakeConn:
+            def __init__(self) -> None:
+                self.results: list[tuple[int, dict[str, object]]] = []
+
+            def send_result(self, msg_id: int, payload: dict[str, object]) -> None:
+                self.results.append((msg_id, payload))
+
+        hass = _FakeHass()
+        hass.data[const.DOMAIN] = {}
+        hass.config_entries = _EntriesWithLookup()
+        conn = _FakeConn()
+
+        websocket.ws_get_config(hass, conn, {"id": 7, "type": "ha_amap/config"})
+        self.assertEqual(len(conn.results), 1)
+        msg_id, payload = conn.results[0]
+        self.assertEqual(msg_id, 7)
+        self.assertTrue(payload["configured"])
+        self.assertEqual(payload[const.CONF_AMAP_KEY], "entry-key")
+        self.assertEqual(payload[const.CONF_SECURITY_JS_CODE], "")
+        self.assertEqual(payload["service_host"], "/_AMapService")
+        self.assertEqual(payload[const.CONF_SIDEBAR_TITLE], "Fallback Map")
+
 
 class ConfigFlowProbeTests(unittest.TestCase):
     def test_classify_probe_responses(self) -> None:

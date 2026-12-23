@@ -382,7 +382,7 @@ export class AmapMapRenderer {
   private _zbm: Array<{ el: HTMLElement; lng: number; lat: number; pri: number; sel: boolean; occStack: boolean; occ: boolean }> = [];
   private _mEls: Array<{ el: HTMLElement; lng: number; lat: number; kind: "zone" | "stack" | "entity"; zItem?: { occ: boolean }; sig: string }> = [];
   private _pmEl: { el: HTMLElement; lng: number; lat: number; sig: string } | null = null;
-  private _pbOn = false;
+  private _po = false;
   private _pbPt: [number, number] | null = null;
   private _cl: AMapMarkerCluster | null = null;
   private _cp: Array<[number, number]> = [];
@@ -475,10 +475,10 @@ export class AmapMapRenderer {
   }
 
   setPlaybackActive(playing: boolean): void {
-    if (this._pbOn === playing) return;
-    this._pbOn = playing;
+    if (this._po === playing) return;
+    this._po = playing;
     this._tl.setPlaybackActive(playing);
-    this._syncOverlayFade();
+    this._sf();
   }
 
   setActiveTrackLeg(primaryLegIndex: number | null): void {
@@ -488,15 +488,15 @@ export class AmapMapRenderer {
   setPlaybackPoint(sample: PlaybackSample | null, options?: PlaybackMarkerOptions): void {
     this._pbPt = sample ? [sample.gcjLng, sample.gcjLat] : null;
     this._tl.setPlaybackSample(this._am, this._mp, sample, options);
-    this._syncOverlayFade();
+    this._sf();
   }
 
   clearTrack(): void {
-    this._pbOn = false;
+    this._po = false;
     this._pbPt = null;
     this._tl.clear(this._mp);
     this.clearZoneDraft();
-    this._syncOverlayFade();
+    this._sf();
   }
 
   setPickedPlace(place: { name: string; gcjLng: number; gcjLat: number } | null, isDark: boolean): void {
@@ -526,7 +526,7 @@ export class AmapMapRenderer {
     this._mp.add(marker);
     this._pm = marker;
     this._pmEl = { el, lng: place.gcjLng, lat: place.gcjLat, sig: "" };
-    this._syncOverlayFade();
+    this._sf();
   }
 
   async init(options: AmapRendererInitOptions): Promise<boolean> {
@@ -1023,8 +1023,8 @@ export class AmapMapRenderer {
     this._mEls = [];
   }
 
-  private _syncOverlayFade(): void {
-    const pbFactor = this._pbOn ? 0.28 : this._pbPt ? 0.58 : 1;
+  private _sf(): void {
+    const pbFactor = this._po ? 0.28 : this._pbPt ? 0.58 : 1;
     for (const entry of this._zc) {
       const eff = Math.round(entry.zFade * pbFactor * 1000) / 1000;
       if (Math.abs(eff - entry.applied) >= 0.004) {
@@ -1076,7 +1076,7 @@ export class AmapMapRenderer {
       if (occluded) {
         op = "0";
         pe = "none";
-      } else if (this._pbOn) {
+      } else if (this._po) {
         const d = pbPx && proj
           ? (() => {
               const mp = proj(item.lng, item.lat);
@@ -1131,7 +1131,7 @@ export class AmapMapRenderer {
       return;
     }
     // Skip expensive collision checks during tiny sub-step playback zoom updates.
-    if (throttle && this._pbOn && Number.isFinite(this._lsz) && Math.abs(zoom - this._lsz) < 0.04) {
+    if (throttle && this._po && Number.isFinite(this._lsz) && Math.abs(zoom - this._lsz) < 0.04) {
       return;
     }
     this._lsz = zoom;
@@ -1174,7 +1174,7 @@ export class AmapMapRenderer {
       }
       this._zb = visibleCenters;
     }
-    this._syncOverlayFade();
+    this._sf();
     this._tl.syncZoneClearance(map, this._zb);
   }
 
@@ -1451,7 +1451,7 @@ export class AmapMapRenderer {
           context.marker.setContent(content);
           context.marker.setExtData?.(entity.entityId);
           this._mEls.push({ el: content, lng: entity.gcjLng!, lat: entity.gcjLat!, kind: "entity", sig: "" });
-          if (this._pbOn || this._pbPt !== null) this._syncOverlayFade();
+          if (this._po || this._pbPt !== null) this._sf();
         },
         renderClusterMarker: (context) => {
           const bubble = buildClusterBubbleContent(context.count, isDark);
@@ -1464,7 +1464,7 @@ export class AmapMapRenderer {
           });
           context.marker.setContent(bubble);
           this._mEls.push({ el: bubble, lng: pos.getLng(), lat: pos.getLat(), kind: "entity", sig: "" });
-          if (this._pbOn || this._pbPt !== null) this._syncOverlayFade();
+          if (this._po || this._pbPt !== null) this._sf();
         }
       });
     }
@@ -1752,7 +1752,7 @@ export class AmapMapRenderer {
     this._zbm = [];
     this._mEls = [];
     this._pmEl = null;
-    this._pbOn = false;
+    this._po = false;
     this._pbPt = null;
     this._cl = null;
     this._cp = [];

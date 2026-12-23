@@ -8,6 +8,8 @@ function collapseCssText(text: string): string {
     .replace(/\s+/g, " ")
     .replace(/\s*([{;}])\s*/g, "$1")
     .replace(/([:,])\s+/g, "$1")
+    .replace(/\s*!important/g, "!important")
+    .replace(/\s*>\s*/g, ">")
     .replace(/;}/g, "}")
     .replace(/\b0\.(\d)/g, ".$1")
     .replace(/#([0-9a-fA-F])\1([0-9a-fA-F])\2([0-9a-fA-F])\3\b/g, "#$1$2$3");

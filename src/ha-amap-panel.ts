@@ -163,61 +163,101 @@ export class HaAmapPanel extends LitElement {
   route?: unknown;
   panel?: HaPanelInfo;
 
-  private _hass?: HomeAssistant;
+  private _hs?: HomeAssistant;
   private _cfg: HaAmapCardConfig | null = null;
   private _title = "";
   private _loading = true;
   private _err: string | null = null;
-  private _loadedKey = "";
+  private _lk = "";
   private _seq = 0;
+  private _wd = false;
+  private _ws = false;
+  private _qp = false;
 
   get hass(): HomeAssistant | undefined {
-    return this._hass;
+    return this._hs;
+  }
+
+  private _nk(): string {
+    return `${this.panel?.config?.entry_id ?? ""}:${this.panel?.config?.version ?? ""}`;
+  }
+
+  private _ml(): void {
+    if (!this._hs?.callWS || this._hs.connected === false) {
+      return;
+    }
+    const nextKey = this._nk();
+    if (this._lk !== nextKey || (!this._cfg && !this._loading && !this._err)) {
+      void this._ld(nextKey);
+    }
+  }
+
+  private _sl(): void {
+    if (!this._hs?.callWS || this._hs.connected === false) {
+      if (!this._cfg && !this._err) {
+        this._loading = true;
+      }
+      return;
+    }
+    // Wait one microtask when hass is set before panel so only one WebSocket call runs.
+    if (!this.panel && !this._qp) {
+      this._qp = true;
+      queueMicrotask(() => {
+        this._qp = false;
+        if (this.isConnected) {
+          this._ml();
+        }
+      });
+      return;
+    }
+    this._ml();
   }
 
   set hass(value: HomeAssistant | undefined) {
-    this._hass = value;
+    const reconnected = this._wd && value?.connected !== false;
+    const started = this._ws && value?.config?.state === "RUNNING";
+    this._wd = value?.connected === false;
+    this._ws = Boolean(value?.config?.state && value.config.state !== "RUNNING");
+    this._hs = value;
     const card = this.renderRoot?.querySelector("ha-amap-card") as HaAmapCard | null;
     if (card && value) {
       card.hass = value;
     }
-    const nextKey = `${this.panel?.config?.entry_id ?? ""}:${this.panel?.config?.version ?? ""}`;
-    if (value?.callWS && (this._loadedKey !== nextKey || (!this._cfg && !this._loading && !this._err))) {
-      void this._loadConfig(nextKey);
+    if ((reconnected || started) && (!this._cfg || this._err)) {
+      this._err = null;
+      this._lk = "";
     }
+    this._sl();
   }
 
   protected updated(changed: Map<string, unknown>): void {
-    if (changed.has("panel") && this._hass?.callWS) {
-      const nextKey = `${this.panel?.config?.entry_id ?? ""}:${this.panel?.config?.version ?? ""}`;
-      if (this._loadedKey !== nextKey) {
-        void this._loadConfig(nextKey);
-      }
+    if (changed.has("panel")) {
+      this._ml();
     }
     if (changed.has("_cfg")) {
       const card = this.renderRoot?.querySelector("ha-amap-card") as HaAmapCard | null;
       if (card && this._cfg) {
         card.setConfig(this._cfg);
-        if (this._hass) {
-          card.hass = this._hass;
+        if (this._hs) {
+          card.hass = this._hs;
         }
       }
-    } else if (changed.has("hass") && this._hass) {
+    } else if (changed.has("hass") && this._hs) {
       const card = this.renderRoot?.querySelector("ha-amap-card") as HaAmapCard | null;
       if (card) {
-        card.hass = this._hass;
+        card.hass = this._hs;
       }
     }
   }
 
-  private async _loadConfig(loadKey: string): Promise<void> {
+  private async _ld(loadKey: string): Promise<void> {
     const seq = ++this._seq;
-    this._loadedKey = loadKey;
+    this._lk = loadKey;
     this._loading = true;
     this._err = null;
 
     const payload: HaAmapIntegrationConfig | null = await fetchIntegrationConfig(
-      this._hass,
+      this._hs,
       true,
     );
     if (!this.isConnected && seq !== this._seq) {
@@ -245,19 +285,19 @@ export class HaAmapPanel extends LitElement {
     this._cfg = merged;
   }
 
-  private _onToggleMenu(): void {
+  private _tm(): void {
     this.dispatchEvent(
       new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true }),
     );
   }
 
-  private _onOpenSettings(): void {
+  private _os(): void {
     navigateTo("/config/integrations/integration/ha_amap");
   }
 
   protected render() {
     const title = this.panel?.config?.title || this.panel?.title || this._title || "地图 · 高德";
-    const isAdmin = Boolean(this._hass?.user?.is_admin);
+    const isAdmin = Boolean(this._hs?.user?.is_admin);
     const hasHaMenuBtn =
       typeof customElements !== "undefined" && Boolean(customElements.get("ha-menu-button"));
 
@@ -265,7 +305,7 @@ export class HaAmapPanel extends LitElement {
       <header class="panel-header">
         <div class="header-left">
           ${hasHaMenuBtn
-            ? html`<ha-menu-button .hass=${this._hass} .narrow=${this.narrow}></ha-menu-button>`
+            ? html`<ha-menu-button .hass=${this._hs} .narrow=${this.narrow}></ha-menu-button>`
             : this.narrow
               ? html`
                   <button
@@ -273,7 +313,7 @@ export class HaAmapPanel extends LitElement {
                     class="icon-btn"
                     data-action="toggle-menu"
                     aria-label="菜单"
-                    @click=${this._onToggleMenu}
+                    @click=${this._tm}
                   >
                     ${renderCardIcon("menu", 22)}
                   </button>
@@ -289,7 +329,7 @@ export class HaAmapPanel extends LitElement {
                 data-action="open-settings"
                 aria-label="集成配置"
                 title="集成配置"
-                @click=${this._onOpenSettings}
+                @click=${this._os}
               >
                 ${renderCardIcon("settings", 20)}
               </button>
@@ -313,18 +353,32 @@ export class HaAmapPanel extends LitElement {
                   <div class="state-card">
                     <h4 class="state-title">${title}暂不可用</h4>
                     <p class="state-desc">${this._err ?? "请检查 HA AMap 集成配置。"}</p>
-                    ${isAdmin
-                      ? html`
-                          <button
-                            type="button"
-                            class="state-btn"
-                            data-action="open-settings"
-                            @click=${this._onOpenSettings}
-                          >
-                            前往集成配置
-                          </button>
-                        `
-                      : nothing}
+                    <div style="display:flex;gap:8px">
+                      <button
+                        type="button"
+                        class="state-btn"
+                        data-action="retry-load"
+                        @click=${() => {
+                          this._err = null;
+                          this._lk = "";
+                          this._ml();
+                        }}
+                      >
+                        重试
+                      </button>
+                      ${isAdmin
+                        ? html`
+                            <button
+                              type="button"
+                              class="state-btn"
+                              data-action="open-settings"
+                              @click=${this._os}
+                            >
+                              前往集成配置
+                            </button>
+                          `
+                        : nothing}
+                    </div>
                   </div>
                 </div>
               `}

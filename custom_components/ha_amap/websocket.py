@@ -173,4 +173,10 @@ def ws_get_config(
 ) -> None:
     """Return the active HA AMap frontend configuration."""
     data = hass.data.get(DOMAIN, {})
-    connection.send_result(msg["id"], build_frontend_config_payload(data.get("config")))
+    cfg = data.get("config")
+    if not cfg:
+        entries = hass.config_entries.async_entries(DOMAIN)
+        if entries:
+            entry = entries[0]
+            cfg = {**entry.data, **entry.options}
+    connection.send_result(msg["id"], build_frontend_config_payload(cfg))
