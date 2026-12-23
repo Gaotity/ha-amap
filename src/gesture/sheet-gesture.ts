@@ -214,134 +214,134 @@ export function evaluateLockDecision(
  * Manages the bottom-sheet gesture state machine without changing mode during active scroll.
  */
 export class SheetGestureMachine {
-  private _state: GestureState = "IDLE";
-  private _detent: SheetDetent = "half";
-  private _detents: DetentOffsets = { full: 12, half: 400, collapsed: 720 };
-  private _dimension = 800;
-  private _currentOffset = 400;
+  private _s: GestureState = "IDLE";
+  private _d: SheetDetent = "half";
+  private _ds: DetentOffsets = { full: 12, half: 400, collapsed: 720 };
+  private _dm = 800;
+  private _co = 400;
 
-  private _startX = 0;
-  private _startY = 0;
-  private _startOffset = 400;
-  private _startScrollTop = 0;
-  private _fromHandle = false;
-  private _samples: PointerSample[] = [];
+  private _sx = 0;
+  private _sy = 0;
+  private _so = 400;
+  private _st = 0;
+  private _fh = false;
+  private _sp: PointerSample[] = [];
 
   get state(): GestureState {
-    return this._state;
+    return this._s;
   }
 
   get detent(): SheetDetent {
-    return this._detent;
+    return this._d;
   }
 
   get currentOffset(): number {
-    return this._currentOffset;
+    return this._co;
   }
 
   get detents(): DetentOffsets {
-    return this._detents;
+    return this._ds;
   }
 
   setDetentLayout(detents: DetentOffsets, dimension: number): void {
-    this._detents = { ...detents };
-    this._dimension = Math.max(1, dimension);
-    if (this._state === "IDLE") {
-      this._currentOffset = this._detents[this._detent];
+    this._ds = { ...detents };
+    this._dm = Math.max(1, dimension);
+    if (this._s === "IDLE") {
+      this._co = this._ds[this._d];
     }
   }
 
   syncDetent(detent: SheetDetent): void {
-    this._detent = detent;
-    this._currentOffset = this._detents[detent];
+    this._d = detent;
+    this._co = this._ds[detent];
   }
 
   start(params: GestureStartParams): GestureState {
-    this._state = "PENDING";
-    this._detent = params.detent;
-    this._startX = params.clientX;
-    this._startY = params.clientY;
-    this._startOffset = params.startOffset;
-    this._currentOffset = params.startOffset;
-    this._startScrollTop = params.scrollTop;
-    this._fromHandle = params.fromHandle;
-    this._samples = [{ y: params.clientY, t: params.timeStamp }];
-    return this._state;
+    this._s = "PENDING";
+    this._d = params.detent;
+    this._sx = params.clientX;
+    this._sy = params.clientY;
+    this._so = params.startOffset;
+    this._co = params.startOffset;
+    this._st = params.scrollTop;
+    this._fh = params.fromHandle;
+    this._sp = [{ y: params.clientY, t: params.timeStamp }];
+    return this._s;
   }
 
   move(params: GestureMoveParams): GestureMoveResult {
-    if (this._state === "IDLE" || this._state === "SETTLING") {
-      return { state: this._state, justLockedToDrag: false, offset: null };
+    if (this._s === "IDLE" || this._s === "SETTLING") {
+      return { state: this._s, justLockedToDrag: false, offset: null };
     }
 
-    const dx = params.clientX - this._startX;
-    const dy = params.clientY - this._startY;
+    const dx = params.clientX - this._sx;
+    const dy = params.clientY - this._sy;
 
-    if (this._state === "PENDING") {
+    if (this._s === "PENDING") {
       const decision = evaluateLockDecision({
         dx,
         dy,
-        fromHandle: this._fromHandle,
-        detent: this._detent,
-        scrollTop: params.scrollTop ?? this._startScrollTop,
+        fromHandle: this._fh,
+        detent: this._d,
+        scrollTop: params.scrollTop ?? this._st,
       });
 
       if (decision === "PENDING") {
         return { state: "PENDING", justLockedToDrag: false, offset: null };
       }
 
-      this._state = decision;
+      this._s = decision;
 
       if (decision === "DRAGGING_SHEET") {
-        this._recordSample(params.clientY, params.timeStamp);
-        this._currentOffset = applySheetBounds(
-          this._startOffset + dy,
-          this._detents.full,
-          this._detents.collapsed,
-          this._dimension,
+        this._rs(params.clientY, params.timeStamp);
+        this._co = applySheetBounds(
+          this._so + dy,
+          this._ds.full,
+          this._ds.collapsed,
+          this._dm,
         );
         return {
           state: "DRAGGING_SHEET",
           justLockedToDrag: true,
-          offset: this._currentOffset,
+          offset: this._co,
         };
       }
 
       return { state: decision, justLockedToDrag: false, offset: null };
     }
 
-    if (this._state === "DRAGGING_SHEET") {
-      this._recordSample(params.clientY, params.timeStamp);
-      this._currentOffset = applySheetBounds(
-        this._startOffset + dy,
-        this._detents.full,
-        this._detents.collapsed,
-        this._dimension,
+    if (this._s === "DRAGGING_SHEET") {
+      this._rs(params.clientY, params.timeStamp);
+      this._co = applySheetBounds(
+        this._so + dy,
+        this._ds.full,
+        this._ds.collapsed,
+        this._dm,
       );
       return {
         state: "DRAGGING_SHEET",
         justLockedToDrag: false,
-        offset: this._currentOffset,
+        offset: this._co,
       };
     }
 
     // Keep SCROLLING_CONTENT and YIELDED states locked until pointer release or cancel.
-    return { state: this._state, justLockedToDrag: false, offset: null };
+    return { state: this._s, justLockedToDrag: false, offset: null };
   }
 
   end(params: GestureEndParams): GestureEndResult {
-    if (this._state === "IDLE" || this._state === "SETTLING") {
+    if (this._s === "IDLE" || this._s === "SETTLING") {
       return {
-        state: this._state,
+        state: this._s,
         snapDetent: null,
         velocity: 0,
         wasTap: false,
       };
     }
 
-    if (this._state === "PENDING") {
-      this._state = "IDLE";
-      this._samples = [];
+    if (this._s === "PENDING") {
+      this._s = "IDLE";
+      this._sp = [];
       return {
         state: "IDLE",
         snapDetent: null,
@@ -350,9 +350,9 @@ export class SheetGestureMachine {
       };
     }
 
-    if (this._state === "SCROLLING_CONTENT" || this._state === "YIELDED") {
-      this._state = "IDLE";
-      this._samples = [];
+    if (this._s === "SCROLLING_CONTENT" || this._s === "YIELDED") {
+      this._s = "IDLE";
+      this._sp = [];
       return {
         state: "IDLE",
         snapDetent: null,
@@ -361,12 +361,12 @@ export class SheetGestureMachine {
       };
     }
 
-    const velocity = computeVelocity(this._samples, params.timeStamp);
-    const snapDetent = projectSnap(this._currentOffset, velocity, this._detents);
-    this._state = "SETTLING";
-    this._detent = snapDetent;
-    this._currentOffset = this._detents[snapDetent];
-    this._samples = [];
+    const velocity = computeVelocity(this._sp, params.timeStamp);
+    const snapDetent = projectSnap(this._co, velocity, this._ds);
+    this._s = "SETTLING";
+    this._d = snapDetent;
+    this._co = this._ds[snapDetent];
+    this._sp = [];
 
     return {
       state: "SETTLING",
@@ -377,22 +377,22 @@ export class SheetGestureMachine {
   }
 
   finishSettle(): GestureState {
-    if (this._state === "SETTLING") {
-      this._state = "IDLE";
+    if (this._s === "SETTLING") {
+      this._s = "IDLE";
     }
-    return this._state;
+    return this._s;
   }
 
   reset(): void {
-    this._state = "IDLE";
-    this._samples = [];
+    this._s = "IDLE";
+    this._sp = [];
   }
 
-  private _recordSample(y: number, t: number): void {
-    this._samples.push({ y, t });
+  private _rs(y: number, t: number): void {
+    this._sp.push({ y, t });
     const pruneBefore = t - VELOCITY_WINDOW_MS * 3;
-    while (this._samples.length > 2 && this._samples[0]!.t < pruneBefore) {
-      this._samples.shift();
+    while (this._sp.length > 2 && this._sp[0]!.t < pruneBefore) {
+      this._sp.shift();
     }
   }
 }

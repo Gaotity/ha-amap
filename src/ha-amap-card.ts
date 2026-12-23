@@ -242,7 +242,7 @@ export class HaAmapCard extends LitElement {
   private _pbPz = false;
   private _pbZm = 12;
   private _pTz: number | undefined = undefined;
-  private _usrZm = false;
+  private _uz = false;
   private _skReq: { seq: number; timestampMs: number } | null = null;
   private _skSeq = 0;
   private _ancCnt = 0;
@@ -263,7 +263,7 @@ export class HaAmapCard extends LitElement {
   private _pp: PoiItem | null = null;
   private _lpn = "";
 
-  private _hass?: HomeAssistant;
+  private _hs?: HomeAssistant;
   private _lh: HTMLElement | null = null;
   private _ro?: ResizeObserver;
   private _rn: AmapMapRenderer;
@@ -279,6 +279,7 @@ export class HaAmapCard extends LitElement {
   private _aks = "";
   private _iif: Promise<void> | null = null;
   private _rtm?: number;
+  private _wo = false;
   private _hSeq = 0;
   private _gSeq = 0;
   private _gKeys = new Map<string, string>();
@@ -295,10 +296,10 @@ export class HaAmapCard extends LitElement {
           this._ss.syncNow();
           this._me = null;
           this._clr = false;
-          this._renMap();
+          this._rm();
           this._aFit(true);
           if (this._sel && this._hp.length >= 2 && this._snap.allById.get(this._sel)?.domain !== "zone") {
-            this._updTrack(false);
+            this._ut(false);
             if (this._cfg.enable_road_snap && !this._sl && this._rl.length > 0 && !this._rsLd) {
               void this._rsRun(this._sel, this._hSeq);
             }
@@ -323,7 +324,7 @@ export class HaAmapCard extends LitElement {
           this._pFl();
         },
         onUserZoom: () => {
-          this._usrZm = true;
+          this._uz = true;
         },
         onTrackAnchorClick: (pt) => {
           this._skReq = { seq: ++this._skSeq, timestampMs: pt.timestampMs };
@@ -340,24 +341,36 @@ export class HaAmapCard extends LitElement {
   }
 
   get hass(): HomeAssistant | undefined {
-    return this._hass;
+    return this._hs;
   }
 
   set hass(value: HomeAssistant | undefined) {
-    this._hass = value;
+    const reconnected = this._wo && value?.connected !== false;
+    this._wo = value?.connected === false;
+    this._hs = value;
     const nextDark = this._isDk(value);
     const themeChanged = nextDark !== this._dk;
     this._dk = nextDark;
 
     this._refEnt();
 
-    if (!this._rc.amap_key && !this._if && !this._il && value?.callWS) {
+    if (!this._rc.amap_key && !this._if && !this._il && value?.callWS && value.connected !== false) {
       void this._hyd(value);
+    }
+
+    if (reconnected) {
+      if (!this._rc.amap_key && !this._cfg.amap_key && !this._il && value?.callWS) {
+        this._if = false;
+        void this._hyd(value);
+      }
+      if (!this._rn.isInitialized() && this._ci() && this._cs.state !== "OPEN") {
+        void this._im("online");
+      }
     }
 
     if (themeChanged) {
       this._thm();
-      this._renMap();
+      this._rm();
       this._trkRef();
     }
     this._sync();
@@ -380,6 +393,7 @@ export class HaAmapCard extends LitElement {
       this._apCfg(normalizeConfig(mergeIntegrationWithCardConfig(cfg, this._rc)));
     } finally {
       this._il = false;
+      this.requestUpdate();
     }
   }
 
@@ -398,7 +412,7 @@ export class HaAmapCard extends LitElement {
     this._cl = resolved.cluster_markers;
     this._vm = resolved.view_mode;
     this._hrs = resolved.hours_to_show;
-    this._dk = this._isDk(this._hass);
+    this._dk = this._isDk(this._hs);
     this._aks = nextKeySignature;
     this._geo.configure({ dailyCap: resolved.geocoder_daily_cap });
     this._rs.configure({ dailyCap: resolved.road_snap_daily_cap });
@@ -410,8 +424,8 @@ export class HaAmapCard extends LitElement {
       this._tCf = null;
       if (this._rl.length > 0) {
         this._hp = reassembleTrackPoints(this._rl, this._rp);
-        this._syncPbToTrack();
-        this._updTrack(false);
+        this._sp();
+        this._ut(false);
       }
     }
 
@@ -428,31 +442,31 @@ export class HaAmapCard extends LitElement {
     this._sync();
 
     if (this._hrs <= 0) {
-      this._clrHist();
+      this._clh();
     } else if (
       this._sel &&
       (prevHours !== resolved.hours_to_show || prevEntitiesSig !== JSON.stringify(resolved.entities))
     ) {
-      void this._loadHist(this._sel);
+      void this._lh2(this._sel);
     }
 
     if (!resolved.amap_key) {
-      this._clrHist();
+      this._clh();
       if (this._rn.isInitialized()) {
         this._rn.destroy();
       }
       return;
     }
 
-    if (this.isConnected && prevKeySignature !== nextKeySignature && this._canInit()) {
+    if (this.isConnected && prevKeySignature !== nextKeySignature && this._ci()) {
       if (this._rn.isInitialized()) this._rn.destroy();
       this._nif = true;
-      void this._initMap("mount");
+      void this._im("mount");
     } else if (this._rn.isInitialized()) {
       this._thm();
       this._rn.setLayers(this._ly);
       this._rn.getMap()?.setPitch?.(this._vm === "3D" ? 45 : 0, false, 250);
-      this._renMap();
+      this._rm();
     } else if (this._iif) {
       this._thm();
       this._rn.setLayers(this._ly);
@@ -476,8 +490,8 @@ export class HaAmapCard extends LitElement {
     this._startRo();
     this._sync();
 
-    if (this._canInit() && !this._rn.isInitialized()) {
-      void this._initMap("mount");
+    if (this._ci() && !this._rn.isInitialized()) {
+      void this._im("mount");
     }
   }
 
@@ -488,7 +502,7 @@ export class HaAmapCard extends LitElement {
     window.removeEventListener("online", this._onOn);
     document.removeEventListener("visibilitychange", this._onVis);
     this._clrRt();
-    this._clrHist();
+    this._clh();
     this._gSeq += 1;
     this._geo.clearPending();
     this._psSeq += 1;
@@ -540,7 +554,7 @@ export class HaAmapCard extends LitElement {
     return {
       enableGeocoder: this._cfg.enable_geocoder,
       enableZoneEdit: this._cfg.enable_zone_edit,
-      isAdmin: Boolean(this._hass?.user?.is_admin),
+      isAdmin: Boolean(this._hs?.user?.is_admin),
       enableRoadSnap: this._cfg.enable_road_snap,
     };
   }
@@ -573,16 +587,16 @@ export class HaAmapCard extends LitElement {
   }
 
   private _onOn = (): void => {
-    if (this._cs.state !== "OPEN" && !this._rn.isInitialized() && this._canInit()) {
-      void this._initMap("online");
+    if (this._cs.state !== "OPEN" && !this._rn.isInitialized() && this._ci()) {
+      void this._im("online");
     }
   };
 
   private _onVis = (): void => {
     if (document.visibilityState !== "visible") return;
-    if (this._cs.state !== "OPEN" && (this._clr || !this._rn.isInitialized()) && this._canInit()) {
+    if (this._cs.state !== "OPEN" && (this._clr || !this._rn.isInitialized()) && this._ci()) {
       this._clr = false;
-      void this._initMap("visibility");
+      void this._im("visibility");
     }
   };
 
@@ -622,8 +636,8 @@ export class HaAmapCard extends LitElement {
       return;
     }
 
-    if (this._cfg.amap_key && mapInitCircuitBreaker.getState() !== "OPEN") {
-      void this._initMap(wasZero ? "resize" : "mount");
+    if (this._ci() && mapInitCircuitBreaker.getState() !== "OPEN") {
+      void this._im(wasZero ? "resize" : "mount");
     }
   }
 
@@ -700,12 +714,12 @@ export class HaAmapCard extends LitElement {
   }
 
   private _refEnt(): void {
-    if (!this._hass) {
+    if (!this._hs) {
       this._snap = EMPTY_SNAPSHOT;
       return;
     }
 
-    const nextSnapshot = parseEntities(this._hass, this._cfg);
+    const nextSnapshot = parseEntities(this._hs, this._cfg);
     this._snap = nextSnapshot;
 
     if (!nextSnapshot.availableTabs.includes(this._tab)) {
@@ -713,7 +727,7 @@ export class HaAmapCard extends LitElement {
     }
     if (this._sel && !nextSnapshot.allById.has(this._sel)) {
       this._sel = null;
-      this._clrHist();
+      this._clh();
     }
     if (this._pSel && nextSnapshot.allById.has(this._pSel)) {
       const createdId = this._pSel;
@@ -723,14 +737,14 @@ export class HaAmapCard extends LitElement {
     if (this._zd?.entityId && !nextSnapshot.allById.has(this._zd.entityId)) {
       this._cZd(false);
     }
-    if ((!this._hass?.user?.is_admin || !this._cfg.enable_zone_edit) && this._zd) {
+    if ((!this._hs?.user?.is_admin || !this._cfg.enable_zone_edit) && this._zd) {
       this._cZd(false);
     }
 
     const nextSig = buildOverlaySignature(nextSnapshot);
     if (nextSig !== this._los) {
       this._los = nextSig;
-      this._renMap();
+      this._rm();
       if (this._rn.isInitialized()) this._aFit(true);
     }
 
@@ -739,7 +753,7 @@ export class HaAmapCard extends LitElement {
     }
   }
 
-  private _initMap(trigger: InitTrigger): Promise<void> {
+  private _im(trigger: InitTrigger): Promise<void> {
     if (!this._cfg.amap_key || !this._lh) {
       return Promise.resolve();
     }
@@ -788,7 +802,7 @@ export class HaAmapCard extends LitElement {
           if (this._vm === "3D") {
             this._rn.getMap()?.setPitch?.(45, false, 0);
           }
-          this._renMap();
+          this._rm();
           if (this._zd) {
             void this._sZd();
           }
@@ -806,7 +820,7 @@ export class HaAmapCard extends LitElement {
           this._rtm = window.setTimeout(() => {
             this._rtm = undefined;
             if (this.isConnected && mapInitCircuitBreaker.getState() === "CLOSED") {
-              void this._initMap("retry");
+              void this._im("retry");
             }
           }, 80);
         }
@@ -822,7 +836,7 @@ export class HaAmapCard extends LitElement {
     return promise;
   }
 
-  private _renMap(): void {
+  private _rm(): void {
     if (!this._rn.isInitialized()) {
       return;
     }
@@ -866,12 +880,12 @@ export class HaAmapCard extends LitElement {
     }
   }
 
-  private _canInit(): boolean {
-    return Boolean(this._cfg.amap_key && this._cw > 0 && this._ch > 0);
+  private _ci(): boolean {
+    return Boolean(this._cfg.amap_key && this._cw > 0 && this._ch > 0 && this._hs?.connected !== false);
   }
 
   private _canZE(): boolean {
-    return Boolean(this._hass?.user?.is_admin && this._cfg.enable_zone_edit && this._lm !== "compact");
+    return Boolean(this._hs?.user?.is_admin && this._cfg.enable_zone_edit && this._lm !== "compact");
   }
 
   private _mobHalf(): void {
@@ -891,7 +905,7 @@ export class HaAmapCard extends LitElement {
 
   private _trkRef(): void {
     if (this._sel && this._hp.length >= 2 && this._snap.allById.get(this._sel)?.domain !== "zone") {
-      this._updTrack(false);
+      this._ut(false);
     }
   }
 
@@ -913,7 +927,7 @@ export class HaAmapCard extends LitElement {
   }
 
   private _pPts(): Array<[number, number]> {
-    const legs = this._aLegs();
+    const legs = this._al();
     let leg = this._fLeg !== null ? legs.find((l) => l.index === this._fLeg) : null;
     if (!leg && legs.length > 0) {
       leg =
@@ -941,7 +955,7 @@ export class HaAmapCard extends LitElement {
     if (this._zd) this._cZd(false);
     if (this._sbc) this._sbc = false;
     this._mobHalf();
-    this._renMap();
+    this._rm();
     this._sync();
 
     const entity = this._snap.allById.get(entityId);
@@ -949,15 +963,15 @@ export class HaAmapCard extends LitElement {
       this._rn.focusEntity(entity, this._fO());
     }
 
-    void this._loadHist(entityId);
+    void this._lh2(entityId);
   }
 
-  private _aLegs(): HistoryTripLeg[] {
+  private _al(): HistoryTripLeg[] {
     return this._cfg.enable_road_snap && this._sl ? this._sl : this._rl;
   }
 
   private _buildSegs() {
-    const legs = this._aLegs();
+    const legs = this._al();
     return legs.length > 0
       ? buildLegTrackSegments(legs, {
           isDark: this._dk,
@@ -967,8 +981,8 @@ export class HaAmapCard extends LitElement {
       : buildGradientSegments(this._hp, { isDark: this._dk });
   }
 
-  private _visibleAnchors(): TrackAnchorDot[] {
-    const activeLegs = this._aLegs();
+  private _va(): TrackAnchorDot[] {
+    const activeLegs = this._al();
     if (activeLegs.length === 0) {
       return [];
     }
@@ -1019,7 +1033,7 @@ export class HaAmapCard extends LitElement {
 
   private _rbState(): TrackRibbonState {
     return {
-      legs: this._aLegs(),
+      legs: this._al(),
       points: this._hp,
       isDark: this._dk,
       focusedLegIndex: this._fLeg,
@@ -1027,30 +1041,30 @@ export class HaAmapCard extends LitElement {
     };
   }
 
-  private _updTrack(styleOnly: boolean): void {
+  private _ut(styleOnly: boolean): void {
     const segs = this._buildSegs();
     const ribbon = this._rbState();
     if (styleOnly) {
       this._rn.updateTrackStyles(segs, ribbon);
     } else {
-      this._segTs = [...segs.map((s) => s.startMs), ...this._aLegs().flatMap((l) => [l.startMs, l.endMs])];
+      this._segTs = [...segs.map((s) => s.startMs), ...this._al().flatMap((l) => [l.startMs, l.endMs])];
       this._pbBk = this._calcBk(this._pTs);
-      this._actLg = this._activeLegId();
-      const anchors = this._visibleAnchors();
+      this._actLg = this._ai();
+      const anchors = this._va();
       this._ancCnt = anchors.length;
       this._rn.setTrack(segs, anchors, this._dk, ribbon);
     }
   }
 
-  private _activeLegId(): number | null {
-    const legs = this._aLegs();
+  private _ai(): number | null {
+    const legs = this._al();
     if (legs.length === 0 || (this._fLeg === null && this._pTs === null)) {
       return null;
     }
     return legs[resolvePrimaryLegIndex(legs, this._fLeg, this._pTs).primaryIdx]?.index ?? null;
   }
 
-  private _tryExtendOrigin(entityId: string, prior: EntityPriorContext | null): boolean {
+  private _te(entityId: string, prior: EntityPriorContext | null): boolean {
     const entity = this._snap.allById.get(entityId);
     if (!this._hRes || !entity || !prior?.entityEntries?.length) {
       return false;
@@ -1070,12 +1084,12 @@ export class HaAmapCard extends LitElement {
     this._rl = ext.legs;
     this._za = ext.zoneActivity;
     this._hp = reassembleTrackPoints(this._rl, this._rp);
-    this._syncPbToTrack();
-    this._updTrack(false);
+    this._sp();
+    this._ut(false);
     return true;
   }
 
-  private _syncPbToTrack(): void {
+  private _sp(): void {
     if (this._pTs === null || this._hp.length < 2) {
       return;
     }
@@ -1101,7 +1115,7 @@ export class HaAmapCard extends LitElement {
       const entity = this._snap.allById.get(entityId);
       const p =
         priorPromise ??
-        (entity ? this._cm.getPriorContext({ hass: this._hass, entity, nowMs: Date.now() }) : null);
+        (entity ? this._cm.getPriorContext({ hass: this._hs, entity, nowMs: Date.now() }) : null);
       let prior: EntityPriorContext | null = null;
       if (p) {
         let timer: number | undefined;
@@ -1119,7 +1133,7 @@ export class HaAmapCard extends LitElement {
       if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
         return;
       }
-      this._tryExtendOrigin(entityId, prior);
+      this._te(entityId, prior);
       const snapped = await this._rs.snapLegs({
         legs: this._rl,
         enableRoadSnap: true,
@@ -1139,8 +1153,8 @@ export class HaAmapCard extends LitElement {
         const diag = this._rs.getLastDiagnostic();
         this._tCf = summary ?? (diag ? { overallPct: 0, verifiedPct: 0, simulatedPct: 0, historyAssisted: false, fallbackReason: diag } : null);
         this._hp = reassembleTrackPoints(snapped, this._rp);
-        this._syncPbToTrack();
-        this._updTrack(false);
+        this._sp();
+        this._ut(false);
       }
     } finally {
       if (seq === this._hSeq) {
@@ -1149,7 +1163,7 @@ export class HaAmapCard extends LitElement {
     }
   }
 
-  private _clrHist(bumpSeq = true, error: string | null = null): void {
+  private _clh(bumpSeq = true, error: string | null = null): void {
     if (bumpSeq) {
       this._hSeq += 1;
     }
@@ -1173,36 +1187,32 @@ export class HaAmapCard extends LitElement {
     this._pbPl = false;
     this._pbPz = false;
     this._pTz = undefined;
-    this._usrZm = false;
+    this._uz = false;
     this._skReq = null;
     this._ancCnt = 0;
     this._za = [];
     this._rn.clearTrack();
   }
 
-  private async _loadHist(entityId: string): Promise<void> {
+  private async _lh2(entityId: string): Promise<void> {
     const seq = ++this._hSeq;
     const entity = this._snap.allById.get(entityId);
-    if (!entity || this._hrs <= 0 || !this._hass?.callWS) {
-      this._clrHist(false);
+    if (!entity || this._hrs <= 0 || !this._hs?.callWS) {
+      this._clh(false);
       return;
     }
 
-    this._clrHist(false);
+    this._clh(false);
     this._hl = true;
 
     try {
       const histPromise = fetchEntityHistory({
-        hass: this._hass,
+        hass: this._hs,
         entity,
         zones: this._snap.zones,
         hoursToShow: this._hrs,
         isDark: this._dk,
       });
-      const priorPromise =
-        entity.domain !== "zone"
-          ? this._cm.getPriorContext({ hass: this._hass, entity, nowMs: Date.now() })
-          : null;
       const res = await histPromise;
       if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
         return;
@@ -1216,7 +1226,13 @@ export class HaAmapCard extends LitElement {
       if (entity.domain === "zone") {
         this._rn.clearTrack();
       } else {
-        this._updTrack(false);
+        this._ut(false);
+        // Load prior context only after history returns and only for legs or an off-zone start.
+        const needPrior =
+          res.legs.length > 0 || (res.points.length > 0 && !res.points[0]!.zoneId);
+        const priorPromise = needPrior
+          ? this._cm.getPriorContext({ hass: this._hs, entity, nowMs: Date.now() })
+          : null;
         if (this._cfg.enable_road_snap && res.legs.length > 0 && this._rn.getAmapNamespace()) {
           void this._rsRun(entityId, seq, priorPromise);
         } else if (priorPromise) {
@@ -1225,7 +1241,7 @@ export class HaAmapCard extends LitElement {
               if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
                 return;
               }
-              const extended = this._tryExtendOrigin(entityId, prior);
+              const extended = this._te(entityId, prior);
               if (extended && this._cfg.enable_road_snap && this._rl.length > 0 && this._rn.getAmapNamespace()) {
                 void this._rsRun(entityId, seq, Promise.resolve(prior));
               }
@@ -1237,7 +1253,7 @@ export class HaAmapCard extends LitElement {
       if (seq !== this._hSeq || !this.isConnected || this._sel !== entityId) {
         return;
       }
-      this._clrHist(false, error instanceof Error ? error.message : "历史轨迹加载失败");
+      this._clh(false, error instanceof Error ? error.message : "历史轨迹加载失败");
     }
   }
 
@@ -1248,11 +1264,11 @@ export class HaAmapCard extends LitElement {
     }
     this._hrs = Math.max(0, hours);
     if (this._hrs <= 0) {
-      this._clrHist();
+      this._clh();
       return;
     }
     if (this._sel) {
-      void this._loadHist(this._sel);
+      void this._lh2(this._sel);
     }
   }
 
@@ -1264,8 +1280,8 @@ export class HaAmapCard extends LitElement {
         pts.length ? pts : [init],
         init,
         this._fO(),
-        this._usrZm,
-        this._usrZm ? undefined : targetZoom,
+        this._uz,
+        this._uz ? undefined : targetZoom,
       );
     }
   }
@@ -1289,7 +1305,7 @@ export class HaAmapCard extends LitElement {
       return;
     }
     if (!this._pbFl) {
-      this._usrZm = false;
+      this._uz = false;
       this._pbFl = true;
       this._pbPz = false;
       if (this._pbPl && this._pPt) {
@@ -1316,11 +1332,11 @@ export class HaAmapCard extends LitElement {
       isDark: this._dk,
     });
     const bk = this._calcBk(this._pTs);
-    if (this._aLegs().length > 0 && bk !== this._pbBk) {
+    if (this._al().length > 0 && bk !== this._pbBk) {
       this._pbBk = bk;
-      this._updTrack(true);
+      this._ut(true);
     }
-    const nextLeg = this._activeLegId();
+    const nextLeg = this._ai();
     if (nextLeg !== this._actLg) {
       this._actLg = nextLeg;
       this._rn.setActiveTrackLeg(nextLeg);
@@ -1334,7 +1350,7 @@ export class HaAmapCard extends LitElement {
           ...this._fO(),
           smooth: true,
           frameDtMs: event.detail.frameDtMs,
-          dynamicZoom: this._usrZm ? undefined : event.detail.targetZoom,
+          dynamicZoom: this._uz ? undefined : event.detail.targetZoom,
           trackSwapped: event.detail.trackSwapped,
         },
       );
@@ -1342,7 +1358,7 @@ export class HaAmapCard extends LitElement {
   }
 
   private _onRstFocus(): void {
-    this._usrZm = false;
+    this._uz = false;
     this._rn.setPlaybackActive(false);
     if (this._fLeg === null && this._fKey === null && this._pTs === null) {
       return;
@@ -1353,8 +1369,8 @@ export class HaAmapCard extends LitElement {
     this._pTs = null;
     this._actLg = null;
     this._rn.setActiveTrackLeg(null);
-    if (this._aLegs().length > 0) {
-      this._updTrack(!legChanged);
+    if (this._al().length > 0) {
+      this._ut(!legChanged);
     }
   }
 
@@ -1364,13 +1380,13 @@ export class HaAmapCard extends LitElement {
       return;
     }
     const { item } = event.detail;
-    const legs = this._aLegs();
+    const legs = this._al();
     if (item.zoneId === null && legs.length >= 1) {
       if (this._fKey === item.key) {
         this._fLeg = null;
         this._fKey = null;
         this._pTs = null;
-        this._updTrack(false);
+        this._ut(false);
         return;
       }
       let best: HistoryTripLeg | null = null;
@@ -1386,7 +1402,7 @@ export class HaAmapCard extends LitElement {
         this._fLeg = best.index;
         this._fKey = item.key;
         this._pTs = null;
-        this._updTrack(false);
+        this._ut(false);
         this._rn.fitTrackLeg(best.index, this._fO(this._dt === "tablet" ? 346 : 374));
         return;
       }
@@ -1394,7 +1410,7 @@ export class HaAmapCard extends LitElement {
     if (this._fLeg !== null || this._fKey !== null) {
       this._fLeg = null;
       this._fKey = null;
-      this._updTrack(false);
+      this._ut(false);
     }
     this._rn.focusEntity(
       { ...sel, hasLocation: true, gcjLng: event.detail.gcjLng, gcjLat: event.detail.gcjLat },
@@ -1481,7 +1497,7 @@ export class HaAmapCard extends LitElement {
     this._zcd = false;
     this._rn.clearZoneDraft();
     if (rerender) {
-      this._renMap();
+      this._rm();
     }
   }
 
@@ -1508,7 +1524,7 @@ export class HaAmapCard extends LitElement {
 
   private _psSeq = 0;
 
-  private _clrPs = (): void => {
+  private _cp = (): void => {
     this._psSeq += 1;
     this._ps.clearPending();
     this._psRes = [];
@@ -1527,7 +1543,7 @@ export class HaAmapCard extends LitElement {
     const { query, scope } = event.detail;
     const trimmed = query.trim();
     if (!trimmed) {
-      this._clrPs();
+      this._cp();
       return;
     }
     const seq = ++this._psSeq;
@@ -1555,7 +1571,7 @@ export class HaAmapCard extends LitElement {
 
   private _onPsSel(event: CustomEvent<PlaceSelectDetail>): void {
     const { item, scope } = event.detail;
-    this._clrPs();
+    this._cp();
     if (scope === "global") {
       this._pp = item;
       this._afp = true;
@@ -1594,7 +1610,7 @@ export class HaAmapCard extends LitElement {
   private _zNew(seed?: { gcjLng: number; gcjLat: number; name?: string }): void {
     if (!this._canZE()) return;
     this._clrPp();
-    this._clrPs();
+    this._cp();
     const home = this._snap.zones.find((zone) => zone.entityId === "zone.home" && zone.hasLocation);
     const [gcjLng, gcjLat] = seed
       ? [seed.gcjLng, seed.gcjLat]
@@ -1608,7 +1624,7 @@ export class HaAmapCard extends LitElement {
     this._lpn = seedName;
     this._sel = null;
     this._pSel = null;
-    this._clrHist();
+    this._clh();
     this._ze = null;
     this._zcd = false;
     this._afp = true;
@@ -1626,7 +1642,7 @@ export class HaAmapCard extends LitElement {
       zoneColor: resolveDraftZoneColor(false, "mdi:map-marker"),
     };
     this._mobHalf();
-    this._renMap();
+    this._rm();
     if (seed) {
       this._rn.focusPoint(gcjLng, gcjLat, 16, this._fO(this._dt === "tablet" ? 322 : 338));
     }
@@ -1651,9 +1667,9 @@ export class HaAmapCard extends LitElement {
     }
 
     this._clrPp();
-    this._clrPs();
+    this._cp();
     this._lpn = "";
-    this._clrHist();
+    this._clh();
     this._ze = null;
     this._zcd = false;
     this._afp = true;
@@ -1671,7 +1687,7 @@ export class HaAmapCard extends LitElement {
       passive: isHome ? false : entity.passive,
       zoneColor: entity.zoneColor,
     };
-    this._renMap();
+    this._rm();
     this._rn.focusEntity(entity, { ...this._fO(this._dt === "tablet" ? 322 : 338), zoom: 15 });
     void this._sZd();
   }
@@ -1711,7 +1727,7 @@ export class HaAmapCard extends LitElement {
     this._zs = true;
     this._ze = null;
     try {
-      const result = await saveZoneDraft(this._hass, draft, existing?.rawName);
+      const result = await saveZoneDraft(this._hs, draft, existing?.rawName);
       this._cZd(false);
       if (result.entityId && this._snap.allById.has(result.entityId)) {
         this._sel = result.entityId;
@@ -1719,7 +1735,7 @@ export class HaAmapCard extends LitElement {
         this._pSel = result.entityId;
         this._sel = null;
       }
-      this._renMap();
+      this._rm();
     } catch (error) {
       this._ze = error instanceof Error ? error.message : "保存区域失败。";
     } finally {
@@ -1736,12 +1752,12 @@ export class HaAmapCard extends LitElement {
     this._zs = true;
     this._ze = null;
     try {
-      await deleteStorageZone(this._hass, entityId, existing?.rawName);
+      await deleteStorageZone(this._hs, entityId, existing?.rawName);
       this._cZd(false);
       this._sel = null;
       this._pSel = null;
-      this._clrHist();
-      this._renMap();
+      this._clh();
+      this._rm();
     } catch (error) {
       this._ze = error instanceof Error ? error.message : "删除区域失败。";
       this._zcd = false;
@@ -1754,10 +1770,10 @@ export class HaAmapCard extends LitElement {
     this._tab = event.detail.tab;
     this._sel = null;
     this._pSel = null;
-    this._clrPs();
+    this._cp();
     this._cZd(false);
-    this._clrHist();
-    this._renMap();
+    this._clh();
+    this._rm();
     this._sync();
 
     if (this._cfg.auto_fit && !this._afp) {
@@ -1767,8 +1783,8 @@ export class HaAmapCard extends LitElement {
 
   private _onBack(): void {
     this._sel = null;
-    this._clrHist();
-    this._renMap();
+    this._clh();
+    this._rm();
   }
 
   private _onShH(event: CustomEvent<SheetHeightChangeDetail>): void {
@@ -1805,16 +1821,16 @@ export class HaAmapCard extends LitElement {
     if (this._cl) {
       await this._rn.ensureClusterPluginReady(this._pCtx());
     }
-    this._renMap();
+    this._rm();
   }
 
   private _onFA(): void {
     this._pFl();
-    this._usrZm = false;
+    this._uz = false;
     this._afp = false;
     this._sel = null;
-    this._clrHist();
-    this._renMap();
+    this._clh();
+    this._rm();
     this._fit(false);
   }
 
@@ -1837,7 +1853,7 @@ export class HaAmapCard extends LitElement {
     this._me = null;
     this._nif = true;
     this._sync();
-    void this._initMap("manual");
+    void this._im("manual");
   }
 
   private _mkOv() {
@@ -1859,22 +1875,23 @@ export class HaAmapCard extends LitElement {
   }
 
   protected render() {
-    const missingKey = !this._cfg.amap_key;
+    const hydratingKey = !this._cfg.amap_key && !this._rc.amap_key && (this._il || (!this._if && Boolean(this._hs?.callWS)));
+    const missingKey = !this._cfg.amap_key && !hydratingKey;
     const circuitOpen = this._cs.state === "OPEN";
-    const showControls = !missingKey && !circuitOpen;
+    const showControls = !missingKey && !hydratingKey && !circuitOpen;
     const showOverview = showControls && this._lm !== "compact";
 
     return html`<div class="map-slot-wrap"><slot name="map"></slot></div><div class="overlay-root">${showControls
           ? html`<amap-controls .darkMode=${this._dk} .deviceTier=${this._dt} .clusterEnabled=${this._cl} .layers=${this._ly} .viewMode=${this._vm} @zoom-in=${() => {
-                  this._usrZm = true;
+                  this._uz = true;
                   this._rn.zoomIn();
                 }} @zoom-out=${() => {
-                  this._usrZm = true;
+                  this._uz = true;
                   this._rn.zoomOut();
                 }} @toggle-cluster=${this._onCl} @fit-all=${this._onFA} @layers-change=${this._onLy} @view-mode-change=${this._onVm} ></amap-controls>`
           : nothing} ${showOverview
-          ? html`<amap-overview .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"} .deviceTier=${this._dt} .darkMode=${this._dk} .isPanel=${this._pn} .isAdmin=${Boolean(this._hass?.user?.is_admin)} .snapshot=${this._snap} .activeTab=${this._tab} .selectedEntityId=${this._sel} .sheetDetent=${this._sd} .containerHeight=${this._ch} .navigationProvider=${this._cfg.navigation_provider} .sidebarCollapsed=${this._sbc} .hoursToShow=${this._hrs} .historyLoading=${this._hl} .historyError=${this._he} .historyPoints=${this._hp} .zoneActivity=${this._za} .roadSnapAvailable=${this._cfg.enable_road_snap} .roadSnapLoading=${this._rsLd} .trackConfidence=${this._tCf} .focusedActivityKey=${this._fKey} .followActive=${this._pbFl} .followPaused=${this._pbPz} .seekRequest=${this._skReq} .reportedPointCount=${this._ancCnt} .legCount=${this._aLegs().length} .geocodedAddresses=${this._ga} .geocoderBudgetLocked=${this._gl} .enableZoneEdit=${this._cfg.enable_zone_edit} .zoneDraft=${this._zd} .zoneSaving=${this._zs} .zoneError=${this._ze} .zoneConfirmDelete=${this._zcd} .placeSearchResults=${this._psRes} .placeSearchLoading=${this._psLd} .placeSearchError=${this._psErr} .placeSearchScope=${this._psScope} .placeSearchQuery=${this._psQ} .pickedPlace=${this._pp} @tab-change=${this._onTab} @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
-                  this._selEnt(e.detail.entityId)} @back-to-list=${this._onBack} @sheet-height-change=${this._onShH} @sheet-snap-change=${this._onShS} @sidebar-layout-change=${this._onSbL} @sidebar-collapse-toggle=${this._onSbT} @history-hours-change=${this._onHrs} @timeline-sample=${this._onSample} @timeline-play-state=${this._onPs} @timeline-follow-toggle=${this._onFt} @timeline-focus-point=${this._onFocusPt} @timeline-reset-focus=${this._onRstFocus} @place-search-query=${this._onPsQ} @place-search-clear=${this._clrPs} @place-select=${this._onPsSel} @picked-place-clear=${this._clrPp} @zone-create-at-place=${this._onZcAt} @zone-create-start=${() => this._zNew()} @zone-edit-start=${(e: CustomEvent<{ entityId: string }>) =>
+          ? html`<amap-overview .layoutMode=${this._lm === "desktop" ? "desktop" : "mobile"} .deviceTier=${this._dt} .darkMode=${this._dk} .isPanel=${this._pn} .isAdmin=${Boolean(this._hs?.user?.is_admin)} .snapshot=${this._snap} .activeTab=${this._tab} .selectedEntityId=${this._sel} .sheetDetent=${this._sd} .containerHeight=${this._ch} .navigationProvider=${this._cfg.navigation_provider} .sidebarCollapsed=${this._sbc} .hoursToShow=${this._hrs} .historyLoading=${this._hl} .historyError=${this._he} .historyPoints=${this._hp} .zoneActivity=${this._za} .roadSnapAvailable=${this._cfg.enable_road_snap} .roadSnapLoading=${this._rsLd} .trackConfidence=${this._tCf} .focusedActivityKey=${this._fKey} .followActive=${this._pbFl} .followPaused=${this._pbPz} .seekRequest=${this._skReq} .reportedPointCount=${this._ancCnt} .legCount=${this._al().length} .geocodedAddresses=${this._ga} .geocoderBudgetLocked=${this._gl} .enableZoneEdit=${this._cfg.enable_zone_edit} .zoneDraft=${this._zd} .zoneSaving=${this._zs} .zoneError=${this._ze} .zoneConfirmDelete=${this._zcd} .placeSearchResults=${this._psRes} .placeSearchLoading=${this._psLd} .placeSearchError=${this._psErr} .placeSearchScope=${this._psScope} .placeSearchQuery=${this._psQ} .pickedPlace=${this._pp} @tab-change=${this._onTab} @select-entity=${(e: CustomEvent<SelectEntityDetail>) =>
+                  this._selEnt(e.detail.entityId)} @back-to-list=${this._onBack} @sheet-height-change=${this._onShH} @sheet-snap-change=${this._onShS} @sidebar-layout-change=${this._onSbL} @sidebar-collapse-toggle=${this._onSbT} @history-hours-change=${this._onHrs} @timeline-sample=${this._onSample} @timeline-play-state=${this._onPs} @timeline-follow-toggle=${this._onFt} @timeline-focus-point=${this._onFocusPt} @timeline-reset-focus=${this._onRstFocus} @place-search-query=${this._onPsQ} @place-search-clear=${this._cp} @place-select=${this._onPsSel} @picked-place-clear=${this._clrPp} @zone-create-at-place=${this._onZcAt} @zone-create-start=${() => this._zNew()} @zone-edit-start=${(e: CustomEvent<{ entityId: string }>) =>
                   this._zEd(e.detail.entityId)} @zone-draft-change=${this._zCh} @zone-cancel=${this._zCn} @zone-save=${this._zSv} @zone-delete-prompt=${() => {
                   this._zcd = true;
                 }} @zone-delete-cancel=${() => {

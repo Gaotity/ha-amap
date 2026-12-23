@@ -655,7 +655,7 @@ export class AmapTrackLayer {
   private _rq = false;
   private _pbOn = false;
 
-  private _syncAnchors(): void {
+  private _sa(): void {
     for (const dot of this._ap) {
       if (dot.occ && !this._pbOn && !this._as) {
         dot.el.style.opacity = "0";
@@ -679,7 +679,7 @@ export class AmapTrackLayer {
       this._cv.style.zIndex = playing ? "135" : "";
       this._cl?.setzIndex?.(playing ? 135 : 65);
     }
-    this._syncAnchors();
+    this._sa();
     if (this._cl && this._zc.length > 0) this._sched();
   }
 
@@ -694,10 +694,10 @@ export class AmapTrackLayer {
         changed = true;
       }
     }
-    if (changed) this._syncAnchors();
+    if (changed) this._sa();
   }
 
-  private _syncDotVis(): void {
+  private _sd(): void {
     if (!this._el) return;
     const s = this._el.style;
     if (this._cl) {
@@ -1031,7 +1031,7 @@ export class AmapTrackLayer {
       && (ribbon.legs.length > 0 || (ribbon.points?.length ?? 0) >= 2),
     );
     if (!amap || !map || !segments.length || (!useCanvas && typeof amap.Polyline !== "function")) {
-      this._syncDotVis();
+      this._sd();
       return;
     }
     this._mp = map;
@@ -1083,7 +1083,7 @@ export class AmapTrackLayer {
       }
       if (this._pl.length) map.add(this._pl);
     }
-    this._syncDotVis();
+    this._sd();
     if (typeof amap.Marker === "function" && anchors && anchors.length > 0) {
       for (const { point, primary, legIndex } of selectAnchorDots(anchors)) {
         const content = buildAnchorDot(point, primary, isDark);
@@ -1120,7 +1120,7 @@ export class AmapTrackLayer {
         this._ap.push({ el: content, lng: point.gcjLng, lat: point.gcjLat, primary, occ: false, legIndex });
       }
       if (this._ac.length) map.add(this._ac);
-      if (this._ap.length) this._syncAnchors();
+      if (this._ap.length) this._sa();
     }
   }
 
@@ -1134,7 +1134,7 @@ export class AmapTrackLayer {
     const hasCtn = typeof map.lngLatToContainer === "function";
     const hasPx = typeof map.lngLatToPixel === "function";
     if (!hasCtn && !hasPx) {
-      this._syncAnchors();
+      this._sa();
       return;
     }
     const z = hasCtn ? 0 : map.getZoom();
@@ -1147,7 +1147,7 @@ export class AmapTrackLayer {
       const dPt = proj(dot.lng, dot.lat);
       dot.occ = zPts.some((zp) => hy(dPt.x - zp.x, dPt.y - zp.y) < 22);
     }
-    this._syncAnchors();
+    this._sa();
   }
 
   updateSegmentStyles(segments: TrackSegment[], ribbon?: TrackRibbonState): void {
@@ -1180,7 +1180,7 @@ export class AmapTrackLayer {
     const prevLat = this._as?.gcjLat ?? null;
     const hadSample = this._as !== null;
     this._as = sample;
-    if (hadSample !== (sample !== null)) this._syncAnchors();
+    if (hadSample !== (sample !== null)) this._sa();
     if (options?.isDark !== undefined) this._dk = options.isDark;
     if (!sample) {
       rmOverlay(map ?? this._mp, this._mk);
@@ -1194,13 +1194,13 @@ export class AmapTrackLayer {
     if (this._mk) {
       this._mk.setPosition([sample.gcjLng, sample.gcjLat]);
       if (this._el && options?.label) this._el.title = options.label;
-      this._syncDotVis();
+      this._sd();
       return;
     }
     const content = buildDot({ ...options, isDark: this._dk });
     map.add((this._mk = new amap.Marker({ position: [sample.gcjLng, sample.gcjLat], content, anchor: "center", zIndex: 180, extData: "track:playback", clickable: false, title: options?.label })));
     this._el = content;
-    this._syncDotVis();
+    this._sd();
   }
 
   clear(map: AMapMap | null): void {

@@ -168,8 +168,8 @@ export class AmapOverview extends LitElement {
   private _sc = false;
   private _gQ = "";
   private _zQ = "";
-  private readonly _debouncedPs = debounce((scope: PoiSearchScope, query: string) => {
-    this._emit("place-search-query", { query, scope } satisfies PoiSearchQueryDetail);
+  private readonly _dp = debounce((scope: PoiSearchScope, query: string) => {
+    this._e("place-search-query", { query, scope } satisfies PoiSearchQueryDetail);
   }, 280);
   private _ciOpen = false;
   private _zSig = "";
@@ -186,7 +186,7 @@ export class AmapOverview extends LitElement {
     super.disconnectedCallback();
     this._so?.disconnect();
     this._so = undefined;
-    this._debouncedPs.cancel();
+    this._dp.cancel();
   }
 
   protected updated(changed: Map<string, unknown>): void {
@@ -240,7 +240,7 @@ export class AmapOverview extends LitElement {
         this._sw = width;
         this._sh = height;
         this._sc = this.sidebarCollapsed;
-        this._emit("sidebar-layout-change", { width, height, collapsed: this.sidebarCollapsed });
+        this._e("sidebar-layout-change", { width, height, collapsed: this.sidebarCollapsed });
       }
     };
 
@@ -266,7 +266,7 @@ export class AmapOverview extends LitElement {
     );
   }
 
-  private _emit(name: string, detail?: unknown): void {
+  private _e(name: string, detail?: unknown): void {
     this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
   }
 
@@ -275,7 +275,7 @@ export class AmapOverview extends LitElement {
       return;
     }
     this._shEl?.snapTo("half", true);
-    this._emit("sheet-snap-change", { detent: "half" });
+    this._e("sheet-snap-change", { detent: "half" });
   }
 
   private _place(entity: ParsedMapEntity): {
@@ -345,7 +345,7 @@ export class AmapOverview extends LitElement {
 
   private _rt(): TemplateResult {
     return html`<div class="tabs-bar"><div class="segmented-track" role="tablist" aria-label="地图概览分类">${this.snapshot.availableTabs.map(
-            (tab) => html`<button type="button" role="tab" class="tab-btn" data-tab=${tab} aria-selected=${String(this.activeTab === tab)} @click=${() => this._emit("tab-change", { tab })} ><span>${TAB_LABELS[tab]}</span><span class="tab-cnt">${this._tCnt(tab)}</span></button>`,
+            (tab) => html`<button type="button" role="tab" class="tab-btn" data-tab=${tab} aria-selected=${String(this.activeTab === tab)} @click=${() => this._e("tab-change", { tab })} ><span>${TAB_LABELS[tab]}</span><span class="tab-cnt">${this._tCnt(tab)}</span></button>`,
           )}</div></div>`;
   }
 
@@ -354,20 +354,20 @@ export class AmapOverview extends LitElement {
     else this._zQ = raw;
     const trimmed = raw.trim();
     if (!trimmed) {
-      this._debouncedPs.cancel();
-      this._emit("place-search-clear");
+      this._dp.cancel();
+      this._e("place-search-clear");
       return;
     }
-    this._debouncedPs(scope, trimmed);
+    this._dp(scope, trimmed);
   }
 
   private _onPsKey(scope: PoiSearchScope, ev: KeyboardEvent): void {
     if (ev.key === "Enter") {
       ev.preventDefault();
-      this._debouncedPs.cancel();
+      this._dp.cancel();
       const val = (ev.target as HTMLInputElement).value.trim();
       if (val) {
-        this._emit("place-search-query", { query: val, scope } satisfies PoiSearchQueryDetail);
+        this._e("place-search-query", { query: val, scope } satisfies PoiSearchQueryDetail);
       }
     } else if (ev.key === "Escape") {
       ev.preventDefault();
@@ -376,27 +376,27 @@ export class AmapOverview extends LitElement {
   }
 
   private _clrPs(scope: PoiSearchScope): void {
-    this._debouncedPs.cancel();
+    this._dp.cancel();
     if (scope === "global") this._gQ = "";
     else this._zQ = "";
-    this._emit("place-search-clear");
+    this._e("place-search-clear");
   }
 
   private _onPsFoc(): void {
     if (this.layoutMode === "mobile" && this.sheetDetent !== "full") {
       this._shEl?.snapTo("full", true);
-      this._emit("sheet-snap-change", { detent: "full" });
+      this._e("sheet-snap-change", { detent: "full" });
     }
   }
 
   private _selPs(scope: PoiSearchScope, item: PoiItem): void {
-    this._debouncedPs.cancel();
+    this._dp.cancel();
     if (scope === "global") this._gQ = "";
     else this._zQ = "";
-    this._emit("place-select", { item, scope } satisfies PlaceSelectDetail);
+    this._e("place-select", { item, scope } satisfies PlaceSelectDetail);
     if (scope === "global" && this.layoutMode === "mobile" && this.sheetDetent !== "half") {
       this._shEl?.snapTo("half", true);
-      this._emit("sheet-snap-change", { detent: "half" });
+      this._e("sheet-snap-change", { detent: "half" });
     }
   }
 
@@ -414,7 +414,7 @@ export class AmapOverview extends LitElement {
       : nothing}</div>`;
     return html`<div class=${scope === "zone" ? "place-search-wrap zone" : "place-search-wrap"}>${scope === "global"
       ? html`<div class="list-toolbar">${searchBox}${canCreateZone
-          ? html`<button type="button" class="zone-create-pill" data-action="zone-create" @click=${() => this._emit("zone-create-start")}>${renderCardIcon("plus", 14)}<span>新建</span></button>`
+          ? html`<button type="button" class="zone-create-pill" data-action="zone-create" @click=${() => this._e("zone-create-start")}>${renderCardIcon("plus", 14)}<span>新建</span></button>`
           : nothing}</div>`
       : searchBox}${showList
       ? html`<div class="place-results" data-place-results=${scope}>${this.placeSearchLoading
@@ -438,7 +438,7 @@ export class AmapOverview extends LitElement {
     const showAmap = this.navigationProvider === "amap" || this.navigationProvider === "both";
     const showApple = this.navigationProvider === "apple" || this.navigationProvider === "both";
     const canCreate = this.isAdmin && this.enableZoneEdit;
-    return html`<div class="picked-card" data-picked-place-card><div class="picked-head"><div class="picked-text"><div class="picked-title">${item.name}</div>${sub ? html`<div class="picked-sub">${sub}</div>` : nothing}</div><button type="button" class="place-search-clear" data-action="picked-place-clear" aria-label="清除选点" title="清除选点" @click=${() => this._emit("picked-place-clear")}>${renderCardIcon("close", 15)}</button></div><div class="picked-actions">${showAmap ? html`<a class="nav-btn amap" data-nav="amap" href=${selectAmapUrlForPlatform(targets)} target="_blank" rel="noopener noreferrer">${renderCardIcon("navigation", 14)}<span>高德</span></a>` : nothing}${showApple ? html`<a class="nav-btn apple" data-nav="apple" href=${targets.appleMapsUrl} target="_blank" rel="noopener noreferrer">${renderCardIcon("pin", 14)}<span>Apple</span></a>` : nothing}${canCreate ? html`<button type="button" class="zone-action-btn solid" data-action="zone-create-at-place" @click=${() => this._emit("zone-create-at-place", { item })}>${renderCardIcon("plus", 14)}<span>在此新建围栏</span></button>` : nothing}</div></div>`;
+    return html`<div class="picked-card" data-picked-place-card><div class="picked-head"><div class="picked-text"><div class="picked-title">${item.name}</div>${sub ? html`<div class="picked-sub">${sub}</div>` : nothing}</div><button type="button" class="place-search-clear" data-action="picked-place-clear" aria-label="清除选点" title="清除选点" @click=${() => this._e("picked-place-clear")}>${renderCardIcon("close", 15)}</button></div><div class="picked-actions">${showAmap ? html`<a class="nav-btn amap" data-nav="amap" href=${selectAmapUrlForPlatform(targets)} target="_blank" rel="noopener noreferrer">${renderCardIcon("navigation", 14)}<span>高德</span></a>` : nothing}${showApple ? html`<a class="nav-btn apple" data-nav="apple" href=${targets.appleMapsUrl} target="_blank" rel="noopener noreferrer">${renderCardIcon("pin", 14)}<span>Apple</span></a>` : nothing}${canCreate ? html`<button type="button" class="zone-action-btn solid" data-action="zone-create-at-place" @click=${() => this._e("zone-create-at-place", { item })}>${renderCardIcon("plus", 14)}<span>在此新建围栏</span></button>` : nothing}</div></div>`;
   }
 
   private _rl(): TemplateResult {
@@ -483,14 +483,14 @@ export class AmapOverview extends LitElement {
                     ? html`<span class="meta-chip">${Math.round(entity.batteryLevel)}%</span>`
                     : nothing;
 
-                return html`<button type="button" role="listitem" class=${classes} data-entity-id=${entity.entityId} data-located=${String(entity.hasLocation)} @click=${() => this._emit("select-entity", { entityId: entity.entityId })} >${this._av(entity)}<div class="row-text"><div class="row-title">${entity.displayName}</div><div class="row-subtitle">${subtitle}</div></div><span class="row-meta">${meta}<span class="row-chev">${renderCardIcon("collapseRight", 14)}</span></span></button>`;
+                return html`<button type="button" role="listitem" class=${classes} data-entity-id=${entity.entityId} data-located=${String(entity.hasLocation)} @click=${() => this._e("select-entity", { entityId: entity.entityId })} >${this._av(entity)}<div class="row-text"><div class="row-title">${entity.displayName}</div><div class="row-subtitle">${subtitle}</div></div><span class="row-meta">${meta}<span class="row-chev">${renderCardIcon("collapseRight", 14)}</span></span></button>`;
               })}</div>`} `;
   }
 
   private _dh(entity: ParsedMapEntity): TemplateResult {
     const display = this._place(entity);
-    return html`<div class="detail-header"><button type="button" class="icon-action-btn" data-action="back" aria-label="返回列表" title="返回列表" @click=${() => this._emit("back-to-list")} >${renderCardIcon("back", 18)}</button>${this._av(entity)}<div class="row-text"><div class="row-title">${entity.displayName}</div><div class="row-subtitle">${display.subtitle || entity.state}</div></div>${this.isAdmin
-          ? html`<button type="button" class="icon-action-btn" data-action="entity-settings" aria-label="实体设置" title="实体设置" @click=${() => this._emit("hass-more-info", { entityId: entity.entityId, view: "settings" })} >${renderCardIcon("settings", 18)}</button>`
+    return html`<div class="detail-header"><button type="button" class="icon-action-btn" data-action="back" aria-label="返回列表" title="返回列表" @click=${() => this._e("back-to-list")} >${renderCardIcon("back", 18)}</button>${this._av(entity)}<div class="row-text"><div class="row-title">${entity.displayName}</div><div class="row-subtitle">${display.subtitle || entity.state}</div></div>${this.isAdmin
+          ? html`<button type="button" class="icon-action-btn" data-action="entity-settings" aria-label="实体设置" title="实体设置" @click=${() => this._e("hass-more-info", { entityId: entity.entityId, view: "settings" })} >${renderCardIcon("settings", 18)}</button>`
           : nothing}</div>`;
   }
 
@@ -525,7 +525,7 @@ export class AmapOverview extends LitElement {
         this.isAdmin &&
         this.enableZoneEdit &&
         (entity.entityId === "zone.home" || entity.editable !== false)
-          ? html`<button type="button" class="zone-action-btn solid" data-action="zone-edit" @click=${() => this._emit("zone-edit-start", { entityId: entity.entityId })} >${renderCardIcon("edit", 16)}<span>${entity.entityId === "zone.home" ? "编辑家区域" : "编辑地理围栏"}</span></button>`
+          ? html`<button type="button" class="zone-action-btn solid" data-action="zone-edit" @click=${() => this._e("zone-edit-start", { entityId: entity.entityId })} >${renderCardIcon("edit", 16)}<span>${entity.entityId === "zone.home" ? "编辑家区域" : "编辑地理围栏"}</span></button>`
           : nothing} ${targets
           ? html`<div class="nav-actions">${showAmap
                   ? html`<a class="nav-btn amap" data-nav="amap" href=${selectAmapUrlForPlatform(targets)} data-web-url=${targets.amapWebUrl} target="_blank" rel="noopener noreferrer" >${renderCardIcon("navigation", 16)}<span>高德地图导航</span></a>`
@@ -545,15 +545,15 @@ export class AmapOverview extends LitElement {
         : draft.isHome
           ? "编辑家区域"
           : "编辑地理围栏";
-    return html`<div class="detail-header" data-zone-editor-header=${draft.mode}><button type="button" class="icon-action-btn" data-action="zone-cancel" aria-label="取消编辑" title="取消编辑" ?disabled=${this.zoneSaving} @click=${() => this._emit("zone-cancel")} >${renderCardIcon("back", 18)}</button><div class="zone-badge" style="background: ${draft.zoneColor}">${renderSvgPath(iconPath, 20)}</div><div class="row-text"><div class="row-title">${title}</div><div class="row-subtitle">拖拽圆心或边缘，也可点击地图选点</div></div></div>`;
+    return html`<div class="detail-header" data-zone-editor-header=${draft.mode}><button type="button" class="icon-action-btn" data-action="zone-cancel" aria-label="取消编辑" title="取消编辑" ?disabled=${this.zoneSaving} @click=${() => this._e("zone-cancel")} >${renderCardIcon("back", 18)}</button><div class="zone-badge" style="background: ${draft.zoneColor}">${renderSvgPath(iconPath, 20)}</div><div class="row-text"><div class="row-title">${title}</div><div class="row-subtitle">拖拽圆心或边缘，也可点击地图选点</div></div></div>`;
   }
 
   private _zdf(draft: ZoneEditorDraft): TemplateResult {
     const canSave = !this.zoneSaving && draft.name.trim().length > 0;
-    return html`<div class="zone-btn-row"><button type="button" class="zone-action-btn primary" data-action="zone-save" ?disabled=${!canSave} @click=${() => this._emit("zone-save")} >${this.zoneSaving ? "保存中…" : "保存"}</button><button type="button" class="zone-action-btn" data-action="zone-cancel" ?disabled=${this.zoneSaving} @click=${() => this._emit("zone-cancel")} >取消</button></div>${draft.mode === "edit" && !draft.isHome
+    return html`<div class="zone-btn-row"><button type="button" class="zone-action-btn primary" data-action="zone-save" ?disabled=${!canSave} @click=${() => this._e("zone-save")} >${this.zoneSaving ? "保存中…" : "保存"}</button><button type="button" class="zone-action-btn" data-action="zone-cancel" ?disabled=${this.zoneSaving} @click=${() => this._e("zone-cancel")} >取消</button></div>${draft.mode === "edit" && !draft.isHome
       ? this.zoneConfirmDelete
-        ? html`<div class="zone-btn-row"><button type="button" class="zone-action-btn danger-solid" data-action="zone-delete-confirm" ?disabled=${this.zoneSaving} @click=${() => this._emit("zone-delete-confirm")} >确认删除</button><button type="button" class="zone-action-btn" data-action="zone-delete-cancel" ?disabled=${this.zoneSaving} @click=${() => this._emit("zone-delete-cancel")} >保留</button></div>`
-        : html`<button type="button" class="zone-action-btn danger" data-action="zone-delete-prompt" ?disabled=${this.zoneSaving} @click=${() => this._emit("zone-delete-prompt")} >${renderCardIcon("delete", 16)}<span>删除此区域</span></button>`
+        ? html`<div class="zone-btn-row"><button type="button" class="zone-action-btn danger-solid" data-action="zone-delete-confirm" ?disabled=${this.zoneSaving} @click=${() => this._e("zone-delete-confirm")} >确认删除</button><button type="button" class="zone-action-btn" data-action="zone-delete-cancel" ?disabled=${this.zoneSaving} @click=${() => this._e("zone-delete-cancel")} >保留</button></div>`
+        : html`<button type="button" class="zone-action-btn danger" data-action="zone-delete-prompt" ?disabled=${this.zoneSaving} @click=${() => this._e("zone-delete-prompt")} >${renderCardIcon("delete", 16)}<span>删除此区域</span></button>`
       : nothing}`;
   }
 
@@ -568,15 +568,15 @@ export class AmapOverview extends LitElement {
     const showCustomIcon = this._ciOpen || isCustomIcon;
 
     return html`<div class="detail-body" data-zone-editor=${draft.mode}>${this._rps("zone", "搜索高德地点定位圆心…")}<label class="zone-field"><span class="zone-field-label"><span>名称</span></span><input type="text" class="zone-input" data-zone-field="name" placeholder="例如：公司、学校、父母家" .value=${draft.name} @input=${(e: Event) =>
-              this._emit("zone-draft-change", { name: (e.target as HTMLInputElement).value })} /></label><div class="zone-field"><span class="zone-field-label"><span>半径 (m)</span><span>${Math.round(draft.radius)} m</span></span><div class="zone-radius-row"><input type="range" class="zone-slider" data-zone-field="radius-slider" min=${String(sliderMin)} max="2000" step="10" .value=${String(sliderValue)} @pointerdown=${(e: Event) => e.stopPropagation()} @touchstart=${(e: Event) => e.stopPropagation()} @input=${(e: Event) => {
+              this._e("zone-draft-change", { name: (e.target as HTMLInputElement).value })} /></label><div class="zone-field"><span class="zone-field-label"><span>半径 (m)</span><span>${Math.round(draft.radius)} m</span></span><div class="zone-radius-row"><input type="range" class="zone-slider" data-zone-field="radius-slider" min=${String(sliderMin)} max="2000" step="10" .value=${String(sliderValue)} @pointerdown=${(e: Event) => e.stopPropagation()} @touchstart=${(e: Event) => e.stopPropagation()} @input=${(e: Event) => {
                 const next = Number((e.target as HTMLInputElement).value);
                 if (Number.isFinite(next)) {
-                  this._emit("zone-draft-change", { radius: Math.max(minRadius, Math.round(next)) });
+                  this._e("zone-draft-change", { radius: Math.max(minRadius, Math.round(next)) });
                 }
               }} /><input type="number" class="zone-input" data-zone-field="radius-number" min=${String(minRadius)} max="50000" step="1" .value=${String(Math.round(draft.radius))} @input=${(e: Event) => {
                 const raw = Number((e.target as HTMLInputElement).value);
                 if (Number.isFinite(raw) && raw >= minRadius) {
-                  this._emit("zone-draft-change", {
+                  this._e("zone-draft-change", {
                     radius: Math.min(50_000, Math.round(raw)),
                   });
                 }
@@ -587,12 +587,12 @@ export class AmapOverview extends LitElement {
                   : html`<button type="button" class="link-toggle" data-action="toggle-custom-icon" @click=${() => {
                       this._ciOpen = !this._ciOpen;
                     }}>${this._ciOpen ? "收起代码" : "自定义代码"}</button>`}</span><div class="zone-icon-grid">${ZONE_ICON_PRESETS.map(
-                    (preset) => html`<button type="button" class=${draft.icon === preset ? "zone-icon-btn active" : "zone-icon-btn"} data-zone-icon=${preset} aria-label=${preset} title=${preset} @click=${() => this._emit("zone-draft-change", { icon: preset })} >${renderSvgPath(resolveEntityIconPath(preset, "pin"), 18)}</button>`,
+                    (preset) => html`<button type="button" class=${draft.icon === preset ? "zone-icon-btn active" : "zone-icon-btn"} data-zone-icon=${preset} aria-label=${preset} title=${preset} @click=${() => this._e("zone-draft-change", { icon: preset })} >${renderSvgPath(resolveEntityIconPath(preset, "pin"), 18)}</button>`,
                   )}</div>${showCustomIcon
                   ? html`<input type="text" class="zone-input" data-zone-field="icon" placeholder="mdi:map-marker" .value=${draft.icon} @input=${(e: Event) =>
-                      this._emit("zone-draft-change", { icon: (e.target as HTMLInputElement).value })} />`
+                      this._e("zone-draft-change", { icon: (e.target as HTMLInputElement).value })} />`
                   : nothing}</div><label class="zone-check"><input type="checkbox" data-zone-field="passive" .checked=${draft.passive} @change=${(e: Event) =>
-                    this._emit("zone-draft-change", {
+                    this._e("zone-draft-change", {
                       passive: (e.target as HTMLInputElement).checked,
                     })} /><span>仅被动区域（不触发状态切换）</span></label>`}<div class="detail-meta-list"><div class="meta-row"><span class="meta-label">高德坐标 (GCJ-02)</span><span class="zone-mono">${draft.gcjLat.toFixed(6)}, ${draft.gcjLng.toFixed(6)}</span></div><div class="meta-row"><span class="meta-label">写入 HA (WGS-84)</span><span class="zone-mono" data-zone-wgs84>${wgs.wgsLat.toFixed(6)}, ${wgs.wgsLng.toFixed(6)}</span></div></div>${this.zoneError
           ? html`<div class="zone-error" data-zone-error>${this.zoneError}</div>`
@@ -613,13 +613,13 @@ export class AmapOverview extends LitElement {
           ? "新建中"
           : "编辑中"
         : this._place(selectedEntity!).locationLabel || selectedEntity!.state;
-      return html`<button type="button" class="collapsed-chip-btn" data-action="toggle-collapse" aria-label="展开侧边栏" title="展开详情" @click=${() => this._emit("sidebar-collapse-toggle")}>${badge}<span class="chip-text"><span class="chip-title">${title}</span>${sub ? html`<span class="chip-sub">${sub}</span>` : nothing}</span><span class="chip-chev">${renderCardIcon("sidebar", 16)}</span></button>`;
+      return html`<button type="button" class="collapsed-chip-btn" data-action="toggle-collapse" aria-label="展开侧边栏" title="展开详情" @click=${() => this._e("sidebar-collapse-toggle")}>${badge}<span class="chip-text"><span class="chip-title">${title}</span>${sub ? html`<span class="chip-sub">${sub}</span>` : nothing}</span><span class="chip-chev">${renderCardIcon("sidebar", 16)}</span></button>`;
     }
 
     return html`<div class="collapsed-bar"><div class="segmented-track compact" role="tablist" aria-label="地图概览分类">${this.snapshot.availableTabs.map((tab) => {
       const active = this.activeTab === tab;
-      return html`<button type="button" role="tab" class="tab-btn" data-tab=${tab} aria-selected=${String(active)} title=${active ? "展开列表" : `切换到${TAB_LABELS[tab]}`} @click=${() => (active ? this._emit("sidebar-collapse-toggle") : this._emit("tab-change", { tab }))}>${TAB_LABELS[tab]}</button>`;
-    })}</div><button type="button" class="icon-action-btn compact" data-action="toggle-collapse" aria-label="展开侧边栏" title="展开列表" @click=${() => this._emit("sidebar-collapse-toggle")}>${renderCardIcon("sidebar", 17)}</button></div>`;
+      return html`<button type="button" role="tab" class="tab-btn" data-tab=${tab} aria-selected=${String(active)} title=${active ? "展开列表" : `切换到${TAB_LABELS[tab]}`} @click=${() => (active ? this._e("sidebar-collapse-toggle") : this._e("tab-change", { tab }))}>${TAB_LABELS[tab]}</button>`;
+    })}</div><button type="button" class="icon-action-btn compact" data-action="toggle-collapse" aria-label="展开侧边栏" title="展开列表" @click=${() => this._e("sidebar-collapse-toggle")}>${renderCardIcon("sidebar", 17)}</button></div>`;
   }
 
   protected render() {
@@ -651,7 +651,7 @@ export class AmapOverview extends LitElement {
                       ? this._zdh(draft)
                       : selectedEntity
                         ? this._dh(selectedEntity)
-                        : this._rt()}</div><button type="button" class="collapse-pill-btn" data-action="toggle-collapse" aria-label="收起侧边栏" title="收起侧边栏" @click=${() => this._emit("sidebar-collapse-toggle")} >${renderCardIcon("sidebar", 18)}</button></div><div class=${draft ? "desktop-scroll" : "desktop-scroll split"}>${draft
+                        : this._rt()}</div><button type="button" class="collapse-pill-btn" data-action="toggle-collapse" aria-label="收起侧边栏" title="收起侧边栏" @click=${() => this._e("sidebar-collapse-toggle")} >${renderCardIcon("sidebar", 18)}</button></div><div class=${draft ? "desktop-scroll" : "desktop-scroll split"}>${draft
                     ? this._zdb(draft, false)
                     : selectedEntity
                       ? this._db(selectedEntity)

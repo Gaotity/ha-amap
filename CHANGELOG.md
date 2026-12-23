@@ -11,6 +11,23 @@ Before `1.0.0`, `ha-amap` uses these rules:
 - A signed `vX.Y.Z` tag on `main` triggers `.github/workflows/release.yml`, which publishes `ha_amap.zip` and
   `ha-amap.js` for HACS releases.
 
+## [0.7.9] - 2026-12-23
+
+- Add optional `connected` and `config.state` fields to `HomeAssistant` and `HassConfig` in `src/types/config.ts`.
+- Stop `ha_amap/config` WebSocket requests in `<ha-amap-panel>` while `hass.connected` is `false`.
+- Wait one microtask when `hass` is set before `panel` in `<ha-amap-panel>` so only one request starts.
+- Clear error state and load configuration again when Home Assistant connects again or reaches `RUNNING`.
+- Add a button (`data-action="retry-load"`) to try the load again in the error card of `<ha-amap-panel>`.
+- Stop credential hydration and map initialization in `<ha-amap-card>` while `hass.connected` is `false`.
+- Show no `missing-key` overlay in `<ha-amap-card>` while credentials load or wait for a connection.
+- Call `requestUpdate()` when `_hyd` finishes in `<ha-amap-card>` so unconfigured cards show the `missing-key` overlay.
+- Start `CorridorMemoryCache` requests in `_loadHist` only after history returns with legs or an off-zone start.
+- Add a `config_entries` fallback in `ws_get_config` when `hass.data["ha_amap"]` has no `"config"` entry.
+- Compact `HOST_GUARD_CSS` whitespace in `src/amap/shadow-style-sync.ts` and update spacing checks in unit tests.
+- Remove whitespace around `!important` and `>` combinators in `collapseCssText` in `vite.config.ts`.
+- Shorten internal private member names in the card, panel, gesture, overview, timeline, renderer, and guard modules.
+- Update the version of the road-snap cache key to `v0.7.9`.
+
 ## [0.7.8] - 2026-12-23
 
 - Extend `<ha-amap-panel>` into the bottom safe area and remove `--safe-area-inset-bottom` from `:host` height.

@@ -157,11 +157,11 @@ export class AmapTimeline extends LitElement {
   private _zp: PlaybackZoomProfile | null = null;
   private _rf: number | null = null;
   private _lt: number | null = null;
-  private _lastSeekSeq: number | null = null;
-  private _pendingSeek: { sample: PlaybackSample; lookAhead: [number, number] | null } | null = null;
-  private _pendingSwap: { sample: PlaybackSample | null; lookAhead: [number, number] | null } | null = null;
+  private _ls: number | null = null;
+  private _pk: { sample: PlaybackSample; lookAhead: [number, number] | null } | null = null;
+  private _ps: { sample: PlaybackSample | null; lookAhead: [number, number] | null } | null = null;
 
-  private _setSpeed(next: number): void {
+  private _ss(next: number): void {
     this._spd = clampSpeed(next);
   }
 
@@ -170,16 +170,16 @@ export class AmapTimeline extends LitElement {
     if (!(el instanceof HTMLInputElement)) {
       return;
     }
-    this._setSpeed(sliderToSpeed(Number(el.value)));
+    this._ss(sliderToSpeed(Number(el.value)));
   };
 
   private _onSpdWheel = (e: WheelEvent): void => {
     e.preventDefault();
     e.stopPropagation();
-    this._setSpeed(stepSpeed(this._spd, e.deltaY < 0 ? 1 : -1));
+    this._ss(stepSpeed(this._spd, e.deltaY < 0 ? 1 : -1));
   };
 
-  private _commitSpdInput = (e: Event): void => {
+  private _cs = (e: Event): void => {
     // Ignore blur after Enter or Escape already closed the input.
     if (!this._se) {
       return;
@@ -189,7 +189,7 @@ export class AmapTimeline extends LitElement {
       const raw = el.value.trim();
       const parsed = raw === "" ? NaN : Number(raw);
       if (Number.isFinite(parsed)) {
-        this._setSpeed(parsed);
+        this._ss(parsed);
       }
     }
     this._se = false;
@@ -198,7 +198,7 @@ export class AmapTimeline extends LitElement {
   private _onSpdKey = (e: KeyboardEvent): void => {
     if (e.key === "Enter") {
       e.preventDefault();
-      this._commitSpdInput(e);
+      this._cs(e);
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -242,14 +242,14 @@ export class AmapTimeline extends LitElement {
         const mapped = progressForTimestamp(this.points, activeTs, this._sch);
         this._pr = this._pl ? Math.min(0.998, Math.max(0, mapped)) : Math.min(1, Math.max(0, mapped));
         const sample = this._at(this._pr);
-        this._pendingSwap = { sample, lookAhead: this._la(this._pr, sample) };
+        this._ps = { sample, lookAhead: this._la(this._pr, sample) };
       }
     } else if (hardReset) {
       if (changed.has("points")) {
         this._sch = buildPlaybackSchedule(this.points);
         this._zp = buildPlaybackZoomProfile(this.points, this._sch);
       }
-      this._pendingSwap = null;
+      this._ps = null;
       this._stop();
       this._pr = 0;
       this._se = false;
@@ -257,11 +257,11 @@ export class AmapTimeline extends LitElement {
 
     if (changed.has("seekRequest")) {
       if (!this.seekRequest) {
-        this._lastSeekSeq = null;
-      } else if (this.seekRequest.seq !== this._lastSeekSeq && this.points.length > 0) {
-        this._lastSeekSeq = this.seekRequest.seq;
-        this._pendingSeek = this._applySeek(this.seekRequest.timestampMs);
-        this._pendingSwap = null;
+        this._ls = null;
+      } else if (this.seekRequest.seq !== this._ls && this.points.length > 0) {
+        this._ls = this.seekRequest.seq;
+        this._pk = this._applySeek(this.seekRequest.timestampMs);
+        this._ps = null;
       }
     }
   }
@@ -275,14 +275,14 @@ export class AmapTimeline extends LitElement {
       input?.focus();
       input?.select();
     }
-    if (this._pendingSeek) {
-      const pending = this._pendingSeek;
-      this._pendingSeek = null;
-      this._pendingSwap = null;
+    if (this._pk) {
+      const pending = this._pk;
+      this._pk = null;
+      this._ps = null;
       this._emitS(pending.sample, pending.lookAhead);
-    } else if (this._pendingSwap) {
-      const swap = this._pendingSwap;
-      this._pendingSwap = null;
+    } else if (this._ps) {
+      const swap = this._ps;
+      this._ps = null;
       this._emitS(swap.sample, swap.lookAhead, undefined, this._pr, true);
     }
   }
@@ -545,8 +545,8 @@ export class AmapTimeline extends LitElement {
           : nothing}<div class="sb">${this._status()}${hasTrack
           ? html`<div class="tgs" role="group" aria-label="轨迹开关"><button type="button" class=${followOn ? "tg on" : "tg"} data-action="timeline-follow" aria-pressed=${String(followOn)} title=${this.followPaused ? "已手动暂停跟随，点击恢复自动跟随" : this.followActive ? "自动跟随中，点击关闭跟随" : "开启回放自动跟随"} @click=${() => this._em("timeline-follow-toggle", {})}><span class="td"></span><span>跟随</span></button></div>`
           : nothing}</div>${hasTrack
-          ? html`<div class="spb" data-speed-bar><span class="spl">倍速</span><button type="button" class="spn" data-action="timeline-speed-down" aria-label="降低回放倍速" ?disabled=${this._spd <= MIN_SPEED + 1e-4} @click=${() => this._setSpeed(stepSpeed(this._spd, -1))}>−</button><input type="range" class="spsl" data-control="timeline-speed-slider" min="0" max=${String(STEPS)} step="1" style=${`--p:${spdPct}%`} .value=${String(speedToSlider(this._spd))} title="拖动或滚轮调速，双击恢复 1×" aria-label="回放倍速滑块" @pointerdown=${stopProp} @touchstart=${stopProp} @input=${this._onSpdInp} @wheel=${this._onSpdWheel} @dblclick=${() => this._setSpeed(1)} /><button type="button" class="spn" data-action="timeline-speed-up" aria-label="提高回放倍速" ?disabled=${this._spd >= MAX_SPEED - 1e-4} @click=${() => this._setSpeed(stepSpeed(this._spd, 1))}>+</button>${this._se
-                ? html`<input type="number" class="spi" data-control="timeline-speed-input" min="0.1" max="16" step="0.05" .value=${formatSpeed(this._spd)} aria-label="输入回放倍速" @pointerdown=${stopProp} @touchstart=${stopProp} @keydown=${this._onSpdKey} @blur=${this._commitSpdInput} />`
+          ? html`<div class="spb" data-speed-bar><span class="spl">倍速</span><button type="button" class="spn" data-action="timeline-speed-down" aria-label="降低回放倍速" ?disabled=${this._spd <= MIN_SPEED + 1e-4} @click=${() => this._ss(stepSpeed(this._spd, -1))}>−</button><input type="range" class="spsl" data-control="timeline-speed-slider" min="0" max=${String(STEPS)} step="1" style=${`--p:${spdPct}%`} .value=${String(speedToSlider(this._spd))} title="拖动或滚轮调速，双击恢复 1×" aria-label="回放倍速滑块" @pointerdown=${stopProp} @touchstart=${stopProp} @input=${this._onSpdInp} @wheel=${this._onSpdWheel} @dblclick=${() => this._ss(1)} /><button type="button" class="spn" data-action="timeline-speed-up" aria-label="提高回放倍速" ?disabled=${this._spd >= MAX_SPEED - 1e-4} @click=${() => this._ss(stepSpeed(this._spd, 1))}>+</button>${this._se
+                ? html`<input type="number" class="spi" data-control="timeline-speed-input" min="0.1" max="16" step="0.05" .value=${formatSpeed(this._spd)} aria-label="输入回放倍速" @pointerdown=${stopProp} @touchstart=${stopProp} @keydown=${this._onSpdKey} @blur=${this._cs} />`
                 : html`<button type="button" class=${Math.abs(this._spd - 1) > 1e-3 ? "spv on" : "spv"} data-action="timeline-speed" title="点击输入自定义倍速（0.1×–16×）" aria-label="自定义回放倍速" @click=${() => {
                     this._se = true;
                   }}>${formatSpeed(this._spd)}×</button>`}</div>`
